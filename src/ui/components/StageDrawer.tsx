@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { ENVIRONMENT_PRESETS } from '../../engine/stage/StageManager';
 import { useGuratStore } from '../store/useGuratStore';
+import { SunTrackball } from './SunTrackball';
 
 export function StageDrawer() {
   const engine = useGuratStore((s) => s.engine);
@@ -50,9 +51,6 @@ export function StageDrawer() {
     }
     setEditingGroupId(null);
   };
-
-  const azimuthDeg = Math.round(((environment.lightAzimuth * 180) / Math.PI + 360) % 360);
-  const elevationDeg = Math.round((environment.lightElevation * 180) / Math.PI);
 
   return (
     <aside
@@ -230,79 +228,116 @@ export function StageDrawer() {
 
                   {/* Secondary group actions strip on active group */}
                   {isActive ? (
-                    <div className="mt-1 flex flex-wrap items-center justify-between gap-0.5 border-t border-[var(--studio-divider)] pt-1">
-                      <div className="flex items-center gap-0.5">
+                    <div className="mt-1 flex flex-col gap-1 border-t border-[var(--studio-divider)] pt-1">
+                      <div className="flex flex-col px-1">
+                        <div className="flex items-center justify-between text-[10.5px]">
+                          <label htmlFor={`${idPrefix}-${group.id}-opacity`} className="font-medium">
+                            Opacity for {group.name}
+                          </label>
+                          <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                            {Math.round(group.opacity * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          id={`${idPrefix}-${group.id}-opacity`}
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.01}
+                          value={group.opacity}
+                          onChange={(e) =>
+                            engine?.setGroupOpacity(group.id, Number(e.target.value))
+                          }
+                          className="studio-slider w-full"
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-0.5">
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => engine?.selectGroupStrokes(group.id)}
+                            aria-label={`Select all in ${group.name}`}
+                            title="Select all strokes in group"
+                            className="studio-btn h-10 w-10"
+                          >
+                            <BoxSelect className="h-3.5 w-3.5" strokeWidth={1.7} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => engine?.toggleGroupReference(group.id)}
+                            aria-label={`Ref ${group.name}`}
+                            aria-pressed={group.isReference}
+                            title="Non-destructive ghost reference group"
+                            className={`studio-btn h-10 min-w-10 px-2 text-[10.5px] font-semibold ${
+                              group.isReference ? 'studio-btn-active' : 'text-[var(--studio-fg-muted)]'
+                            }`}
+                          >
+                            Ref
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => engine?.toggleSoloGroup(group.id)}
+                            aria-label={`Solo ${group.name}`}
+                            aria-pressed={isSolo}
+                            title="Solo group"
+                            className={`studio-btn h-10 w-10 text-[10.5px] font-bold ${
+                              isSolo ? 'studio-btn-active' : 'text-[var(--studio-fg-muted)]'
+                            }`}
+                          >
+                            S
+                          </button>
+                          <button
+                            type="button"
+                            disabled={index === 0}
+                            onClick={() => engine?.reorderGroup(group.id, index - 1)}
+                            aria-label={`Move ${group.name} up`}
+                            title="Move up"
+                            className="studio-btn h-10 w-10"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.7} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={index === groups.length - 1}
+                            onClick={() => engine?.reorderGroup(group.id, index + 1)}
+                            aria-label={`Move ${group.name} down`}
+                            title="Move down"
+                            className="studio-btn h-10 w-10"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" strokeWidth={1.7} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => engine?.duplicateGroup(group.id)}
+                            aria-label={`Duplicate ${group.name}`}
+                            title="Duplicate group"
+                            className="studio-btn h-10 w-10"
+                          >
+                            <Copy className="h-3.5 w-3.5" strokeWidth={1.7} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={index === 0}
+                            onClick={() => engine?.mergeGroupDown(group.id)}
+                            aria-label={`Merge ${group.name} down`}
+                            title="Merge down"
+                            className="studio-btn h-10 w-10"
+                          >
+                            <Merge className="h-3.5 w-3.5" strokeWidth={1.7} />
+                          </button>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => engine?.selectGroupStrokes(group.id)}
-                          aria-label={`Select all in ${group.name}`}
-                          title="Select all strokes in group"
-                          className="studio-btn h-10 w-10"
+                          disabled={groups.length <= 1}
+                          onClick={() => engine?.deleteGroup(group.id)}
+                          aria-label={`Delete ${group.name}`}
+                          title="Delete group"
+                          className="studio-btn studio-btn-danger h-10 w-10"
                         >
-                          <BoxSelect className="h-3.5 w-3.5" strokeWidth={1.7} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => engine?.toggleSoloGroup(group.id)}
-                          aria-label={`Solo ${group.name}`}
-                          aria-pressed={isSolo}
-                          title="Solo group"
-                          className={`studio-btn h-10 w-10 text-[10.5px] font-bold ${
-                            isSolo ? 'studio-btn-active' : 'text-[var(--studio-fg-muted)]'
-                          }`}
-                        >
-                          S
-                        </button>
-                        <button
-                          type="button"
-                          disabled={index === 0}
-                          onClick={() => engine?.reorderGroup(group.id, index - 1)}
-                          aria-label={`Move ${group.name} up`}
-                          title="Move up"
-                          className="studio-btn h-10 w-10"
-                        >
-                          <ArrowUp className="h-3.5 w-3.5" strokeWidth={1.7} />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={index === groups.length - 1}
-                          onClick={() => engine?.reorderGroup(group.id, index + 1)}
-                          aria-label={`Move ${group.name} down`}
-                          title="Move down"
-                          className="studio-btn h-10 w-10"
-                        >
-                          <ArrowDown className="h-3.5 w-3.5" strokeWidth={1.7} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => engine?.duplicateGroup(group.id)}
-                          aria-label={`Duplicate ${group.name}`}
-                          title="Duplicate group"
-                          className="studio-btn h-10 w-10"
-                        >
-                          <Copy className="h-3.5 w-3.5" strokeWidth={1.7} />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={index === 0}
-                          onClick={() => engine?.mergeGroupDown(group.id)}
-                          aria-label={`Merge ${group.name} down`}
-                          title="Merge down"
-                          className="studio-btn h-10 w-10"
-                        >
-                          <Merge className="h-3.5 w-3.5" strokeWidth={1.7} />
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
                         </button>
                       </div>
-                      <button
-                        type="button"
-                        disabled={groups.length <= 1}
-                        onClick={() => engine?.deleteGroup(group.id)}
-                        aria-label={`Delete ${group.name}`}
-                        title="Delete group"
-                        className="studio-btn studio-btn-danger h-10 w-10"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
-                      </button>
                     </div>
                   ) : null}
                 </div>
@@ -490,14 +525,24 @@ export function StageDrawer() {
 
           {/* Studio Lighting */}
           <div className="flex flex-col gap-2.5">
+            <SunTrackball
+              azimuthRad={environment.lightAzimuth}
+              elevationRad={environment.lightElevation}
+              sunMode={environment.sunMode}
+              onChangeLight={(lightAzimuth, lightElevation) =>
+                engine?.updateEnvironment({ lightAzimuth, lightElevation })
+              }
+              onChangeSunMode={(sunMode) => engine?.updateEnvironment({ sunMode })}
+            />
+
             <div className="flex items-center justify-between">
-              <span className="text-[12px] font-medium">Shadows</span>
+              <span className="text-[12px] font-medium">Ground Shadow</span>
               <button
                 type="button"
                 onClick={() =>
                   engine?.updateEnvironment({ shadowsEnabled: !environment.shadowsEnabled })
                 }
-                aria-label="Toggle Shadows"
+                aria-label="Ground Shadow"
                 aria-pressed={environment.shadowsEnabled}
                 className={`studio-chip px-3 ${
                   environment.shadowsEnabled ? 'studio-chip-active' : ''
@@ -506,55 +551,123 @@ export function StageDrawer() {
                 {environment.shadowsEnabled ? 'On' : 'Off'}
               </button>
             </div>
+          </div>
 
-            <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <label htmlFor={`${idPrefix}-light-az`} className="font-medium">
-                  Light Azimuth
-                </label>
-                <span className="tabular-nums text-[var(--studio-fg-muted)]">
-                  {azimuthDeg}°
-                </span>
-              </div>
-              <input
-                id={`${idPrefix}-light-az`}
-                type="range"
-                min={0}
-                max={360}
-                step={1}
-                value={azimuthDeg}
-                onChange={(e) =>
-                  engine?.updateEnvironment({
-                    lightAzimuth: (Number(e.target.value) * Math.PI) / 180,
-                  })
+          <div className="studio-divider-x" aria-hidden="true" />
+
+          {/* Rendering & Atmosphere */}
+          <div className="flex flex-col gap-2.5">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+              Shading & Atmosphere
+            </span>
+
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] font-medium">Toon Shading</span>
+              <button
+                type="button"
+                onClick={() =>
+                  engine?.updateEnvironment({ toonShading: !environment.toonShading })
                 }
-                className="studio-slider w-full"
-              />
+                aria-label="Toon Shading"
+                aria-pressed={environment.toonShading}
+                className={`studio-chip px-3 ${
+                  environment.toonShading ? 'studio-chip-active' : ''
+                }`}
+              >
+                {environment.toonShading ? 'On' : 'Off'}
+              </button>
             </div>
 
             <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <label htmlFor={`${idPrefix}-light-el`} className="font-medium">
-                  Light Elevation
-                </label>
-                <span className="tabular-nums text-[var(--studio-fg-muted)]">
-                  {elevationDeg}°
-                </span>
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-medium">Selective Bloom</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    engine?.updateEnvironment({ bloomEnabled: !environment.bloomEnabled })
+                  }
+                  aria-label="Selective Bloom"
+                  aria-pressed={environment.bloomEnabled}
+                  className={`studio-chip px-3 ${
+                    environment.bloomEnabled ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  {environment.bloomEnabled ? 'On' : 'Off'}
+                </button>
               </div>
-              <input
-                id={`${idPrefix}-light-el`}
-                type="range"
-                min={5}
-                max={89}
-                step={1}
-                value={elevationDeg}
-                onChange={(e) =>
-                  engine?.updateEnvironment({
-                    lightElevation: (Number(e.target.value) * Math.PI) / 180,
-                  })
-                }
-                className="studio-slider w-full"
-              />
+              <div
+                className={`flex flex-col gap-0.5 ${environment.bloomEnabled ? '' : 'opacity-45'}`}
+              >
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor={`${idPrefix}-bloom-strength`} className="font-medium">
+                    Bloom Strength
+                  </label>
+                  <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                    {environment.bloomStrength.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  id={`${idPrefix}-bloom-strength`}
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  disabled={!environment.bloomEnabled}
+                  value={environment.bloomStrength}
+                  onChange={(e) =>
+                    engine?.updateEnvironment({ bloomStrength: Number(e.target.value) })
+                  }
+                  className="studio-slider w-full"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-medium">Paper Grain</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    engine?.updateEnvironment({
+                      paperGrainEnabled: !environment.paperGrainEnabled,
+                    })
+                  }
+                  aria-label="Paper Grain"
+                  aria-pressed={environment.paperGrainEnabled}
+                  className={`studio-chip px-3 ${
+                    environment.paperGrainEnabled ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  {environment.paperGrainEnabled ? 'On' : 'Off'}
+                </button>
+              </div>
+              <div
+                className={`flex flex-col gap-0.5 ${
+                  environment.paperGrainEnabled ? '' : 'opacity-45'
+                }`}
+              >
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor={`${idPrefix}-grain-intensity`} className="font-medium">
+                    Grain Intensity
+                  </label>
+                  <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                    {Math.round(environment.paperGrainIntensity * 100)}%
+                  </span>
+                </div>
+                <input
+                  id={`${idPrefix}-grain-intensity`}
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  disabled={!environment.paperGrainEnabled}
+                  value={environment.paperGrainIntensity}
+                  onChange={(e) =>
+                    engine?.updateEnvironment({ paperGrainIntensity: Number(e.target.value) })
+                  }
+                  className="studio-slider w-full"
+                />
+              </div>
             </div>
           </div>
         </div>

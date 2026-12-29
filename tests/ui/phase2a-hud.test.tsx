@@ -1,0 +1,481 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { EventBus } from '../../src/engine/core/EventBus';
+import {
+  createDefaultEngineSnapshot,
+  type EngineSnapshot,
+  type GuratEngine,
+  type GuratEngineEvents,
+} from '../../src/engine/core/GuratEngine';
+import type { CameraBookmark, CanvasPlaneData } from '../../src/engine/core/types';
+import { useGuratStore } from '../../src/ui/store/useGuratStore';
+import { CanvasesRail } from '../../src/ui/components/CanvasesRail';
+import { SunTrackball } from '../../src/ui/components/SunTrackball';
+import { FocalLengthPill } from '../../src/ui/components/FocalLengthPill';
+import { BookmarksBar } from '../../src/ui/components/BookmarksBar';
+import { TopBar } from '../../src/ui/components/TopBar';
+import { StageDrawer } from '../../src/ui/components/StageDrawer';
+import { BottomContextDock } from '../../src/ui/components/BottomContextDock';
+import { ColorMaterialPopover } from '../../src/ui/components/ColorMaterialPopover';
+
+function makeCanvas(overrides?: Partial<CanvasPlaneData>): CanvasPlaneData {
+  return {
+    id: 'canvas-1',
+    name: 'Canvas 1',
+    visible: true,
+    locked: false,
+    position: [0, 0, 0],
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+    width: 4,
+    height: 3,
+    clipToBounds: false,
+    layers: [
+      {
+        id: 'layer-1',
+        name: 'Layer 1',
+        visible: true,
+        locked: false,
+        opacity: 1,
+        isReference: false,
+      },
+      {
+        id: 'layer-2',
+        name: 'Layer 2',
+        visible: true,
+        locked: false,
+        opacity: 0.8,
+        isReference: false,
+      },
+    ],
+    activeLayerId: 'layer-1',
+    ...overrides,
+  };
+}
+
+function makeBookmark(id: string, name: string): CameraBookmark {
+  return {
+    id,
+    name,
+    camera: {
+      target: [0, 0, 0],
+      azimuth: 0.5,
+      polar: 1.0,
+      distance: 10,
+      fov: 37.8493,
+    },
+    thumbnailDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    transitionMs: 1200,
+  };
+}
+
+function createPhase2MockEngine(initial?: Partial<EngineSnapshot>) {
+  const events = new EventBus<GuratEngineEvents>();
+  let snapshot: EngineSnapshot = {
+    ...createDefaultEngineSnapshot(),
+    ...initial,
+  };
+
+  const emitSnapshot = (patch: Partial<EngineSnapshot>) => {
+    snapshot = { ...snapshot, ...patch };
+    events.emit('snapshot', snapshot);
+  };
+
+  const engine = {
+    events,
+    getSnapshot: () => snapshot,
+    setTool: vi.fn((activeTool: EngineSnapshot['activeTool']) => emitSnapshot({ activeTool })),
+    setShapeKind: vi.fn((shapeKind: EngineSnapshot['shapeKind']) => emitSnapshot({ shapeKind })),
+    setMirror: vi.fn((patch: Partial<EngineSnapshot['mirror']>) =>
+      emitSnapshot({ mirror: { ...snapshot.mirror, ...patch } }),
+    ),
+    setMaterialConfig: vi.fn((patch: Partial<EngineSnapshot['material']>) =>
+      emitSnapshot({
+        material: { ...snapshot.material, ...patch },
+        ...(patch.opacity !== undefined ? { brushOpacity: patch.opacity } : {}),
+      }),
+    ),
+    restyleSelected: vi.fn(),
+    updateEnvironment: vi.fn((patch: Partial<EngineSnapshot['environment']>) =>
+      emitSnapshot({ environment: { ...snapshot.environment, ...patch } }),
+    ),
+    applyEnvironmentPreset: vi.fn(),
+    setNavigationMode: vi.fn((navigationMode: EngineSnapshot['navigationMode']) =>
+      emitSnapshot({ navigationMode }),
+    ),
+    setGroupOpacity: vi.fn((id: string, opacity: number) =>
+      emitSnapshot({
+        groups: snapshot.groups.map((g) => (g.id === id ? { ...g, opacity } : g)),
+      }),
+    ),
+    toggleGroupReference: vi.fn((id: string) =>
+      emitSnapshot({
+        groups: snapshot.groups.map((g) =>
+          g.id === id ? { ...g, isReference: !g.isReference } : g,
+        ),
+      }),
+    ),
+    createGroup: vi.fn(),
+    setActiveGroup: vi.fn(),
+    renameGroup: vi.fn(),
+    setGroupColor: vi.fn(),
+    setGroupVisibility: vi.fn(),
+    setGroupLocked: vi.fn(),
+    toggleSoloGroup: vi.fn(),
+    reorderGroup: vi.fn(),
+    duplicateGroup: vi.fn(),
+    mergeGroupDown: vi.fn(),
+    deleteGroup: vi.fn(),
+    selectGroupStrokes: vi.fn(),
+    setContextFade: vi.fn((contextFadeEnabled: boolean) =>
+      emitSnapshot({
+        contextFadeEnabled,
+        environment: { ...snapshot.environment, contextFadeEnabled },
+      }),
+    ),
+    setFocalLengthMm: vi.fn((focalLengthMm: number) => emitSnapshot({ focalLengthMm })),
+    createCanvasPlane: vi.fn(),
+    createPortalFrame: vi.fn(),
+    setActiveCanvas: vi.fn((activeCanvasId: string | null) => emitSnapshot({ activeCanvasId })),
+    selectCanvasForTransform: vi.fn((selectedCanvasId: string | null) =>
+      emitSnapshot({ selectedCanvasId }),
+    ),
+    setCanvasVisible: vi.fn(),
+    setCanvasLocked: vi.fn(),
+    setCanvasClipToBounds: vi.fn(),
+    renameCanvas: vi.fn(),
+    deleteCanvas: vi.fn(),
+    addCanvasLayer: vi.fn(),
+    setActiveCanvasLayer: vi.fn(),
+    renameCanvasLayer: vi.fn(),
+    setCanvasLayerVisible: vi.fn(),
+    setCanvasLayerLocked: vi.fn(),
+    setCanvasLayerOpacity: vi.fn(),
+    toggleCanvasLayerReference: vi.fn(),
+    reorderCanvasLayer: vi.fn(),
+    deleteCanvasLayer: vi.fn(),
+    captureBookmark: vi.fn(),
+    flyToBookmark: vi.fn(),
+    playBookmarks: vi.fn(() => emitSnapshot({ isPlayingBookmarks: true })),
+    pauseBookmarks: vi.fn(() => emitSnapshot({ isPlayingBookmarks: false })),
+    stopBookmarks: vi.fn(() => emitSnapshot({ isPlayingBookmarks: false })),
+    stepBookmark: vi.fn(),
+    setBookmarkSpeed: vi.fn((bookmarkSpeed: EngineSnapshot['bookmarkSpeed']) =>
+      emitSnapshot({ bookmarkSpeed }),
+    ),
+    updateBookmarkToCurrentView: vi.fn(),
+    deleteBookmark: vi.fn(),
+    startDrawGuideMode: vi.fn(),
+    addPrimitiveGuide: vi.fn(),
+    setActiveGuide: vi.fn(),
+    setDefaultPlaneMode: vi.fn(),
+    setGuideLock: vi.fn(),
+    setIsolateGuide: vi.fn(),
+    setGuideVisible: vi.fn(),
+    duplicateGuide: vi.fn(),
+    deleteGuide: vi.fn(),
+    selectGuideForTransform: vi.fn(),
+    setTouchOrbitMode: vi.fn(),
+    setTransformMode: vi.fn(),
+    setShowGizmo: vi.fn(),
+    beginJoystickTransform: vi.fn(),
+    applyJoystickTransform: vi.fn(),
+    endJoystickTransform: vi.fn(),
+    copySelected: vi.fn(),
+    pasteClipboard: vi.fn(),
+    duplicateSelected: vi.fn(),
+    deleteSelected: vi.fn(),
+    clearSelection: vi.fn(() =>
+      emitSnapshot({
+        selectedStrokeIds: [],
+        selectedGuideId: null,
+        selectedCanvasId: null,
+        selectedFillIds: [],
+      }),
+    ),
+  } as unknown as GuratEngine;
+
+  return { engine, events, emitSnapshot };
+}
+
+describe('Phase 2A Studio HUD components', () => {
+  let detach: (() => void) | null = null;
+
+  beforeEach(() => {
+    useGuratStore.setState({
+      engine: null,
+      snapshot: createDefaultEngineSnapshot(),
+      openPopover: 'none',
+      stageOpen: false,
+      stageTab: 'groups',
+      theme: 'light',
+      canvasesRailOpen: false,
+      bookmarksOpen: false,
+      layersCanvasId: null,
+    });
+    document.documentElement.dataset.theme = 'light';
+  });
+
+  afterEach(() => {
+    detach?.();
+    detach = null;
+    cleanup();
+  });
+
+  it('CanvasesRail starts collapsed behind Canvases button, opens + Portal Frame, and opens nested Layers strip with Ref toggle', () => {
+    const canvas = makeCanvas();
+    const { engine } = createPhase2MockEngine({ canvases: [canvas] });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    render(<CanvasesRail />);
+
+    // Collapsed by default behind compact Canvases button
+    const toggleBtn = screen.getByRole('button', { name: /canvases/i });
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: /portal frame/i })).toBeNull();
+
+    // Open rail
+    fireEvent.click(toggleBtn);
+    const portalBtn = screen.getByRole('button', { name: /portal frame/i });
+    fireEvent.click(portalBtn);
+    expect(engine.createPortalFrame).toHaveBeenCalledTimes(1);
+
+    // Select canvas card -> opens nested Layers strip
+    fireEvent.click(screen.getByRole('button', { name: /canvas 1/i }));
+    expect(engine.setActiveCanvas).toHaveBeenCalledWith('canvas-1');
+
+    // Nested Layers popover shows Ref toggle, Clip to Bounds, Transform, Delete, Opacity
+    expect(screen.getByRole('button', { name: /clip to bounds/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /transform canvas/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /delete canvas/i })).toBeTruthy();
+
+    const refBtn = screen.getByRole('button', { name: /ref layer 1/i });
+    fireEvent.click(refBtn);
+    expect(engine.toggleCanvasLayerReference).toHaveBeenCalledWith('canvas-1', 'layer-1');
+
+    const opacitySlider = screen.getByLabelText(/opacity for layer 1/i);
+    fireEvent.change(opacitySlider, { target: { value: '0.45' } });
+    expect(engine.setCanvasLayerOpacity).toHaveBeenCalledWith('canvas-1', 'layer-1', 0.45);
+  });
+
+  it('CanvasesRail New Canvas menu creates View, Parallel, and Wall planes and auto-dismisses on strokeStart', () => {
+    const { engine, events } = createPhase2MockEngine();
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    render(<CanvasesRail />);
+    fireEvent.click(screen.getByRole('button', { name: /canvases/i }));
+    fireEvent.click(screen.getByRole('button', { name: /new canvas/i }));
+
+    expect(useGuratStore.getState().openPopover).toBe('new-canvas');
+    fireEvent.click(screen.getByRole('menuitem', { name: /wall 90/i }));
+    expect(engine.createCanvasPlane).toHaveBeenCalledWith('wall-x');
+    expect(useGuratStore.getState().openPopover).toBe('none');
+
+    // Reopen and confirm strokeStart dismisses popover
+    fireEvent.click(screen.getByRole('button', { name: /new canvas/i }));
+    expect(useGuratStore.getState().openPopover).toBe('new-canvas');
+    act(() => {
+      events.emit('strokeStart', undefined);
+    });
+    expect(useGuratStore.getState().openPopover).toBe('none');
+  });
+
+  it('SunTrackball displays az° / el° readout, switches to Moon, and handles pointer drag', () => {
+    const onChangeLight = vi.fn();
+    const onChangeSunMode = vi.fn();
+
+    render(
+      <SunTrackball
+        azimuthRad={Math.PI / 4}
+        elevationRad={Math.PI / 3}
+        sunMode="sun"
+        onChangeLight={onChangeLight}
+        onChangeSunMode={onChangeSunMode}
+      />,
+    );
+
+    expect(screen.getByText('45° / 60°')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /^moon$/i }));
+    expect(onChangeSunMode).toHaveBeenCalledWith('moon');
+
+    const pad = screen.getByLabelText(/sun trackball/i);
+    fireEvent.pointerDown(pad, { pointerId: 2, clientX: 50, clientY: 50 });
+    fireEvent.pointerMove(pad, { pointerId: 2, clientX: 70, clientY: 35 });
+    fireEvent.pointerUp(pad, { pointerId: 2, clientX: 70, clientY: 35 });
+    expect(onChangeLight).toHaveBeenCalled();
+  });
+
+  it('StageDrawer integrates SunTrackball, Group Opacity/Ref, Rendering toggles, and hides Resource tab', () => {
+    const { engine } = createPhase2MockEngine();
+    detach = useGuratStore.getState().attachEngine(engine);
+    useGuratStore.getState().setStageOpen(true);
+
+    render(<StageDrawer />);
+
+    // No Resource tab
+    expect(screen.queryByRole('tab', { name: /resource/i })).toBeNull();
+
+    // Groups tab: Opacity slider + Ref toggle on active group
+    const groupOpacity = screen.getByLabelText(/opacity for group 1/i);
+    fireEvent.change(groupOpacity, { target: { value: '0.5' } });
+    expect(engine.setGroupOpacity).toHaveBeenCalledWith('group-1', 0.5);
+
+    fireEvent.click(screen.getByRole('button', { name: /ref group 1/i }));
+    expect(engine.toggleGroupReference).toHaveBeenCalledWith('group-1');
+
+    // Environment tab: SunTrackball + rendering toggles
+    fireEvent.click(screen.getByRole('tab', { name: /^environment$/i }));
+    expect(screen.getByText('45° / 60°')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /^moon$/i }));
+    expect(engine.updateEnvironment).toHaveBeenCalledWith({ sunMode: 'moon' });
+
+    fireEvent.click(screen.getByRole('button', { name: /toon shading/i }));
+    expect(engine.updateEnvironment).toHaveBeenCalledWith({ toonShading: true });
+
+    fireEvent.click(screen.getByRole('button', { name: /selective bloom/i }));
+    expect(engine.updateEnvironment).toHaveBeenCalledWith({ bloomEnabled: true });
+
+    fireEvent.click(screen.getByRole('button', { name: /paper grain/i }));
+    expect(engine.updateEnvironment).toHaveBeenCalledWith({ paperGrainEnabled: true });
+  });
+
+  it('FocalLengthPill displays 35mm, selects 85mm preset, and supports horizontal drag scrub', () => {
+    const { engine } = createPhase2MockEngine({ focalLengthMm: 35 });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    render(<FocalLengthPill />);
+
+    const pill = screen.getByRole('button', { name: /focal length 35mm/i });
+    expect(pill.textContent).toContain('35mm');
+
+    // Click opens presets popover
+    fireEvent.click(pill);
+    expect(useGuratStore.getState().openPopover).toBe('lens');
+    fireEvent.click(screen.getByRole('menuitem', { name: '85mm' }));
+    expect(engine.setFocalLengthMm).toHaveBeenCalledWith(85);
+    expect(useGuratStore.getState().openPopover).toBe('none');
+
+    // Drag scrub calls setFocalLengthMm without opening popover
+    const updatedPill = screen.getByRole('button', { name: /focal length 85mm/i });
+    fireEvent.pointerDown(updatedPill, { pointerId: 3, clientX: 100, clientY: 20 });
+    fireEvent.pointerMove(updatedPill, { pointerId: 3, clientX: 125, clientY: 20 });
+    fireEvent.pointerUp(updatedPill, { pointerId: 3, clientX: 125, clientY: 20 });
+    expect(engine.setFocalLengthMm).toHaveBeenLastCalledWith(expect.any(Number));
+    expect((engine.setFocalLengthMm as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0]).toBeGreaterThan(85);
+  });
+
+  it('BookmarksBar starts collapsed when empty, expands when opened or populated, and dispatches all playback & CRUD calls', () => {
+    const bm1 = makeBookmark('bm-1', 'Shot 1');
+    const bm2 = makeBookmark('bm-2', 'Shot 2');
+    const { engine, emitSnapshot } = createPhase2MockEngine({ bookmarks: [] });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    render(<BookmarksBar />);
+
+    // Collapsed behind Bookmarks chip when empty
+    const chip = screen.getByRole('button', { name: /bookmarks/i });
+    expect(chip.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: /capture view/i })).toBeNull();
+
+    // Open bar and capture a view
+    fireEvent.click(chip);
+    fireEvent.click(screen.getByRole('button', { name: /capture view/i }));
+    expect(engine.captureBookmark).toHaveBeenCalledTimes(1);
+
+    // Populate bookmarks
+    act(() => {
+      emitSnapshot({ bookmarks: [bm1, bm2], activeBookmarkIndex: 0 });
+    });
+
+    expect(screen.getByText('1/2')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /play bookmarks/i }));
+    expect(engine.playBookmarks).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '2x' }));
+    expect(engine.setBookmarkSpeed).toHaveBeenCalledWith(2);
+
+    fireEvent.click(screen.getByRole('button', { name: /fly to shot 2/i }));
+    expect(engine.flyToBookmark).toHaveBeenCalledWith('bm-2');
+
+    fireEvent.click(screen.getByRole('button', { name: /next bookmark/i }));
+    expect(engine.stepBookmark).toHaveBeenCalledWith('next');
+
+    fireEvent.click(screen.getByRole('button', { name: /previous bookmark/i }));
+    expect(engine.stepBookmark).toHaveBeenCalledWith('prev');
+
+    fireEvent.click(screen.getByRole('button', { name: /update shot 1/i }));
+    expect(engine.updateBookmarkToCurrentView).toHaveBeenCalledWith('bm-1');
+
+    fireEvent.click(screen.getByRole('button', { name: /delete shot 2/i }));
+    expect(engine.deleteBookmark).toHaveBeenCalledWith('bm-2');
+  });
+
+  it('TopBar wires Fill tool, Context Fade toggle, and embeds FocalLengthPill', () => {
+    const { engine } = createPhase2MockEngine({ focalLengthMm: 35, contextFadeEnabled: false });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    render(
+      <TopBar
+        onOpenGallery={vi.fn()}
+        onOpenExport={vi.fn()}
+        onQuickSave={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /^fill$/i }));
+    expect(engine.setTool).toHaveBeenCalledWith('fill');
+
+    fireEvent.click(screen.getByRole('button', { name: /context fade/i }));
+    expect(engine.setContextFade).toHaveBeenCalledWith(true);
+
+    expect(screen.getByRole('button', { name: /focal length 35mm/i })).toBeTruthy();
+  });
+
+  it('BottomContextDock adds Canvas Plane & Portal Frame actions and activates Transform Joystick for canvas or fill selection', () => {
+    const { engine, emitSnapshot } = createPhase2MockEngine({
+      selectedStrokeIds: [],
+      selectedGuideId: null,
+      selectedCanvasId: null,
+      selectedFillIds: [],
+    });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    render(<BottomContextDock />);
+
+    fireEvent.click(screen.getByRole('button', { name: /canvas plane/i }));
+    expect(engine.createCanvasPlane).toHaveBeenCalledWith('view');
+
+    fireEvent.click(screen.getByRole('button', { name: /portal frame/i }));
+    expect(engine.createPortalFrame).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      emitSnapshot({ selectedCanvasId: 'canvas-1' });
+    });
+    expect(screen.getByLabelText(/transform joystick/i)).toBeTruthy();
+
+    act(() => {
+      emitSnapshot({ selectedCanvasId: null, selectedFillIds: ['fill-1'] });
+    });
+    expect(screen.getByLabelText(/transform joystick/i)).toBeTruthy();
+  });
+
+  it('ColorMaterialPopover includes Cloud White / Match BG matte swatch setting backgroundColor and opacity 1', () => {
+    const { engine } = createPhase2MockEngine();
+    engine.updateEnvironment({ backgroundColor: '#f5f5f7' });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    act(() => {
+      useGuratStore.getState().setOpenPopover('color');
+    });
+    render(<ColorMaterialPopover />);
+
+    fireEvent.click(screen.getByRole('button', { name: /match bg|cloud white/i }));
+    expect(engine.setMaterialConfig).toHaveBeenCalledWith({
+      color: '#f5f5f7',
+      opacity: 1,
+    });
+  });
+});

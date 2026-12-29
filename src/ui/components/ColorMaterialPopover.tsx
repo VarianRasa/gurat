@@ -448,6 +448,37 @@ export function ColorMaterialPopover() {
             );
           })}
         </div>
+
+        {/* 1-tap Mental Canvas occlusion cloud / matte background swatch */}
+        <button
+          type="button"
+          onClick={() =>
+            applyDiscreteMaterialPatch({
+              color: snapshot.environment.backgroundColor,
+              opacity: 1,
+            })
+          }
+          aria-label="Cloud White / Match BG"
+          className={`studio-chip w-full justify-between gap-2 px-2.5 ${
+            material.color.toLowerCase() ===
+              snapshot.environment.backgroundColor.toLowerCase() &&
+            Math.abs(material.opacity - 1) < 1e-3
+              ? 'studio-chip-active'
+              : ''
+          }`}
+        >
+          <span className="flex items-center gap-2">
+            <span
+              aria-hidden="true"
+              className="h-5 w-5 shrink-0 rounded-md border border-[var(--studio-border)]"
+              style={{ backgroundColor: snapshot.environment.backgroundColor }}
+            />
+            <span>Cloud White / Match BG</span>
+          </span>
+          <span className="font-mono text-[10px] uppercase opacity-70">
+            {snapshot.environment.backgroundColor}
+          </span>
+        </button>
       </div>
 
       <div className="studio-divider-x" aria-hidden="true" />

@@ -3,6 +3,7 @@ import {
   Circle,
   Clipboard,
   ClipboardPaste,
+  Contrast,
   Copy,
   Download,
   Eraser,
@@ -11,6 +12,7 @@ import {
   Menu,
   Minus,
   MousePointer2,
+  PaintBucket,
   PenTool,
   Save,
   Shapes,
@@ -18,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { MirrorPlaneConfig, ShapeKind } from '../../engine/core/types';
 import { useGuratStore } from '../store/useGuratStore';
+import { FocalLengthPill } from './FocalLengthPill';
 
 export interface TopBarProps {
   onOpenGallery(): void;
@@ -164,6 +167,11 @@ export function TopBar({
         </button>
       </div>
 
+      {/* Top-center floating focal length pill (wraps cleanly on narrow mobile) */}
+      <div className="pointer-events-auto order-3 flex w-full justify-center md:order-none md:w-auto">
+        <FocalLengthPill />
+      </div>
+
       {/* Top-right floating tool pill bar */}
       <nav
         aria-label="Primary tools"
@@ -225,6 +233,18 @@ export function TopBar({
               </div>
             ) : null}
           </div>
+
+          {/* Fill */}
+          <button
+            type="button"
+            onClick={() => engine?.setTool('fill')}
+            aria-label="Fill"
+            aria-pressed={snapshot.activeTool === 'fill'}
+            title="Fill (F)"
+            className={`studio-btn ${snapshot.activeTool === 'fill' ? 'studio-btn-active' : ''}`}
+          >
+            <PaintBucket className="h-4 w-4" strokeWidth={1.7} />
+          </button>
 
           <span className="studio-divider-y mx-0.5" aria-hidden="true" />
 
@@ -361,6 +381,18 @@ export function TopBar({
           </div>
 
           <span className="studio-divider-y mx-0.5" aria-hidden="true" />
+
+          {/* Context Fade toggle */}
+          <button
+            type="button"
+            onClick={() => engine?.setContextFade(!snapshot.contextFadeEnabled)}
+            aria-label="Context Fade"
+            aria-pressed={snapshot.contextFadeEnabled}
+            title="Context Fade (C) — dim surrounding canvases & layers"
+            className={`studio-btn ${snapshot.contextFadeEnabled ? 'studio-btn-active' : ''}`}
+          >
+            <Contrast className="h-4 w-4" strokeWidth={1.7} />
+          </button>
 
           {/* Stage Drawer toggle */}
           <button

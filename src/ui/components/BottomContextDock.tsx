@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   Focus,
+  Frame,
   Layers,
   Lock,
   Maximize2,
@@ -17,6 +18,7 @@ import {
   RotateCw,
   Spline,
   Square,
+  SquareStack,
   Trash2,
   Triangle,
   Unlock,
@@ -58,9 +60,13 @@ export function BottomContextDock() {
   const openPopover = useGuratStore((s) => s.openPopover);
   const togglePopover = useGuratStore((s) => s.togglePopover);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
+  const setCanvasesRailOpen = useGuratStore((s) => s.setCanvasesRailOpen);
 
   const hasSelection =
-    snapshot.selectedStrokeIds.length > 0 || snapshot.selectedGuideId !== null;
+    snapshot.selectedStrokeIds.length > 0 ||
+    snapshot.selectedGuideId !== null ||
+    snapshot.selectedCanvasId !== null ||
+    snapshot.selectedFillIds.length > 0;
 
   const padRef = useRef<HTMLDivElement | null>(null);
   const puckRef = useRef<HTMLDivElement | null>(null);
@@ -137,12 +143,18 @@ export function BottomContextDock() {
   };
 
   if (hasSelection) {
+    const strokeCount = snapshot.selectedStrokeIds.length;
+    const fillCount = snapshot.selectedFillIds.length;
     const label =
-      snapshot.selectedGuideId !== null
-        ? 'Guide'
-        : `${snapshot.selectedStrokeIds.length} ${
-            snapshot.selectedStrokeIds.length === 1 ? 'stroke' : 'strokes'
-          }`;
+      snapshot.selectedCanvasId !== null
+        ? 'Canvas'
+        : snapshot.selectedGuideId !== null
+          ? 'Guide'
+          : fillCount > 0 && strokeCount === 0
+            ? `${fillCount} ${fillCount === 1 ? 'fill' : 'fills'}`
+            : strokeCount > 0 && fillCount > 0
+              ? `${strokeCount + fillCount} items`
+              : `${strokeCount} ${strokeCount === 1 ? 'stroke' : 'strokes'}`;
 
     return (
       <div
@@ -306,6 +318,7 @@ export function BottomContextDock() {
             </button>
             <button
               type="button"
+              disabled={snapshot.selectedCanvasId !== null}
               onClick={() => engine?.duplicateSelected()}
               aria-label="Duplicate selection"
               title="Duplicate"
@@ -535,6 +548,37 @@ export function BottomContextDock() {
             )}
           </div>
         ) : null}
+
+        <span className="studio-divider-y mx-0.5" aria-hidden="true" />
+
+        {/* Quick 2.5D Canvas Plane & Portal Frame actions */}
+        <button
+          type="button"
+          onClick={() => {
+            engine?.createCanvasPlane('view');
+            setCanvasesRailOpen(true);
+          }}
+          aria-label="Canvas Plane"
+          title="New view-aligned Canvas Plane"
+          className="studio-btn gap-1.5 px-2.5 text-[12px] font-medium tracking-tight"
+        >
+          <SquareStack className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+          <span className="hidden lg:inline">Canvas</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            engine?.createPortalFrame();
+            setCanvasesRailOpen(true);
+          }}
+          aria-label="Portal Frame"
+          title="New Portal Frame"
+          className="studio-btn gap-1.5 px-2.5 text-[12px] font-medium tracking-tight"
+        >
+          <Frame className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+          <span className="hidden xl:inline">Portal</span>
+        </button>
 
         <span className="studio-divider-y mx-0.5" aria-hidden="true" />
 
