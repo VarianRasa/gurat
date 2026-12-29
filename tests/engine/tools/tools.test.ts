@@ -15,6 +15,7 @@ import {
   pointToSegmentDistanceSq,
   splitStrokeByEraser,
 } from '../../../src/engine/tools/EraseMath';
+import * as MirrorMath from '../../../src/engine/tools/MirrorMath';
 import {
   createMirroredStroke,
   getMirrorPlaneBasis,
@@ -472,5 +473,65 @@ describe('ToolController', () => {
     controller.previewTransformSelected('move', [0, 0, 0]);
     expect(controller.commitTransformSession()).toBe(false);
     expect(history.getUndoCount()).toBe(prevUndo);
+  });
+
+  it('hoists mirror basis per transform session and cancels/invalidates stale sessions safely', () => {
+    const { controller, history, strokes } = createHarness();
+    controller.setMirror({ enabled: true, axis: 'x', position: [0, 0, 0], rotation: [0, 0, 0] });
+    const left = makeLineStroke('m-left', [-1, -2, -3, -4, -5], { normal: [0, 1, 0] });
+    const [, right] = controller.commitDrawnStroke(left);
+
+    const basisSpy = vi.spyOn(MirrorMath, 'getMirrorPlaneBasis');
+    try {
+      controller.setSelection(['m-left']);
+      controller.beginTransformSession();
+      const callsAfterBegin = basisSpy.mock.calls.length;
+
+      // Repeated mirrored previews must reuse the hoisted basis (zero extra basis calls).
+      controller.previewTransformSelected('move', [-2, 1, 0]);
+      controller.previewTransformSelected('move', [-4, 2, 0]);
+      expect(basisSpy.mock.calls.length).toBe(callsAfterBegin);
+      expectVec3Close(strokes.get('m-left')!.points[0].position, [-5, 2, 0]);
+      expectVec3Close(strokes.get(right.id)!.points[0].position, [5, 2, 0]);
+
+      // cancelTransformSession restores both original and mirrored baselines and clears session.
+      const undoBeforeCancel = history.getUndoCount();
+      controller.cancelTransformSession();
+      expectVec3Close(strokes.get('m-left')!.points[0].position, [-1, 0, 0]);
+      expectVec3Close(strokes.get(right.id)!.points[0].position, [1, 0, 0]);
+      expect(controller.commitTransformSession()).toBe(false);
+      expect(history.getUndoCount()).toBe(undoBeforeCancel);
+    } finally {
+      basisSpy.mockRestore();
+    }
+
+    // Skipping externally removed entries during preview/cancel prevents resurrection.
+    controller.setSelection(['m-left']);
+    controller.beginTransformSession();
+    controller.previewTransformSelected('move', [0, 3, 0]);
+    strokes.delete(right.id);
+    controller.previewTransformSelected('move', [0, 4, 0]);
+    expect(strokes.has(right.id)).toBe(false);
+    controller.cancelTransformSession();
+    expect(strokes.has(right.id)).toBe(false);
+    expectVec3Close(strokes.get('m-left')!.points[0].position, [-1, 0, 0]);
+
+    // deleteSelected invalidates active session so subsequent preview cannot resurrect deleted strokes.
+    controller.setSelection(['m-left']);
+    controller.beginTransformSession();
+    controller.previewTransformSelected('move', [0, 2, 0]);
+    expect(controller.deleteSelected()).toBe(true);
+    expect(strokes.has('m-left')).toBe(false);
+    controller.previewTransformSelected('move', [0, 5, 0]);
+    expect(strokes.has('m-left')).toBe(false);
+
+    // clearSelection invalidates active session so subsequent preview is a no-op.
+    expect(history.undo()).toBe(true);
+    expect(strokes.has('m-left')).toBe(true);
+    controller.setSelection(['m-left']);
+    controller.beginTransformSession();
+    controller.clearSelection();
+    controller.previewTransformSelected('move', [0, 9, 0]);
+    expectVec3Close(strokes.get('m-left')!.points[0].position, [-1, 2, 0]);
   });
 });

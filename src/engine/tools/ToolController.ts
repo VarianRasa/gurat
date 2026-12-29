@@ -13,7 +13,7 @@ import type { StageManager } from '../stage/StageManager';
 import { doesVacuumHitStroke, pointToSegmentDistanceSq, splitStrokeByEraser } from './EraseMath';
 import {
   createMirroredStroke,
-  reflectNormalAcrossPlane,
+  getMirrorPlaneBasis,
   reflectPointAcrossPlane,
 } from './MirrorMath';
 
@@ -35,6 +35,11 @@ export interface ToolControllerHost {
   replaceStroke(stroke: StrokeData): void;
 }
 
+interface MirrorBasis {
+  origin: THREE.Vector3;
+  normal: THREE.Vector3;
+}
+
 interface TransformEntry {
   before: StrokeData;
   isMirrored: boolean;
@@ -43,7 +48,7 @@ interface TransformEntry {
 interface TransformSession {
   entries: TransformEntry[];
   defaultPivot: Vec3;
-  mirrorSnapshot: MirrorPlaneConfig;
+  mirrorBasis: MirrorBasis | null;
 }
 
 const DEFAULT_OFFSET: Vec3 = [0.25, 0, 0.25];
@@ -144,13 +149,38 @@ function safeScaleFactor(value: number): number {
   return value;
 }
 
+function reflectPointWithBasis(p: Vec3, origin: THREE.Vector3, normal: THREE.Vector3): Vec3 {
+  const dx = p[0] - origin.x;
+  const dy = p[1] - origin.y;
+  const dz = p[2] - origin.z;
+  const twiceDist = 2 * (dx * normal.x + dy * normal.y + dz * normal.z);
+  return [
+    p[0] - twiceDist * normal.x,
+    p[1] - twiceDist * normal.y,
+    p[2] - twiceDist * normal.z,
+  ];
+}
+
+function reflectNormalWithBasis(n: Vec3, normal: THREE.Vector3): Vec3 {
+  const twiceDot = 2 * (n[0] * normal.x + n[1] * normal.y + n[2] * normal.z);
+  const rx = n[0] - twiceDot * normal.x;
+  const ry = n[1] - twiceDot * normal.y;
+  const rz = n[2] - twiceDot * normal.z;
+  const lenSq = rx * rx + ry * ry + rz * rz;
+  if (lenSq > MIN_VEC_LEN_SQ) {
+    const invLen = 1 / Math.sqrt(lenSq);
+    return [rx * invLen, ry * invLen, rz * invLen];
+  }
+  return [rx, ry, rz];
+}
+
 function applyRawTransformToPoint(
   position: Vec3,
   normal: Vec3,
   mode: TransformMode,
   delta: Vec3,
   pivot: Vec3,
-  rotQuat: THREE.Quaternion,
+  rotQuat: THREE.Quaternion | null,
 ): { position: Vec3; normal: Vec3 } {
   if (mode === 'move') {
     return {
@@ -159,7 +189,7 @@ function applyRawTransformToPoint(
     };
   }
 
-  if (mode === 'rotate') {
+  if (mode === 'rotate' && rotQuat) {
     const rel = new THREE.Vector3(
       position[0] - pivot[0],
       position[1] - pivot[1],
@@ -203,26 +233,26 @@ function transformStrokeFromBaseline(
   delta: Vec3,
   pivot: Vec3,
   isMirrored: boolean,
-  mirror: MirrorPlaneConfig,
+  mirrorBasis: MirrorBasis | null,
 ): StrokeData {
   const rotQuat =
     mode === 'rotate'
       ? new THREE.Quaternion().setFromEuler(new THREE.Euler(delta[0], delta[1], delta[2], 'XYZ'))
-      : new THREE.Quaternion();
+      : null;
 
   const out = cloneStroke(baseline);
   for (const pt of out.points) {
-    if (!isMirrored) {
+    if (!isMirrored || !mirrorBasis) {
       const next = applyRawTransformToPoint(pt.position, pt.normal, mode, delta, pivot, rotQuat);
       pt.position = next.position;
       pt.normal = next.normal;
     } else {
       // Exact Householder conjugation R(T(R(p))) works for any plane axis, offset, or rotation.
-      const reflPos = reflectPointAcrossPlane(pt.position, mirror);
-      const reflNorm = reflectNormalAcrossPlane(pt.normal, mirror);
+      const reflPos = reflectPointWithBasis(pt.position, mirrorBasis.origin, mirrorBasis.normal);
+      const reflNorm = reflectNormalWithBasis(pt.normal, mirrorBasis.normal);
       const next = applyRawTransformToPoint(reflPos, reflNorm, mode, delta, pivot, rotQuat);
-      pt.position = reflectPointAcrossPlane(next.position, mirror);
-      pt.normal = reflectNormalAcrossPlane(next.normal, mirror);
+      pt.position = reflectPointWithBasis(next.position, mirrorBasis.origin, mirrorBasis.normal);
+      pt.normal = reflectNormalWithBasis(next.normal, mirrorBasis.normal);
     }
   }
   return out;
@@ -298,6 +328,7 @@ export class ToolController {
   }
 
   setTool(tool: ToolId): void {
+    this.transformSession = null;
     this.tool = tool;
   }
 
@@ -322,6 +353,7 @@ export class ToolController {
   }
 
   setSelection(ids: string[]): void {
+    this.transformSession = null;
     const strokes = this.host.getStrokes();
     const unique: string[] = [];
     const seen = new Set<string>();
@@ -337,10 +369,12 @@ export class ToolController {
   }
 
   clearSelection(): void {
+    this.transformSession = null;
     this.selection = [];
   }
 
   selectGroup(groupId: string): void {
+    this.transformSession = null;
     const next: string[] = [];
     for (const stroke of this.host.getStrokes().values()) {
       if (stroke.groupId === groupId && this.isStrokeAccessible(stroke)) {
@@ -351,6 +385,7 @@ export class ToolController {
   }
 
   selectStrokeAtWorldPoint(point: Vec3, radius: number, additive = false): string | null {
+    this.transformSession = null;
     if (!Number.isFinite(radius) || radius < 0) {
       if (!additive) {
         this.selection = [];
@@ -391,6 +426,7 @@ export class ToolController {
   }
 
   selectStrokesInList(ids: string[], additive = false): void {
+    this.transformSession = null;
     const strokes = this.host.getStrokes();
     const base = additive ? this.selection.filter((id) => {
       const s = strokes.get(id);
@@ -438,6 +474,7 @@ export class ToolController {
   }
 
   applyEraseAt(worldPos: Vec3, radius: number): boolean {
+    this.transformSession = null;
     if (!Number.isFinite(radius) || radius < 0) {
       return false;
     }
@@ -520,6 +557,7 @@ export class ToolController {
   }
 
   applyVacuumAt(worldPos: Vec3, radius: number): boolean {
+    this.transformSession = null;
     if (!Number.isFinite(radius) || radius < 0) {
       return false;
     }
@@ -583,6 +621,7 @@ export class ToolController {
   }
 
   deleteSelected(): boolean {
+    this.transformSession = null;
     const removed = this.getAccessibleSelectedStrokes().map(cloneStroke);
     if (removed.length === 0) {
       return false;
@@ -712,6 +751,7 @@ export class ToolController {
   beginTransformSession(): void {
     const selected = this.getAccessibleSelectedStrokes();
     const mirrorSnapshot = cloneMirror(this.mirror);
+    const mirrorBasis = mirrorSnapshot.enabled ? getMirrorPlaneBasis(mirrorSnapshot) : null;
     const entries: TransformEntry[] = selected.map((s) => ({
       before: cloneStroke(s),
       isMirrored: false,
@@ -740,7 +780,7 @@ export class ToolController {
     this.transformSession = {
       entries,
       defaultPivot: computeCentroid(selected),
-      mirrorSnapshot,
+      mirrorBasis,
     };
   }
 
@@ -753,17 +793,36 @@ export class ToolController {
       return;
     }
 
+    const strokes = this.host.getStrokes();
     const effectivePivot = pivot ? cloneVec3(pivot) : session.defaultPivot;
     for (const entry of session.entries) {
+      if (!strokes.has(entry.before.id)) {
+        continue;
+      }
       const next = transformStrokeFromBaseline(
         entry.before,
         mode,
         delta,
         effectivePivot,
         entry.isMirrored,
-        session.mirrorSnapshot,
+        session.mirrorBasis,
       );
       this.host.replaceStroke(next);
+    }
+  }
+
+  cancelTransformSession(): void {
+    const session = this.transformSession;
+    this.transformSession = null;
+    if (!session || session.entries.length === 0) {
+      return;
+    }
+
+    const strokes = this.host.getStrokes();
+    for (const entry of session.entries) {
+      if (strokes.has(entry.before.id)) {
+        this.host.replaceStroke(cloneStroke(entry.before));
+      }
     }
   }
 
