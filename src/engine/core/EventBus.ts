@@ -14,7 +14,7 @@ export class EventBus<TEvents extends Record<string, unknown>> {
     targetBucket.add(wrapped);
     return () => {
       targetBucket.delete(wrapped);
-      if (targetBucket.size === 0) {
+      if (targetBucket.size === 0 && this.listeners.get(event) === targetBucket) {
         this.listeners.delete(event);
       }
     };

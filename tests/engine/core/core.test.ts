@@ -62,4 +62,18 @@ describe('Core types & EventBus', () => {
     expect(b).toHaveBeenCalledTimes(1);
     expect(c).not.toHaveBeenCalled();
   });
+
+  it('ignores stale unsubscribe after clear() so new listeners remain subscribed', () => {
+    const bus = new EventBus<{ changed: number }>();
+    const fn1 = vi.fn();
+    const fn2 = vi.fn();
+    const staleUnsub = bus.on('changed', fn1);
+    bus.clear();
+    bus.on('changed', fn2);
+    staleUnsub();
+    bus.emit('changed', 42);
+    expect(fn1).not.toHaveBeenCalled();
+    expect(fn2).toHaveBeenCalledTimes(1);
+    expect(fn2).toHaveBeenCalledWith(42);
+  });
 });
