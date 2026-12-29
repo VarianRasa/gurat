@@ -157,6 +157,39 @@ describe('StrokeStabilizer', () => {
     expect(pExtreme).toBeGreaterThanOrEqual(0.2);
     expect(pExtreme).toBeLessThan(0.21);
   });
+
+  it('increases damping monotonically from level 0.5 to 1.0 and stays consistent across 60 Hz vs 120 Hz', () => {
+    const measureJitterMean = (level: number): number => {
+      const s = new StrokeStabilizer(level);
+      s.filter2D(0, 0, 0);
+      let sum = 0;
+      for (let i = 1; i <= 60; i++) {
+        const out = s.filter2D(i * 3, i % 2 === 0 ? 6 : -6, i * 16);
+        if (i >= 15) sum += Math.abs(out.y);
+      }
+      return sum / 46;
+    };
+
+    const mean05 = measureJitterMean(0.5);
+    const mean07 = measureJitterMean(0.7);
+    const mean10 = measureJitterMean(1.0);
+    expect(mean07).toBeLessThan(mean05);
+    expect(mean10).toBeLessThan(mean07);
+
+    // Compare step response at t = 320ms under 60 Hz (dt=16ms) vs 120 Hz (dt=8ms)
+    const runStep = (dtMs: number): number => {
+      const s = new StrokeStabilizer(0.8);
+      let x = s.filter2D(0, 0, 0).x;
+      for (let t = dtMs; t <= 320; t += dtMs) {
+        x = s.filter2D(100, 0, t).x;
+      }
+      return x;
+    };
+
+    const x60 = runStep(16);
+    const x120 = runStep(8);
+    expect(Math.abs(x60 - x120)).toBeLessThan(5);
+  });
 });
 
 describe('UniversalInputManager', () => {
@@ -610,6 +643,85 @@ describe('UniversalInputManager', () => {
       );
       expect(callbacks.onOrbit).not.toHaveBeenCalled();
     });
+
+    it('uses performance.now() domain when pen event has timeStamp = 0 so touch is not locked out after 250ms', () => {
+      const startNow = performance.now();
+
+      manager.handlePointerDown(
+        makePointerEvent('pointerdown', {
+          pointerId: 10,
+          pointerType: 'pen',
+          timeStamp: 0,
+        }),
+      );
+      manager.handlePointerUp(
+        makePointerEvent('pointerup', {
+          pointerId: 10,
+          pointerType: 'pen',
+          timeStamp: 0,
+        }),
+      );
+
+      // Within 250ms (DOMHighResTimeStamp domain) -> still rejected
+      manager.handlePointerDown(
+        makePointerEvent('pointerdown', {
+          pointerId: 20,
+          pointerType: 'touch',
+          clientX: 10,
+          clientY: 10,
+          timeStamp: startNow + 120,
+        }),
+      );
+      manager.handlePointerMove(
+        makePointerEvent('pointermove', {
+          pointerId: 20,
+          pointerType: 'touch',
+          clientX: 40,
+          clientY: 20,
+          timeStamp: startNow + 140,
+        }),
+      );
+      manager.handlePointerUp(
+        makePointerEvent('pointerup', {
+          pointerId: 20,
+          pointerType: 'touch',
+          clientX: 40,
+          clientY: 20,
+          timeStamp: startNow + 150,
+        }),
+      );
+      expect(callbacks.onOrbit).not.toHaveBeenCalled();
+
+      // Past 250ms in performance.now() domain -> allowed (not locked out against Date.now())
+      manager.handlePointerDown(
+        makePointerEvent('pointerdown', {
+          pointerId: 21,
+          pointerType: 'touch',
+          clientX: 10,
+          clientY: 10,
+          timeStamp: startNow + 260,
+        }),
+      );
+      manager.handlePointerMove(
+        makePointerEvent('pointermove', {
+          pointerId: 21,
+          pointerType: 'touch',
+          clientX: 35,
+          clientY: 25,
+          timeStamp: startNow + 280,
+        }),
+      );
+      manager.handlePointerUp(
+        makePointerEvent('pointerup', {
+          pointerId: 21,
+          pointerType: 'touch',
+          clientX: 35,
+          clientY: 25,
+          timeStamp: startNow + 290,
+        }),
+      );
+      expect(callbacks.onOrbit).toHaveBeenCalledWith(25, 15);
+    });
   });
 
   describe('Finger-only multi-touch gestures', () => {
@@ -876,6 +988,87 @@ describe('UniversalInputManager', () => {
       expect(callbacks.onDrawStart).toHaveBeenCalledTimes(1);
       expect(callbacks.onDrawMove).toHaveBeenCalledTimes(1);
       expect(callbacks.onDrawEnd).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not emit spurious onUndoGesture when a 2nd finger lands after an active 1-finger draw or 1-finger stylus orbit', () => {
+      // Case A: active 1-finger draw (grace timer elapsed) -> 2nd finger down & quick lift
+      manager.handlePointerDown(
+        makePointerEvent('pointerdown', {
+          pointerId: 1,
+          pointerType: 'touch',
+          clientX: 50,
+          clientY: 50,
+          timeStamp: 1000,
+        }),
+      );
+      vi.advanceTimersByTime(100);
+      expect(callbacks.onDrawStart).toHaveBeenCalledTimes(1);
+
+      manager.handlePointerDown(
+        makePointerEvent('pointerdown', {
+          pointerId: 2,
+          pointerType: 'touch',
+          clientX: 120,
+          clientY: 50,
+          timeStamp: 1110,
+        }),
+      );
+      expect(callbacks.onDrawEnd).toHaveBeenCalledTimes(1);
+
+      manager.handlePointerUp(
+        makePointerEvent('pointerup', { pointerId: 1, pointerType: 'touch', timeStamp: 1150 }),
+      );
+      manager.handlePointerUp(
+        makePointerEvent('pointerup', { pointerId: 2, pointerType: 'touch', timeStamp: 1160 }),
+      );
+      expect(callbacks.onUndoGesture).not.toHaveBeenCalled();
+      expect(callbacks.onRedoGesture).not.toHaveBeenCalled();
+
+      // Case B: 1-finger stylus orbit past tap threshold -> 2nd finger down & quick lift
+      manager.handlePointerDown(
+        makePointerEvent('pointerdown', { pointerId: 10, pointerType: 'pen', timeStamp: 2000 }),
+      );
+      manager.handlePointerUp(
+        makePointerEvent('pointerup', { pointerId: 10, pointerType: 'pen', timeStamp: 2010 }),
+      );
+
+      manager.handlePointerDown(
+        makePointerEvent('pointerdown', {
+          pointerId: 3,
+          pointerType: 'touch',
+          clientX: 100,
+          clientY: 100,
+          timeStamp: 2400,
+        }),
+      );
+      manager.handlePointerMove(
+        makePointerEvent('pointermove', {
+          pointerId: 3,
+          pointerType: 'touch',
+          clientX: 130,
+          clientY: 100,
+          timeStamp: 2440,
+        }),
+      );
+      expect(callbacks.onOrbit).toHaveBeenCalledWith(30, 0);
+
+      manager.handlePointerDown(
+        makePointerEvent('pointerdown', {
+          pointerId: 4,
+          pointerType: 'touch',
+          clientX: 200,
+          clientY: 100,
+          timeStamp: 2460,
+        }),
+      );
+      manager.handlePointerUp(
+        makePointerEvent('pointerup', { pointerId: 3, pointerType: 'touch', timeStamp: 2490 }),
+      );
+      manager.handlePointerUp(
+        makePointerEvent('pointerup', { pointerId: 4, pointerType: 'touch', timeStamp: 2500 }),
+      );
+      expect(callbacks.onUndoGesture).not.toHaveBeenCalled();
+      expect(callbacks.onRedoGesture).not.toHaveBeenCalled();
     });
   });
 

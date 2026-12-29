@@ -72,7 +72,9 @@ function getEventTimestamp(e: PointerEvent): number {
   if (typeof e.timeStamp === 'number' && Number.isFinite(e.timeStamp) && e.timeStamp > 0) {
     return e.timeStamp;
   }
-  return Date.now();
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -314,6 +316,7 @@ export class UniversalInputManager {
     if (this.activeTouchDrawPointerId !== null) {
       const activeTouch = this.activeTouches.get(this.activeTouchDrawPointerId);
       this.activeTouchDrawPointerId = null;
+      this.gestureDragged = true;
       if (activeTouch) {
         this.callbacks.onDrawEnd(activeTouch.sample);
       }
@@ -404,6 +407,10 @@ export class UniversalInputManager {
           }
         }
         this.prevCentroid = { x: touch.x, y: touch.y };
+        this.maxPointerTravel = Math.max(this.maxPointerTravel, travel);
+        if (this.maxPointerTravel > TAP_MAX_MOVE_PX) {
+          this.gestureDragged = true;
+        }
       }
       return;
     }

@@ -11,12 +11,12 @@ function clamp(value: number, min: number, max: number): number {
 
 function smoothingFactor(cutoffHz: number, dtSec: number): number {
   const tau = 1 / (2 * Math.PI * cutoffHz);
-  return 1 / (1 + tau / dtSec);
+  return 1 - Math.exp(-dtSec / tau);
 }
 
 /**
- * 2D pointer stabilization combining an adaptive One-Euro filter with
- * progressive exponential smoothing at higher stabilization levels.
+ * 2D pointer stabilization using a frame-rate-independent One-Euro filter
+ * whose cutoff and velocity slope decrease monotonically with level in [0, 1].
  */
 export class StrokeStabilizer {
   private level = 0;
@@ -79,25 +79,13 @@ export class StrokeStabilizer {
     const edy = this.lastDy + alphaD * (dy - this.lastDy);
     const speed = Math.hypot(edx, edy);
 
-    const minCutoffHz = 5.0 * Math.pow(0.05, this.level);
-    const beta = 0.001 + (1 - this.level) * 0.007;
+    const minCutoffHz = 6.0 * Math.pow(0.08, this.level);
+    const beta = 0.008 * Math.pow(0.15, this.level);
     const cutoffHz = minCutoffHz + beta * speed;
     const alpha = smoothingFactor(cutoffHz, dtSec);
 
-    const oneEuroX = this.lastFilteredX + alpha * (x - this.lastFilteredX);
-    const oneEuroY = this.lastFilteredY + alpha * (y - this.lastFilteredY);
-
-    // Blend progressively toward heavier exponential moving average above 0.5
-    let outX = oneEuroX;
-    let outY = oneEuroY;
-    if (this.level > 0.5) {
-      const emaBlend = (this.level - 0.5) * 2;
-      const emaAlpha = 0.25 * (1 - emaBlend) + 0.08 * emaBlend;
-      const emaX = this.lastFilteredX + emaAlpha * (x - this.lastFilteredX);
-      const emaY = this.lastFilteredY + emaAlpha * (y - this.lastFilteredY);
-      outX = oneEuroX + emaBlend * (emaX - oneEuroX);
-      outY = oneEuroY + emaBlend * (emaY - oneEuroY);
-    }
+    const outX = this.lastFilteredX + alpha * (x - this.lastFilteredX);
+    const outY = this.lastFilteredY + alpha * (y - this.lastFilteredY);
 
     this.lastTimeMs = timestampMs;
     this.lastRawX = x;
