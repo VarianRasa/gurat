@@ -8,7 +8,9 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "deploy": "npm run build && wrangler pages deploy dist --project-name gurat",
+    "pages:dev": "npm run build && wrangler pages dev dist"
   },
   "dependencies": {
     "lucide-react": "^1.96.0",
