@@ -739,6 +739,51 @@ describe('VideoExporter', () => {
     expect(prepareRecording).not.toHaveBeenCalled();
   });
 
+  it('paces subsequent ticks against wall-clock frame deadlines and clamps delay to >= 1ms', async () => {
+    vi.useFakeTimers();
+    const startMs = 1_000_000;
+    vi.setSystemTime(startMs);
+    installMockMediaRecorder();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+
+    try {
+      const renderDurationsMs = [20, 60, 0];
+      let renderCall = 0;
+      const { driver } = createMockDriver({
+        renderFrame: vi.fn(() => {
+          const elapsed = renderDurationsMs[renderCall] ?? 0;
+          renderCall += 1;
+          if (elapsed > 0) {
+            vi.setSystemTime(Date.now() + elapsed);
+          }
+        }),
+      });
+
+      const promise = recordCanvasVideo(driver, {
+        mode: 'turntable',
+        fps: 20, // frameIntervalMs = 50
+        durationSec: 0.15, // totalFrames = 3
+      });
+
+      // Frame 0 took 20ms -> next deadline at start+50ms -> delay 30ms
+      expect(setTimeoutSpy.mock.calls.map((call) => call[1])).toEqual([30]);
+
+      // Frame 1 starts at +50ms and takes 60ms (+110ms) -> behind +100ms deadline -> clamped to 1ms
+      await vi.advanceTimersByTimeAsync(30);
+      expect(setTimeoutSpy.mock.calls.map((call) => call[1])).toEqual([30, 1]);
+
+      // Frame 2 starts at +111ms and takes 0ms -> next deadline at +150ms -> delay 39ms
+      await vi.advanceTimersByTimeAsync(1);
+      expect(setTimeoutSpy.mock.calls.map((call) => call[1])).toEqual([30, 1, 39]);
+
+      await vi.advanceTimersByTimeAsync(39);
+      const blob = await promise;
+      expect(blob.size).toBeGreaterThan(0);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
   it('cleans up and stops tracks if renderFrame throws mid-recording', async () => {
     const { instances } = installMockMediaRecorder();
     const { driver, stopTrack, cleanup } = createMockDriver({

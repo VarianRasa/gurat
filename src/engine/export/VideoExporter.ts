@@ -247,6 +247,7 @@ export function recordCanvasVideo(
       }
     };
 
+    const recordingStartMs = Date.now();
     let frameIndex = 0;
 
     const runTick = () => {
@@ -291,7 +292,11 @@ export function recordCanvasVideo(
       }
 
       frameIndex += 1;
-      timerId = setTimeout(runTick, frameIntervalMs);
+      const delayMs = Math.max(
+        1,
+        Math.round(recordingStartMs + frameIndex * frameIntervalMs - Date.now()),
+      );
+      timerId = setTimeout(runTick, delayMs);
     };
 
     runTick();
