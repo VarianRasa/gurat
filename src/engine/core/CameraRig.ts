@@ -1,0 +1,244 @@
+import * as THREE from 'three';
+import type { CameraState, Vec3 } from './types';
+
+export type ViewPreset = 'home' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
+
+const MIN_POLAR = 0.04;
+const MAX_POLAR = Math.PI - 0.04;
+const MIN_DISTANCE = 0.5;
+const MAX_DISTANCE = 200;
+const MIN_FOV = 15;
+const MAX_FOV = 110;
+const ORBIT_SENSITIVITY = 0.0065;
+const ZOOM_SENSITIVITY = 0.002;
+const DEFAULT_PAN_SCALE = 0.0018;
+const DAMPING_LAMBDA = 18;
+const MAX_DT_SEC = 0.1;
+const SNAP_EPS = 1e-5;
+const MAX_ZOOM_EXPONENT = 20;
+
+const HOME_TARGET: Vec3 = [0, 0, 0];
+const HOME_AZIMUTH = Math.PI / 4;
+const HOME_POLAR = Math.PI / 3;
+const HOME_DISTANCE = 10;
+const HOME_FOV = 45;
+
+const _worldUp = new THREE.Vector3(0, 1, 0);
+const _offset = new THREE.Vector3();
+const _forward = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _up = new THREE.Vector3();
+
+function clamp(value: number, min: number, max: number): number {
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
+}
+
+function finiteOr(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function computeSphericalOffset(azimuth: number, polar: number, distance: number, target: THREE.Vector3): THREE.Vector3 {
+  const sinPolar = Math.sin(polar);
+  return target.set(
+    distance * sinPolar * Math.sin(azimuth),
+    distance * Math.cos(polar),
+    distance * sinPolar * Math.cos(azimuth),
+  );
+}
+
+export class CameraRig {
+  readonly camera: THREE.PerspectiveCamera;
+
+  private readonly desiredTarget = new THREE.Vector3(...HOME_TARGET);
+  private desiredAzimuth = HOME_AZIMUTH;
+  private desiredPolar = HOME_POLAR;
+  private desiredDistance = HOME_DISTANCE;
+  private desiredFov = HOME_FOV;
+
+  private readonly currentTarget = new THREE.Vector3(...HOME_TARGET);
+  private currentAzimuth = HOME_AZIMUTH;
+  private currentPolar = HOME_POLAR;
+  private currentDistance = HOME_DISTANCE;
+
+  private viewportHeight = 0;
+
+  constructor(aspect = 16 / 9) {
+    const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
+    this.camera = new THREE.PerspectiveCamera(HOME_FOV, safeAspect, 0.05, 500);
+    this.syncCamera();
+  }
+
+  orbit(dx: number, dy: number): void {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    this.desiredAzimuth -= dx * ORBIT_SENSITIVITY;
+    this.desiredPolar = clamp(this.desiredPolar - dy * ORBIT_SENSITIVITY, MIN_POLAR, MAX_POLAR);
+  }
+
+  pan(dx: number, dy: number): void {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+
+    computeSphericalOffset(this.desiredAzimuth, this.desiredPolar, this.desiredDistance, _offset);
+    _forward.copy(_offset).negate();
+    if (_forward.lengthSq() < 1e-12) {
+      _forward.set(0, 0, -1);
+    } else {
+      _forward.normalize();
+    }
+
+    _right.crossVectors(_forward, _worldUp);
+    if (_right.lengthSq() < 1e-12) {
+      _right.set(1, 0, 0);
+    } else {
+      _right.normalize();
+    }
+    _up.crossVectors(_right, _forward).normalize();
+
+    const worldPerPixel =
+      this.viewportHeight > 0
+        ? (2 * this.desiredDistance * Math.tan(THREE.MathUtils.degToRad(this.desiredFov * 0.5))) /
+          this.viewportHeight
+        : this.desiredDistance * DEFAULT_PAN_SCALE;
+
+    this.desiredTarget.addScaledVector(_right, -dx * worldPerPixel);
+    this.desiredTarget.addScaledVector(_up, dy * worldPerPixel);
+  }
+
+  zoom(delta: number): void {
+    if (!Number.isFinite(delta) || delta === 0) return;
+    const exponent = clamp(delta * ZOOM_SENSITIVITY, -MAX_ZOOM_EXPONENT, MAX_ZOOM_EXPONENT);
+    this.desiredDistance = clamp(this.desiredDistance * Math.exp(exponent), MIN_DISTANCE, MAX_DISTANCE);
+  }
+
+  snapToView(preset: ViewPreset): void {
+    switch (preset) {
+      case 'home':
+        this.desiredTarget.set(...HOME_TARGET);
+        this.desiredAzimuth = HOME_AZIMUTH;
+        this.desiredPolar = HOME_POLAR;
+        this.desiredDistance = HOME_DISTANCE;
+        break;
+      case 'front':
+        this.desiredAzimuth = 0;
+        this.desiredPolar = Math.PI / 2;
+        break;
+      case 'back':
+        this.desiredAzimuth = Math.PI;
+        this.desiredPolar = Math.PI / 2;
+        break;
+      case 'right':
+        this.desiredAzimuth = Math.PI / 2;
+        this.desiredPolar = Math.PI / 2;
+        break;
+      case 'left':
+        this.desiredAzimuth = -Math.PI / 2;
+        this.desiredPolar = Math.PI / 2;
+        break;
+      case 'top':
+        this.desiredAzimuth = 0;
+        this.desiredPolar = MIN_POLAR;
+        break;
+      case 'bottom':
+        this.desiredAzimuth = 0;
+        this.desiredPolar = MAX_POLAR;
+        break;
+    }
+
+    this.snapCurrentToDesired();
+  }
+
+  resize(width: number, height: number): void {
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      return;
+    }
+    this.viewportHeight = height;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+  }
+
+  update(dt: number): void {
+    if (!Number.isFinite(dt) || dt <= 0) {
+      return;
+    }
+    const clampedDt = Math.min(dt, MAX_DT_SEC);
+    const alpha = 1 - Math.exp(-DAMPING_LAMBDA * clampedDt);
+
+    this.currentTarget.lerp(this.desiredTarget, alpha);
+    this.currentAzimuth += (this.desiredAzimuth - this.currentAzimuth) * alpha;
+    this.currentPolar = clamp(
+      this.currentPolar + (this.desiredPolar - this.currentPolar) * alpha,
+      MIN_POLAR,
+      MAX_POLAR,
+    );
+    this.currentDistance = clamp(
+      this.currentDistance + (this.desiredDistance - this.currentDistance) * alpha,
+      MIN_DISTANCE,
+      MAX_DISTANCE,
+    );
+
+    if (this.currentTarget.distanceToSquared(this.desiredTarget) < SNAP_EPS * SNAP_EPS) {
+      this.currentTarget.copy(this.desiredTarget);
+    }
+    if (Math.abs(this.currentAzimuth - this.desiredAzimuth) < SNAP_EPS) {
+      this.currentAzimuth = this.desiredAzimuth;
+    }
+    if (Math.abs(this.currentPolar - this.desiredPolar) < SNAP_EPS) {
+      this.currentPolar = this.desiredPolar;
+    }
+    if (Math.abs(this.currentDistance - this.desiredDistance) < SNAP_EPS) {
+      this.currentDistance = this.desiredDistance;
+    }
+
+    this.syncCamera();
+  }
+
+  getTarget(): THREE.Vector3 {
+    return this.desiredTarget.clone();
+  }
+
+  getState(): CameraState {
+    return {
+      target: [this.desiredTarget.x, this.desiredTarget.y, this.desiredTarget.z],
+      azimuth: this.desiredAzimuth,
+      polar: this.desiredPolar,
+      distance: this.desiredDistance,
+      fov: this.desiredFov,
+    };
+  }
+
+  setState(state: CameraState): void {
+    this.desiredTarget.set(
+      finiteOr(state.target[0], HOME_TARGET[0]),
+      finiteOr(state.target[1], HOME_TARGET[1]),
+      finiteOr(state.target[2], HOME_TARGET[2]),
+    );
+    this.desiredAzimuth = finiteOr(state.azimuth, HOME_AZIMUTH);
+    this.desiredPolar = clamp(finiteOr(state.polar, HOME_POLAR), MIN_POLAR, MAX_POLAR);
+    this.desiredDistance = clamp(finiteOr(state.distance, HOME_DISTANCE), MIN_DISTANCE, MAX_DISTANCE);
+
+    const nextFov = clamp(finiteOr(state.fov, HOME_FOV), MIN_FOV, MAX_FOV);
+    if (nextFov !== this.desiredFov) {
+      this.desiredFov = nextFov;
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.snapCurrentToDesired();
+  }
+
+  private snapCurrentToDesired(): void {
+    this.currentTarget.copy(this.desiredTarget);
+    this.currentAzimuth = this.desiredAzimuth;
+    this.currentPolar = this.desiredPolar;
+    this.currentDistance = this.desiredDistance;
+    this.syncCamera();
+  }
+
+  private syncCamera(): void {
+    computeSphericalOffset(this.currentAzimuth, this.currentPolar, this.currentDistance, _offset);
+    this.camera.position.copy(this.currentTarget).add(_offset);
+    this.camera.lookAt(this.currentTarget);
+    this.camera.updateMatrixWorld();
+  }
+}
