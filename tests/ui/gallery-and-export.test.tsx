@@ -717,7 +717,7 @@ describe('App assembly, persistence & shortcuts', () => {
 
     const hydrated = activeMockEngine!.getHydratedProjects().find((p) => p.id === 'legacy-v1-1');
     expect(hydrated).toBeDefined();
-    expect(hydrated?.schemaVersion).toBe(2);
+    expect(hydrated?.schemaVersion).toBe(3);
     expect(hydrated?.camera.fov).toBe(45);
     expect(hydrated?.canvases).toEqual([]);
     expect(hydrated?.fills).toEqual([]);

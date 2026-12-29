@@ -2196,7 +2196,7 @@ export class GuratEngine {
     const guideData = this.guides.serialize();
     const canvasData = this.canvases.serialize();
     return {
-      schemaVersion: 2,
+      schemaVersion: 3,
       app: 'gurat',
       id: this.projectId,
       name: this.projectName,

@@ -117,6 +117,17 @@ export interface GuideData {
   extrudedCurve?: Vec3[];
   extrudedViewDir?: Vec3;
   extrudedDepthSpan?: number;
+  loftCurves?: Vec3[][];
+  loftTension?: number;
+  bendAngle?: number;
+  bendAxis?: 'x' | 'y';
+  revolveProfile?: Vec3[];
+  revolveSegments?: number;
+  referenceImageDataUrl?: string;
+  referenceAspect?: number;
+  referenceOpacity?: number;
+  importedPositions?: number[];
+  importedIndices?: number[];
 }
 
 export interface GroupData {
@@ -148,6 +159,8 @@ export interface EnvironmentConfig {
   dofEnabled: boolean;
   dofFocus: number;
   dofAperture: number;
+  pixelateEnabled: boolean;
+  pixelateSize: number;
 }
 
 export interface CameraBookmark {
@@ -209,7 +222,7 @@ export type ThemeMode = 'light' | 'dark';
 export type DefaultPlaneMode = 'ground' | 'view';
 
 export interface GuratProject {
-  schemaVersion: 2;
+  schemaVersion: 3;
   app: 'gurat';
   id: string;
   name: string;
@@ -248,7 +261,7 @@ export function createDefaultMaterial(): StrokeMaterialConfig {
 export function createDefaultProject(id: string, name = 'Untitled Sketch'): GuratProject {
   const defaultGroupId = 'group-1';
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     app: 'gurat',
     id,
     name,
@@ -284,6 +297,8 @@ export function createDefaultProject(id: string, name = 'Untitled Sketch'): Gura
       dofEnabled: false,
       dofFocus: 10,
       dofAperture: 0.002,
+      pixelateEnabled: false,
+      pixelateSize: 4,
     },
     mirror: {
       enabled: false,

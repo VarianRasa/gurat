@@ -87,6 +87,13 @@ function clampOpacity(value: number, fallback: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
+function clampPixelateSize(value: number, fallback: number): number {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(2, Math.min(16, Math.round(value)));
+}
+
 function createDefaultEnvironment(): EnvironmentConfig {
   return {
     presetId: DEFAULT_PRESET.id,
@@ -106,6 +113,8 @@ function createDefaultEnvironment(): EnvironmentConfig {
     dofEnabled: false,
     dofFocus: 10,
     dofAperture: 0.002,
+    pixelateEnabled: false,
+    pixelateSize: 4,
   };
 }
 
@@ -385,6 +394,15 @@ export class StageManager {
     ) {
       this.environment.dofAperture = patch.dofAperture;
     }
+    if (patch.pixelateEnabled !== undefined) {
+      this.environment.pixelateEnabled = patch.pixelateEnabled;
+    }
+    if (patch.pixelateSize !== undefined && Number.isFinite(patch.pixelateSize)) {
+      this.environment.pixelateSize = clampPixelateSize(
+        patch.pixelateSize,
+        this.environment.pixelateSize,
+      );
+    }
   }
 
   applyPreset(presetId: string): void {
@@ -481,6 +499,11 @@ export class StageManager {
         Number.isFinite(data.environment.dofAperture) && data.environment.dofAperture >= 0
           ? data.environment.dofAperture
           : defaults.dofAperture,
+      pixelateEnabled:
+        typeof data.environment.pixelateEnabled === 'boolean'
+          ? data.environment.pixelateEnabled
+          : defaults.pixelateEnabled,
+      pixelateSize: clampPixelateSize(data.environment.pixelateSize, defaults.pixelateSize),
     };
 
     let maxSeq = 1;

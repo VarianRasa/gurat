@@ -72,6 +72,17 @@ const VALID_MIRROR_AXES: ReadonlySet<string> = new Set(['x', 'y', 'z']);
 const VALID_PLANE_MODES: ReadonlySet<string> = new Set<DefaultPlaneMode>(['ground', 'view']);
 const VALID_SUN_MODES: ReadonlySet<string> = new Set<SunMode>(['sun', 'moon']);
 const VALID_LIGHT_KINDS: ReadonlySet<string> = new Set<SceneLightData['kind']>(['point', 'spot']);
+const VALID_BEND_AXES: ReadonlySet<string> = new Set(['x', 'y']);
+
+function clampRange(n: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function roundPixelateSize(n: number, fallback = 4): number {
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(2, Math.min(16, Math.round(n)));
+}
 
 function round4(n: number, fallback = 0): number {
   if (!Number.isFinite(n)) return fallback;
@@ -299,13 +310,50 @@ function roundGuide(g: GuideData): GuideData {
   if (g.extrudedDepthSpan !== undefined) {
     out.extrudedDepthSpan = roundPositive4(g.extrudedDepthSpan, 4);
   }
+  if (g.loftCurves !== undefined) {
+    out.loftCurves = g.loftCurves.map((curve) => curve.map((pt) => roundVec3(pt, [0, 0, 0])));
+  }
+  if (g.loftTension !== undefined) {
+    out.loftTension = round4(clamp01(g.loftTension, 0.5), 0.5);
+  }
+  if (g.bendAngle !== undefined) {
+    out.bendAngle = round4(clampRange(g.bendAngle, -Math.PI, Math.PI, 0), 0);
+  }
+  if (g.bendAxis !== undefined && VALID_BEND_AXES.has(g.bendAxis)) {
+    out.bendAxis = g.bendAxis;
+  }
+  if (g.revolveProfile !== undefined) {
+    out.revolveProfile = g.revolveProfile.map((pt) => roundVec3(pt, [0, 0, 0]));
+  }
+  if (g.revolveSegments !== undefined) {
+    out.revolveSegments = Number.isFinite(g.revolveSegments)
+      ? Math.max(3, Math.min(128, Math.round(g.revolveSegments)))
+      : 32;
+  }
+  if (g.referenceImageDataUrl !== undefined) {
+    out.referenceImageDataUrl = g.referenceImageDataUrl;
+  }
+  if (g.referenceAspect !== undefined) {
+    out.referenceAspect = roundPositive4(g.referenceAspect, 1);
+  }
+  if (g.referenceOpacity !== undefined) {
+    out.referenceOpacity = round4(clampRange(g.referenceOpacity, 0.05, 1, 0.75), 0.75);
+  }
+  if (g.importedPositions !== undefined) {
+    out.importedPositions = g.importedPositions.map((n) => round4(n, 0));
+  }
+  if (g.importedIndices !== undefined) {
+    out.importedIndices = g.importedIndices.map((idx) =>
+      Number.isFinite(idx) && idx >= 0 ? Math.trunc(idx) : 0,
+    );
+  }
   return out;
 }
 
 export function serializeGuratProject(project: GuratProject): string {
   const defaults = createDefaultProject(project.id, project.name);
   const compact: GuratProject = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     app: 'gurat',
     id: project.id,
     name: project.name,
@@ -348,6 +396,11 @@ export function serializeGuratProject(project: GuratProject): string {
       dofAperture: roundNonNegative4(
         project.environment.dofAperture,
         defaults.environment.dofAperture,
+      ),
+      pixelateEnabled: Boolean(project.environment.pixelateEnabled),
+      pixelateSize: roundPixelateSize(
+        project.environment.pixelateSize,
+        defaults.environment.pixelateSize,
       ),
     },
     mirror: {
@@ -473,6 +526,13 @@ function hydrateEnvironment(raw: unknown, defaults: EnvironmentConfig): Environm
       isFiniteNumber(raw.dofAperture) && raw.dofAperture >= 0
         ? raw.dofAperture
         : defaults.dofAperture,
+    pixelateEnabled:
+      typeof raw.pixelateEnabled === 'boolean'
+        ? raw.pixelateEnabled
+        : defaults.pixelateEnabled,
+    pixelateSize: isFiniteNumber(raw.pixelateSize)
+      ? roundPixelateSize(raw.pixelateSize, defaults.pixelateSize)
+      : defaults.pixelateSize,
   };
 }
 
@@ -810,6 +870,76 @@ function parseGuide(raw: unknown, index: number): GuideData | string {
   if (isFiniteNumber(raw.extrudedDepthSpan) && raw.extrudedDepthSpan > 0) {
     guide.extrudedDepthSpan = raw.extrudedDepthSpan;
   }
+  if (Array.isArray(raw.loftCurves)) {
+    const curves: Vec3[][] = [];
+    let valid = true;
+    for (const rawCurve of raw.loftCurves) {
+      if (!Array.isArray(rawCurve)) {
+        valid = false;
+        break;
+      }
+      const curve: Vec3[] = [];
+      for (const pt of rawCurve) {
+        const vec = parseVec3(pt);
+        if (!vec) {
+          valid = false;
+          break;
+        }
+        curve.push(vec);
+      }
+      if (!valid) break;
+      curves.push(curve);
+    }
+    if (valid) guide.loftCurves = curves;
+  }
+  if (isFiniteNumber(raw.loftTension)) {
+    guide.loftTension = clamp01(raw.loftTension, 0.5);
+  }
+  if (isFiniteNumber(raw.bendAngle)) {
+    guide.bendAngle = clampRange(raw.bendAngle, -Math.PI, Math.PI, 0);
+  }
+  if (typeof raw.bendAxis === 'string' && VALID_BEND_AXES.has(raw.bendAxis)) {
+    guide.bendAxis = raw.bendAxis as 'x' | 'y';
+  }
+  if (Array.isArray(raw.revolveProfile)) {
+    const profile: Vec3[] = [];
+    let valid = true;
+    for (const pt of raw.revolveProfile) {
+      const vec = parseVec3(pt);
+      if (!vec) {
+        valid = false;
+        break;
+      }
+      profile.push(vec);
+    }
+    if (valid) guide.revolveProfile = profile;
+  }
+  if (isFiniteNumber(raw.revolveSegments) && raw.revolveSegments >= 3) {
+    guide.revolveSegments = Math.min(128, Math.round(raw.revolveSegments));
+  }
+  if (typeof raw.referenceImageDataUrl === 'string' && raw.referenceImageDataUrl.length > 0) {
+    guide.referenceImageDataUrl = raw.referenceImageDataUrl;
+  }
+  if (isFiniteNumber(raw.referenceAspect) && raw.referenceAspect > 0) {
+    guide.referenceAspect = raw.referenceAspect;
+  }
+  if (isFiniteNumber(raw.referenceOpacity)) {
+    guide.referenceOpacity = clampRange(raw.referenceOpacity, 0.05, 1, 0.75);
+  }
+  if (
+    Array.isArray(raw.importedPositions) &&
+    raw.importedPositions.length >= 3 &&
+    raw.importedPositions.length % 3 === 0 &&
+    raw.importedPositions.every(isFiniteNumber)
+  ) {
+    guide.importedPositions = raw.importedPositions.slice();
+  }
+  if (
+    Array.isArray(raw.importedIndices) &&
+    raw.importedIndices.every((idx) => isFiniteNumber(idx) && idx >= 0 && Number.isInteger(idx))
+  ) {
+    guide.importedIndices = raw.importedIndices.slice();
+  }
   return guide;
 }
 
@@ -877,10 +1007,10 @@ export function deserializeGuratProject(json: string): DeserializeResult {
   if (parsed.app !== 'gurat') {
     return { ok: false, error: 'Unrecognized project format: expected app "gurat".' };
   }
-  if (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2) {
+  if (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2 && parsed.schemaVersion !== 3) {
     return {
       ok: false,
-      error: `Unsupported schemaVersion: ${String(parsed.schemaVersion)}. Expected 1 or 2.`,
+      error: `Unsupported schemaVersion: ${String(parsed.schemaVersion)}. Expected 1, 2, or 3.`,
     };
   }
   if (!isNonEmptyString(parsed.id)) {
@@ -991,7 +1121,7 @@ export function deserializeGuratProject(json: string): DeserializeResult {
   }
 
   const project: GuratProject = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     app: 'gurat',
     id: parsed.id,
     name:
