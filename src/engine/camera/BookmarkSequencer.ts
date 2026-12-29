@@ -5,6 +5,7 @@ export type PlaybackSpeed = 0.5 | 1 | 2;
 export interface SequencerFrameOutput {
   camera: CameraState;
   transientEnv: Partial<EnvironmentConfig> | null;
+  transientHingeAngles: Record<string, number> | null;
   activeIndex: number;
   progress: number;
 }
@@ -21,6 +22,9 @@ interface ActiveTransition {
   toEnv: EnvironmentConfig;
   fromOverride: EnvironmentOverride | undefined;
   toOverride: EnvironmentOverride | undefined;
+  fromHingeAngles: Record<string, number> | undefined;
+  toHingeAngles: Record<string, number> | undefined;
+  baseHingeAngles: Record<string, number> | undefined;
   elapsedMs: number;
   durationMs: number;
 }
@@ -119,6 +123,25 @@ function cloneEnvOverride(
 ): Partial<EnvironmentConfig> | null {
   if (!override) return null;
   return { ...override };
+}
+
+function cloneDefinedHingeAngles(
+  angles: Record<string, number> | null | undefined,
+): Record<string, number> | undefined {
+  if (!angles) return undefined;
+  const copy: Record<string, number> = {};
+  for (const [id, value] of Object.entries(angles)) {
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      copy[id] = value;
+    }
+  }
+  return Object.keys(copy).length > 0 ? copy : undefined;
+}
+
+function cloneHingeAnglesNullable(
+  angles: Record<string, number> | null | undefined,
+): Record<string, number> | null {
+  return cloneDefinedHingeAngles(angles) ?? null;
 }
 
 function cloneDefinedOverride(
@@ -232,6 +255,37 @@ function interpolateEnvironment(
   return Object.keys(out).length > 0 ? out : null;
 }
 
+function interpolateHingeAngles(
+  fromHinges: Record<string, number> | undefined,
+  toHinges: Record<string, number> | undefined,
+  baseHinges: Record<string, number> | undefined,
+  easedT: number,
+): Record<string, number> | null {
+  if (easedT >= 1) {
+    return toHinges ? { ...toHinges } : null;
+  }
+  if (!fromHinges && !toHinges) {
+    return null;
+  }
+
+  const keys = new Set<string>();
+  if (fromHinges) {
+    for (const id of Object.keys(fromHinges)) keys.add(id);
+  }
+  if (toHinges) {
+    for (const id of Object.keys(toHinges)) keys.add(id);
+  }
+
+  const out: Record<string, number> = {};
+  for (const id of keys) {
+    const startAngle = fromHinges?.[id] ?? baseHinges?.[id] ?? 0;
+    const endAngle = toHinges?.[id] ?? baseHinges?.[id] ?? 0;
+    out[id] = lerp(startAngle, endAngle, easedT);
+  }
+
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 export class BookmarkSequencer {
   private bookmarks: CameraBookmark[] = [];
   private activeIndex = -1;
@@ -240,7 +294,9 @@ export class BookmarkSequencer {
   private transition: ActiveTransition | null = null;
   private playQueue: number[] = [];
   private baseEnv: EnvironmentConfig | null = null;
+  private baseHingeAngles: Record<string, number> | undefined = undefined;
   private transientEnv: Partial<EnvironmentConfig> | null = null;
+  private transientHingeAngles: Record<string, number> | null = null;
   private nextIdCounter = 1;
 
   constructor() {}
@@ -381,29 +437,45 @@ export class BookmarkSequencer {
     return this.mode !== 'idle';
   }
 
-  flyToBookmark(id: string, currentCamera: CameraState, currentEnv: EnvironmentConfig): boolean {
+  flyToBookmark(
+    id: string,
+    currentCamera: CameraState,
+    currentEnv: EnvironmentConfig,
+    currentHingeAngles?: Record<string, number>,
+  ): boolean {
     const idx = this.bookmarks.findIndex((bm) => bm.id === id);
     if (idx === -1) return false;
 
     const baseEnv = cloneEnvironment(currentEnv);
     const fromOverride = cloneDefinedOverride(this.transientEnv ?? undefined);
     const fromEnv = fromOverride ? { ...baseEnv, ...fromOverride } : cloneEnvironment(baseEnv);
+    const baseHinges = cloneDefinedHingeAngles(currentHingeAngles);
+    const fromHinges = cloneDefinedHingeAngles(this.transientHingeAngles) ?? baseHinges;
 
     this.mode = 'fly';
     this.playQueue = [];
     this.baseEnv = baseEnv;
-    this.beginSegment(idx, currentCamera, fromEnv, fromOverride);
+    this.baseHingeAngles = baseHinges;
+    this.beginSegment(idx, currentCamera, fromEnv, fromOverride, fromHinges);
     return true;
   }
 
-  play(currentCamera: CameraState, currentEnv: EnvironmentConfig): boolean {
+  play(
+    currentCamera: CameraState,
+    currentEnv: EnvironmentConfig,
+    currentHingeAngles?: Record<string, number>,
+  ): boolean {
     const len = this.bookmarks.length;
     if (len === 0) return false;
 
     this.baseEnv = cloneEnvironment(currentEnv);
+    const baseHinges = cloneDefinedHingeAngles(currentHingeAngles);
+    this.baseHingeAngles = baseHinges;
     const activeTransient = cloneDefinedOverride(this.transientEnv ?? undefined);
+    const activeTransientHinges = cloneDefinedHingeAngles(this.transientHingeAngles);
     let fromCamera = cloneCamera(currentCamera);
     let fromOverride = activeTransient;
+    let fromHinges = activeTransientHinges ?? baseHinges;
     let fromEnv = fromOverride
       ? { ...this.baseEnv, ...fromOverride }
       : cloneEnvironment(this.baseEnv);
@@ -416,6 +488,8 @@ export class BookmarkSequencer {
       if (camerasRoughlyEqual(currentCamera, first.camera)) {
         fromCamera = cloneCamera(first.camera);
         fromOverride = activeTransient ?? cloneDefinedOverride(first.environmentOverride);
+        fromHinges =
+          activeTransientHinges ?? cloneDefinedHingeAngles(first.hingeAngles) ?? baseHinges;
         fromEnv = fromOverride
           ? { ...this.baseEnv, ...fromOverride }
           : cloneEnvironment(this.baseEnv);
@@ -428,6 +502,8 @@ export class BookmarkSequencer {
       if (camerasRoughlyEqual(currentCamera, currentShot.camera)) {
         fromCamera = cloneCamera(currentShot.camera);
         fromOverride = activeTransient ?? cloneDefinedOverride(currentShot.environmentOverride);
+        fromHinges =
+          activeTransientHinges ?? cloneDefinedHingeAngles(currentShot.hingeAngles) ?? baseHinges;
         fromEnv = fromOverride
           ? { ...this.baseEnv, ...fromOverride }
           : cloneEnvironment(this.baseEnv);
@@ -442,7 +518,7 @@ export class BookmarkSequencer {
 
     this.mode = 'play';
     this.playQueue = queue;
-    this.beginSegment(firstTarget, fromCamera, fromEnv, fromOverride);
+    this.beginSegment(firstTarget, fromCamera, fromEnv, fromOverride, fromHinges);
     return true;
   }
 
@@ -451,6 +527,7 @@ export class BookmarkSequencer {
     this.transition = null;
     this.playQueue = [];
     this.baseEnv = null;
+    this.baseHingeAngles = undefined;
   }
 
   stop(): void {
@@ -458,7 +535,9 @@ export class BookmarkSequencer {
     this.transition = null;
     this.playQueue = [];
     this.baseEnv = null;
+    this.baseHingeAngles = undefined;
     this.clearTransientEnvironment();
+    this.clearTransientHingeAngles();
   }
 
   interrupt(): void {
@@ -466,20 +545,39 @@ export class BookmarkSequencer {
     this.transition = null;
     this.playQueue = [];
     this.baseEnv = null;
+    this.baseHingeAngles = undefined;
   }
 
-  stepNext(currentCamera: CameraState, currentEnv: EnvironmentConfig): boolean {
+  stepNext(
+    currentCamera: CameraState,
+    currentEnv: EnvironmentConfig,
+    currentHingeAngles?: Record<string, number>,
+  ): boolean {
     const len = this.bookmarks.length;
     if (len === 0) return false;
     const nextIndex = this.activeIndex < 0 ? 0 : (this.activeIndex + 1) % len;
-    return this.flyToBookmark(this.bookmarks[nextIndex].id, currentCamera, currentEnv);
+    return this.flyToBookmark(
+      this.bookmarks[nextIndex].id,
+      currentCamera,
+      currentEnv,
+      currentHingeAngles,
+    );
   }
 
-  stepPrev(currentCamera: CameraState, currentEnv: EnvironmentConfig): boolean {
+  stepPrev(
+    currentCamera: CameraState,
+    currentEnv: EnvironmentConfig,
+    currentHingeAngles?: Record<string, number>,
+  ): boolean {
     const len = this.bookmarks.length;
     if (len === 0) return false;
     const prevIndex = this.activeIndex < 0 ? len - 1 : (this.activeIndex - 1 + len) % len;
-    return this.flyToBookmark(this.bookmarks[prevIndex].id, currentCamera, currentEnv);
+    return this.flyToBookmark(
+      this.bookmarks[prevIndex].id,
+      currentCamera,
+      currentEnv,
+      currentHingeAngles,
+    );
   }
 
   tick(dtSec: number): SequencerFrameOutput | null {
@@ -495,10 +593,12 @@ export class BookmarkSequencer {
       if (tr.durationMs <= 0) {
         output = this.evaluateTransition(tr, 1);
         this.transientEnv = cloneEnvOverride(output.transientEnv);
+        this.transientHingeAngles = cloneHingeAnglesNullable(output.transientHingeAngles);
         if (!this.advanceAfterSegment()) {
           this.mode = 'idle';
           this.transition = null;
           this.baseEnv = null;
+          this.baseHingeAngles = undefined;
           return output;
         }
         continue;
@@ -510,6 +610,7 @@ export class BookmarkSequencer {
         const progress = clamp01(tr.elapsedMs / tr.durationMs);
         output = this.evaluateTransition(tr, progress);
         this.transientEnv = cloneEnvOverride(output.transientEnv);
+        this.transientHingeAngles = cloneHingeAnglesNullable(output.transientHingeAngles);
         return output;
       }
 
@@ -517,11 +618,13 @@ export class BookmarkSequencer {
       tr.elapsedMs = tr.durationMs;
       output = this.evaluateTransition(tr, 1);
       this.transientEnv = cloneEnvOverride(output.transientEnv);
+      this.transientHingeAngles = cloneHingeAnglesNullable(output.transientHingeAngles);
 
       if (!this.advanceAfterSegment()) {
         this.mode = 'idle';
         this.transition = null;
         this.baseEnv = null;
+        this.baseHingeAngles = undefined;
         return output;
       }
       if (remainingMs <= 0) {
@@ -538,6 +641,14 @@ export class BookmarkSequencer {
 
   clearTransientEnvironment(): void {
     this.transientEnv = null;
+  }
+
+  getTransientHingeAngles(): Record<string, number> | null {
+    return cloneHingeAnglesNullable(this.transientHingeAngles);
+  }
+
+  clearTransientHingeAngles(): void {
+    this.transientHingeAngles = null;
   }
 
   serialize(): CameraBookmark[] {
@@ -558,6 +669,7 @@ export class BookmarkSequencer {
     fromCamera: CameraState,
     fromEnv: EnvironmentConfig,
     fromOverride: EnvironmentOverride | undefined,
+    fromHingeAngles: Record<string, number> | undefined,
   ): void {
     const target = this.bookmarks[targetIndex];
     const base = this.baseEnv ?? fromEnv;
@@ -573,6 +685,9 @@ export class BookmarkSequencer {
       toEnv,
       fromOverride: cloneDefinedOverride(fromOverride),
       toOverride,
+      fromHingeAngles: cloneDefinedHingeAngles(fromHingeAngles),
+      toHingeAngles: cloneDefinedHingeAngles(target.hingeAngles),
+      baseHingeAngles: cloneDefinedHingeAngles(this.baseHingeAngles),
       elapsedMs: 0,
       durationMs: target.transitionMs,
     };
@@ -584,7 +699,13 @@ export class BookmarkSequencer {
     }
     const prev = this.transition;
     const nextIndex = this.playQueue.shift()!;
-    this.beginSegment(nextIndex, prev.toCamera, prev.toEnv, prev.toOverride);
+    this.beginSegment(
+      nextIndex,
+      prev.toCamera,
+      prev.toEnv,
+      prev.toOverride,
+      prev.toHingeAngles,
+    );
     return true;
   }
 
@@ -598,6 +719,12 @@ export class BookmarkSequencer {
         tr.toEnv,
         tr.fromOverride,
         tr.toOverride,
+        eased,
+      ),
+      transientHingeAngles: interpolateHingeAngles(
+        tr.fromHingeAngles,
+        tr.toHingeAngles,
+        tr.baseHingeAngles,
         eased,
       ),
       activeIndex: tr.targetIndex,
