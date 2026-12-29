@@ -1,0 +1,1010 @@
+import * as THREE from 'three';
+import type { StrokeData, StrokePoint } from '../core/types';
+import { getBrushPreset, type BrushPreset, type TubeProfile } from './BrushPresets';
+import {
+  computeParallelTransportFrames,
+  resampleStrokePoints,
+  type TransportFrame,
+} from './ParallelTransport';
+
+const SURFACE_BIAS = 0.002;
+const MAX_SCATTER_STAMPS = 4000;
+const DISC_SEGMENTS = 12;
+const CAP_RINGS = 3;
+
+interface GeometrySink {
+  vertexCount: number;
+  indexCount: number;
+  pushVertex(
+    px: number,
+    py: number,
+    pz: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    u: number,
+    v: number,
+  ): number;
+  pushTriangle(a: number, b: number, c: number): void;
+}
+
+class GrowableGeometrySink implements GeometrySink {
+  positions: Float32Array;
+  normals: Float32Array;
+  uvs: Float32Array;
+  indices: Uint32Array;
+  vertexCount = 0;
+  indexCount = 0;
+  resized = false;
+
+  constructor(initialMaxVertices = 256, initialMaxIndices = 768) {
+    const vCap = Math.max(16, initialMaxVertices);
+    const iCap = Math.max(24, initialMaxIndices);
+    this.positions = new Float32Array(vCap * 3);
+    this.normals = new Float32Array(vCap * 3);
+    this.uvs = new Float32Array(vCap * 2);
+    this.indices = new Uint32Array(iCap);
+  }
+
+  reset(): void {
+    this.vertexCount = 0;
+    this.indexCount = 0;
+    this.resized = false;
+  }
+
+  pushVertex(
+    px: number,
+    py: number,
+    pz: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    u: number,
+    v: number,
+  ): number {
+    const idx = this.vertexCount;
+    if (idx * 3 + 3 > this.positions.length) {
+      this.growVertices(Math.max(idx + 1, (this.positions.length / 3) * 2));
+    }
+    const p3 = idx * 3;
+    const p2 = idx * 2;
+    this.positions[p3] = px;
+    this.positions[p3 + 1] = py;
+    this.positions[p3 + 2] = pz;
+    this.normals[p3] = nx;
+    this.normals[p3 + 1] = ny;
+    this.normals[p3 + 2] = nz;
+    this.uvs[p2] = u;
+    this.uvs[p2 + 1] = v;
+    this.vertexCount = idx + 1;
+    return idx;
+  }
+
+  pushTriangle(a: number, b: number, c: number): void {
+    const idx = this.indexCount;
+    if (idx + 3 > this.indices.length) {
+      this.growIndices(Math.max(idx + 3, this.indices.length * 2));
+    }
+    this.indices[idx] = a;
+    this.indices[idx + 1] = b;
+    this.indices[idx + 2] = c;
+    this.indexCount = idx + 3;
+  }
+
+  private growVertices(newCapacity: number): void {
+    const nextPos = new Float32Array(newCapacity * 3);
+    nextPos.set(this.positions);
+    this.positions = nextPos;
+
+    const nextNorm = new Float32Array(newCapacity * 3);
+    nextNorm.set(this.normals);
+    this.normals = nextNorm;
+
+    const nextUv = new Float32Array(newCapacity * 2);
+    nextUv.set(this.uvs);
+    this.uvs = nextUv;
+
+    this.resized = true;
+  }
+
+  private growIndices(newCapacity: number): void {
+    const nextIndices = new Uint32Array(newCapacity);
+    nextIndices.set(this.indices);
+    this.indices = nextIndices;
+    this.resized = true;
+  }
+}
+
+function hashStringFNV1a(input: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+function createMulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function safeUnitNormal(vec: [number, number, number], fallback: THREE.Vector3): THREE.Vector3 {
+  const out = new THREE.Vector3(
+    Number.isFinite(vec[0]) ? vec[0] : 0,
+    Number.isFinite(vec[1]) ? vec[1] : 1,
+    Number.isFinite(vec[2]) ? vec[2] : 0,
+  );
+  if (out.lengthSq() < 1e-10) {
+    return fallback.clone();
+  }
+  return out.normalize();
+}
+
+function resolveGuideNormals(
+  resampled: StrokePoint[],
+  frames: TransportFrame[],
+): THREE.Vector3[] {
+  if (resampled.length === frames.length) {
+    return frames.map((frame, i) => safeUnitNormal(resampled[i].normal, frame.normal));
+  }
+  return frames.map((frame) => frame.normal.clone());
+}
+
+function emitDabDisc(
+  sink: GeometrySink,
+  frame: TransportFrame,
+  guideNormal: THREE.Vector3,
+  radiusScale = 1,
+): void {
+  const r = Math.max(1e-4, frame.radius * radiusScale);
+  const n = guideNormal;
+  const uAxis = frame.tangent.clone().addScaledVector(n, -frame.tangent.dot(n));
+  if (uAxis.lengthSq() < 1e-8) {
+    const ref = Math.abs(n.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+    uAxis.crossVectors(ref, n);
+  }
+  uAxis.normalize();
+  const vAxis = new THREE.Vector3().crossVectors(uAxis, n).normalize();
+
+  const cx = frame.position.x + n.x * SURFACE_BIAS;
+  const cy = frame.position.y + n.y * SURFACE_BIAS;
+  const cz = frame.position.z + n.z * SURFACE_BIAS;
+
+  const centerIdx = sink.pushVertex(cx, cy, cz, n.x, n.y, n.z, 0.5, 0.5);
+  const ringIndices: number[] = [];
+  for (let s = 0; s <= DISC_SEGMENTS; s++) {
+    const theta = (s / DISC_SEGMENTS) * Math.PI * 2;
+    const ct = Math.cos(theta);
+    const st = Math.sin(theta);
+    const px = cx + (uAxis.x * ct + vAxis.x * st) * r;
+    const py = cy + (uAxis.y * ct + vAxis.y * st) * r;
+    const pz = cz + (uAxis.z * ct + vAxis.z * st) * r;
+    ringIndices.push(sink.pushVertex(px, py, pz, n.x, n.y, n.z, 0.5 + 0.5 * ct, 0.5 + 0.5 * st));
+  }
+
+  // (uAxis x vAxis) = -n, so (center, next, curr) winds CCW facing +n
+  for (let s = 0; s < DISC_SEGMENTS; s++) {
+    sink.pushTriangle(centerIdx, ringIndices[s + 1], ringIndices[s]);
+  }
+}
+
+function emitUvSphereDab(
+  sink: GeometrySink,
+  frame: TransportFrame,
+  radialSegments: number,
+): void {
+  const segs = Math.max(6, radialSegments);
+  const rings = Math.max(4, Math.floor(segs / 2));
+  const r = Math.max(1e-4, frame.radius);
+  const { position: c, tangent: t, normal: n, binormal: b } = frame;
+
+  const rowStride = segs + 1;
+  const baseIdx = sink.vertexCount;
+
+  for (let j = 0; j <= rings; j++) {
+    const v = j / rings;
+    const phi = v * Math.PI;
+    const sinPhi = Math.sin(phi);
+    const cosPhi = Math.cos(phi);
+
+    for (let i = 0; i <= segs; i++) {
+      const u = i / segs;
+      const theta = u * Math.PI * 2;
+      const cosT = Math.cos(theta);
+      const sinT = Math.sin(theta);
+
+      const nx = t.x * sinPhi * cosT + b.x * sinPhi * sinT - n.x * cosPhi;
+      const ny = t.y * sinPhi * cosT + b.y * sinPhi * sinT - n.y * cosPhi;
+      const nz = t.z * sinPhi * cosT + b.z * sinPhi * sinT - n.z * cosPhi;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      const ux = nx / nLen;
+      const uy = ny / nLen;
+      const uz = nz / nLen;
+
+      sink.pushVertex(c.x + ux * r, c.y + uy * r, c.z + uz * r, ux, uy, uz, u, v);
+    }
+  }
+
+  for (let j = 0; j < rings; j++) {
+    for (let i = 0; i < segs; i++) {
+      const a = baseIdx + j * rowStride + i;
+      const d = a + 1;
+      const e = a + rowStride;
+      const f = e + 1;
+      // (e - a) x (d - a) = n x b = +t (outward)
+      sink.pushTriangle(a, e, d);
+      sink.pushTriangle(d, e, f);
+    }
+  }
+}
+
+function computeNibWidthScale(
+  tangent: THREE.Vector3,
+  guideNormal: THREE.Vector3,
+  nibAngle: number | undefined,
+): number {
+  if (nibAngle === undefined) {
+    return 1;
+  }
+  const nibAxis = new THREE.Vector3(Math.cos(nibAngle), Math.sin(nibAngle), 0);
+  const projected = nibAxis.addScaledVector(guideNormal, -nibAxis.dot(guideNormal));
+  if (projected.lengthSq() < 1e-6) {
+    return 1;
+  }
+  projected.normalize();
+  const cross = new THREE.Vector3().crossVectors(tangent, projected);
+  const alignment = Math.abs(cross.dot(guideNormal));
+  return 0.28 + 0.72 * Math.min(1, alignment);
+}
+
+function emitRibbonHalfCap(
+  sink: GeometrySink,
+  frame: TransportFrame,
+  guideNormal: THREE.Vector3,
+  sideDir: THREE.Vector3,
+  radius: number,
+  uCoord: number,
+  uvScale: number,
+  directionSign: -1 | 1,
+): void {
+  const n = guideNormal;
+  const cx = frame.position.x + n.x * SURFACE_BIAS;
+  const cy = frame.position.y + n.y * SURFACE_BIAS;
+  const cz = frame.position.z + n.z * SURFACE_BIAS;
+  const centerIdx = sink.pushVertex(cx, cy, cz, n.x, n.y, n.z, uCoord, 0.5);
+
+  const capSegs = 5;
+  const ring: number[] = [];
+  for (let s = 0; s <= capSegs; s++) {
+    const angle = (s / capSegs) * Math.PI;
+    const cs = Math.cos(angle);
+    const sn = Math.sin(angle);
+    const px =
+      cx + sideDir.x * cs * radius + frame.tangent.x * sn * radius * directionSign;
+    const py =
+      cy + sideDir.y * cs * radius + frame.tangent.y * sn * radius * directionSign;
+    const pz =
+      cz + sideDir.z * cs * radius + frame.tangent.z * sn * radius * directionSign;
+    const capU = uCoord + (directionSign * sn * radius) / uvScale;
+    const vCoord = 0.5 + 0.5 * cs;
+    ring.push(sink.pushVertex(px, py, pz, n.x, n.y, n.z, capU, vCoord));
+  }
+
+  for (let s = 0; s < capSegs; s++) {
+    if (directionSign > 0) {
+      // sideDir x tangent = +guideNormal, so (center, ring[s], ring[s+1]) winds CCW facing +n
+      sink.pushTriangle(centerIdx, ring[s], ring[s + 1]);
+    } else {
+      // (-tangent) x sideDir = +guideNormal, so (center, ring[s+1], ring[s]) winds CCW facing +n
+      sink.pushTriangle(centerIdx, ring[s + 1], ring[s]);
+    }
+  }
+}
+
+function buildRibbon(
+  sink: GeometrySink,
+  frames: TransportFrame[],
+  guideNormals: THREE.Vector3[],
+  preset: BrushPreset,
+  baseRadius: number,
+  widthColumns: 2 | 3,
+  uvTileMultiplier: number,
+): void {
+  if (frames.length === 1) {
+    emitDabDisc(sink, frames[0], guideNormals[0], 1);
+    return;
+  }
+
+  const uvScale = Math.max(baseRadius * uvTileMultiplier, 1e-4);
+  const sides: THREE.Vector3[] = new Array(frames.length);
+  const widths: number[] = new Array(frames.length);
+  const prevSide = new THREE.Vector3();
+
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    const n = guideNormals[i];
+    const side = new THREE.Vector3().crossVectors(f.tangent, n);
+    if (side.lengthSq() < 1e-8) {
+      if (i > 0) {
+        side.copy(prevSide).addScaledVector(f.tangent, -prevSide.dot(f.tangent));
+      }
+      if (side.lengthSq() < 1e-8) {
+        side.copy(f.binormal);
+      }
+    }
+    side.normalize();
+    sides[i] = side;
+    prevSide.copy(side);
+
+    const nibScale = computeNibWidthScale(f.tangent, n, preset.nibAngle);
+    widths[i] = Math.max(1e-4, baseRadius * 0.08, f.radius * nibScale);
+  }
+
+  const rowStride = widthColumns;
+  const startVertex = sink.vertexCount;
+
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    const n = guideNormals[i];
+    const side = sides[i];
+    const w = widths[i];
+    const u = f.arcLength / uvScale;
+    const bx = f.position.x + n.x * SURFACE_BIAS;
+    const by = f.position.y + n.y * SURFACE_BIAS;
+    const bz = f.position.z + n.z * SURFACE_BIAS;
+
+    for (let col = 0; col < widthColumns; col++) {
+      const v = col / (widthColumns - 1);
+      const offset = (v * 2 - 1) * w;
+      sink.pushVertex(
+        bx + side.x * offset,
+        by + side.y * offset,
+        bz + side.z * offset,
+        n.x,
+        n.y,
+        n.z,
+        u,
+        v,
+      );
+    }
+  }
+
+  for (let i = 0; i < frames.length - 1; i++) {
+    const r0 = startVertex + i * rowStride;
+    const r1 = r0 + rowStride;
+    for (let col = 0; col < widthColumns - 1; col++) {
+      const a = r0 + col;
+      const b = a + 1;
+      const c = r1 + col;
+      const d = c + 1;
+      // (b - a) x (c - a) = side x tangent = +guideNormal
+      sink.pushTriangle(a, b, c);
+      sink.pushTriangle(b, d, c);
+    }
+  }
+
+  // Add subtle rounded caps to prevent harsh rectangular stroke ends
+  emitRibbonHalfCap(sink, frames[0], guideNormals[0], sides[0], widths[0], 0, uvScale, -1);
+  const last = frames.length - 1;
+  emitRibbonHalfCap(
+    sink,
+    frames[last],
+    guideNormals[last],
+    sides[last],
+    widths[last],
+    frames[last].arcLength / uvScale,
+    uvScale,
+    1,
+  );
+}
+
+function sampleTubeProfile(
+  profile: TubeProfile,
+  theta: number,
+): { rx: number; ry: number; nx: number; ny: number } {
+  const ct = Math.cos(theta);
+  const st = Math.sin(theta);
+
+  if (profile === 'oval') {
+    const ryScale = 0.52;
+    const rx = ct;
+    const ry = st * ryScale;
+    const nx = ct;
+    const ny = st / ryScale;
+    const len = Math.hypot(nx, ny) || 1;
+    return { rx, ry, nx: nx / len, ny: ny / len };
+  }
+
+  if (profile === 'square-bevel') {
+    const exp = 0.55;
+    const rx = Math.sign(ct) * Math.pow(Math.abs(ct), exp);
+    const ry = Math.sign(st) * Math.pow(Math.abs(st), exp);
+    // Outward normal for superellipse |x|^p + |y|^p = 1 where p = 2/exp
+    const p = 2 / exp;
+    const nx = Math.sign(rx) * Math.pow(Math.abs(rx), p - 1);
+    const ny = Math.sign(ry) * Math.pow(Math.abs(ry), p - 1);
+    const len = Math.hypot(nx, ny) || 1;
+    return { rx, ry, nx: nx / len, ny: ny / len };
+  }
+
+  return { rx: ct, ry: st, nx: ct, ny: st };
+}
+
+function emitTubeRing(
+  sink: GeometrySink,
+  frame: TransportFrame,
+  profile: TubeProfile,
+  sides: number,
+  radialScale: number,
+  axialOffset: number,
+  axialNormalWeight: number,
+  uCoord: number,
+): number {
+  const startIdx = sink.vertexCount;
+  const cx = frame.position.x + frame.tangent.x * axialOffset;
+  const cy = frame.position.y + frame.tangent.y * axialOffset;
+  const cz = frame.position.z + frame.tangent.z * axialOffset;
+  const r = frame.radius * radialScale;
+  const radialNormalWeight = Math.sqrt(Math.max(0, 1 - axialNormalWeight * axialNormalWeight));
+
+  for (let s = 0; s <= sides; s++) {
+    const v = s / sides;
+    const theta = v * Math.PI * 2;
+    const sample = sampleTubeProfile(profile, theta);
+
+    const px = cx + (frame.normal.x * sample.rx + frame.binormal.x * sample.ry) * r;
+    const py = cy + (frame.normal.y * sample.rx + frame.binormal.y * sample.ry) * r;
+    const pz = cz + (frame.normal.z * sample.rx + frame.binormal.z * sample.ry) * r;
+
+    const rnx = frame.normal.x * sample.nx + frame.binormal.x * sample.ny;
+    const rny = frame.normal.y * sample.nx + frame.binormal.y * sample.ny;
+    const rnz = frame.normal.z * sample.nx + frame.binormal.z * sample.ny;
+
+    let nx = rnx * radialNormalWeight + frame.tangent.x * axialNormalWeight;
+    let ny = rny * radialNormalWeight + frame.tangent.y * axialNormalWeight;
+    let nz = rnz * radialNormalWeight + frame.tangent.z * axialNormalWeight;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len;
+    ny /= len;
+    nz /= len;
+
+    sink.pushVertex(px, py, pz, nx, ny, nz, uCoord, v);
+  }
+
+  return startIdx;
+}
+
+function stitchTubeRings(sink: GeometrySink, ringA: number, ringB: number, sides: number): void {
+  for (let s = 0; s < sides; s++) {
+    const a0 = ringA + s;
+    const a1 = a0 + 1;
+    const b0 = ringB + s;
+    const b1 = b0 + 1;
+    // (a1 - a0) x (b0 - a0) = (dP/dtheta) x tangent = outward normal
+    sink.pushTriangle(a0, a1, b0);
+    sink.pushTriangle(a1, b1, b0);
+  }
+}
+
+function buildTube(
+  sink: GeometrySink,
+  frames: TransportFrame[],
+  preset: BrushPreset,
+  baseRadius: number,
+): void {
+  const sides = Math.max(4, Math.round(preset.tubeSides ?? 10));
+  const profile: TubeProfile = preset.tubeProfile ?? 'round';
+
+  if (frames.length === 1) {
+    emitUvSphereDab(sink, frames[0], sides);
+    return;
+  }
+
+  const totalLength = frames[frames.length - 1].arcLength;
+  const uvScale = Math.max(baseRadius * Math.PI * 2, 1e-4);
+
+  // Start hemisphere dome cap (pole -> ring0)
+  const first = frames[0];
+  const startCapLen = Math.min(first.radius * 0.85, totalLength * 0.25);
+  const startPoleIdx = sink.pushVertex(
+    first.position.x - first.tangent.x * startCapLen,
+    first.position.y - first.tangent.y * startCapLen,
+    first.position.z - first.tangent.z * startCapLen,
+    -first.tangent.x,
+    -first.tangent.y,
+    -first.tangent.z,
+    0,
+    0.5,
+  );
+
+  let prevRing = -1;
+  for (let k = 1; k < CAP_RINGS; k++) {
+    const alpha = (k / CAP_RINGS) * (Math.PI * 0.5);
+    const ring = emitTubeRing(
+      sink,
+      first,
+      profile,
+      sides,
+      Math.sin(alpha),
+      -Math.cos(alpha) * startCapLen,
+      -Math.cos(alpha),
+      0,
+    );
+    if (k === 1) {
+      for (let s = 0; s < sides; s++) {
+        sink.pushTriangle(startPoleIdx, ring + s + 1, ring + s);
+      }
+    } else {
+      stitchTubeRings(sink, prevRing, ring, sides);
+    }
+    prevRing = ring;
+  }
+
+  // Body rings along parallel-transport frames (include taper slope dR/ds in outward normals)
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    const u = f.arcLength / uvScale;
+    const prevF = frames[Math.max(0, i - 1)];
+    const nextF = frames[Math.min(frames.length - 1, i + 1)];
+    const ds = nextF.arcLength - prevF.arcLength;
+    const slope = ds > 1e-8 ? (nextF.radius - prevF.radius) / ds : 0;
+    const bodyAxialWeight = -slope / Math.hypot(1, slope);
+
+    const ring = emitTubeRing(sink, f, profile, sides, 1, 0, bodyAxialWeight, u);
+    if (i === 0) {
+      if (prevRing >= 0) {
+        stitchTubeRings(sink, prevRing, ring, sides);
+      }
+    } else {
+      stitchTubeRings(sink, prevRing, ring, sides);
+    }
+    prevRing = ring;
+  }
+
+  // End hemisphere dome cap (lastRing -> pole)
+  const last = frames[frames.length - 1];
+  const endU = last.arcLength / uvScale;
+  const endCapLen = Math.min(last.radius * 0.85, totalLength * 0.25);
+  for (let k = CAP_RINGS - 1; k >= 1; k--) {
+    const alpha = (k / CAP_RINGS) * (Math.PI * 0.5);
+    const ring = emitTubeRing(
+      sink,
+      last,
+      profile,
+      sides,
+      Math.sin(alpha),
+      Math.cos(alpha) * endCapLen,
+      Math.cos(alpha),
+      endU,
+    );
+    stitchTubeRings(sink, prevRing, ring, sides);
+    prevRing = ring;
+  }
+
+  const endPoleIdx = sink.pushVertex(
+    last.position.x + last.tangent.x * endCapLen,
+    last.position.y + last.tangent.y * endCapLen,
+    last.position.z + last.tangent.z * endCapLen,
+    last.tangent.x,
+    last.tangent.y,
+    last.tangent.z,
+    endU,
+    0.5,
+  );
+  for (let s = 0; s < sides; s++) {
+    sink.pushTriangle(prevRing + s, prevRing + s + 1, endPoleIdx);
+  }
+}
+
+function emitScatterStamp(
+  sink: GeometrySink,
+  center: THREE.Vector3,
+  tangent: THREE.Vector3,
+  guideNormal: THREE.Vector3,
+  radius: number,
+  angle: number,
+  tiltX: number,
+  tiltY: number,
+  biasOffset: number,
+): void {
+  const n = guideNormal.clone().normalize();
+  const baseU = tangent.clone().addScaledVector(n, -tangent.dot(n));
+  if (baseU.lengthSq() < 1e-8) {
+    const ref = Math.abs(n.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+    baseU.crossVectors(ref, n);
+  }
+  baseU.normalize();
+  const baseV = new THREE.Vector3().crossVectors(n, baseU).normalize();
+
+  // In-plane rotation around guideNormal
+  const ca = Math.cos(angle);
+  const sa = Math.sin(angle);
+  let uAxis = baseU.clone().multiplyScalar(ca).addScaledVector(baseV, sa);
+  let vAxis = baseV.clone().multiplyScalar(ca).addScaledVector(baseU, -sa);
+  let stampN = n.clone();
+
+  // Optional 3D tilt for foliage/organic stamps
+  if (tiltX !== 0 || tiltY !== 0) {
+    const tiltQuat = new THREE.Quaternion();
+    const tiltAxis = uAxis.clone().multiplyScalar(tiltX).addScaledVector(vAxis, tiltY);
+    const tiltAngle = tiltAxis.length();
+    if (tiltAngle > 1e-6) {
+      tiltQuat.setFromAxisAngle(tiltAxis.divideScalar(tiltAngle), tiltAngle);
+      uAxis.applyQuaternion(tiltQuat).normalize();
+      vAxis.applyQuaternion(tiltQuat).normalize();
+      stampN.crossVectors(uAxis, vAxis).normalize();
+    }
+  }
+
+  const cx = center.x + n.x * biasOffset;
+  const cy = center.y + n.y * biasOffset;
+  const cz = center.z + n.z * biasOffset;
+
+  // (uAxis x vAxis) = +stampN
+  const i0 = sink.pushVertex(
+    cx + (-uAxis.x - vAxis.x) * radius,
+    cy + (-uAxis.y - vAxis.y) * radius,
+    cz + (-uAxis.z - vAxis.z) * radius,
+    stampN.x,
+    stampN.y,
+    stampN.z,
+    0,
+    0,
+  );
+  const i1 = sink.pushVertex(
+    cx + (uAxis.x - vAxis.x) * radius,
+    cy + (uAxis.y - vAxis.y) * radius,
+    cz + (uAxis.z - vAxis.z) * radius,
+    stampN.x,
+    stampN.y,
+    stampN.z,
+    1,
+    0,
+  );
+  const i2 = sink.pushVertex(
+    cx + (uAxis.x + vAxis.x) * radius,
+    cy + (uAxis.y + vAxis.y) * radius,
+    cz + (uAxis.z + vAxis.z) * radius,
+    stampN.x,
+    stampN.y,
+    stampN.z,
+    1,
+    1,
+  );
+  const i3 = sink.pushVertex(
+    cx + (-uAxis.x + vAxis.x) * radius,
+    cy + (-uAxis.y + vAxis.y) * radius,
+    cz + (-uAxis.z + vAxis.z) * radius,
+    stampN.x,
+    stampN.y,
+    stampN.z,
+    0,
+    1,
+  );
+
+  sink.pushTriangle(i0, i1, i2);
+  sink.pushTriangle(i0, i2, i3);
+}
+
+function buildScatter(
+  sink: GeometrySink,
+  strokeId: string,
+  frames: TransportFrame[],
+  guideNormals: THREE.Vector3[],
+  preset: BrushPreset,
+  baseRadius: number,
+): void {
+  const seed = hashStringFNV1a(strokeId || 'gurat-default-scatter');
+  const rng = createMulberry32(seed);
+  const jitterScale = Math.max(0, preset.jitterScale ?? 0.25);
+  const jitterRotation = Math.max(0, preset.jitterRotation ?? 0);
+  const jitterOffset = Math.max(0, preset.jitterOffset ?? 0);
+  const isSpray = preset.grainTextureId === 'spray';
+  const isFoliage = preset.grainTextureId === 'leaf';
+
+  const emitAtSample = (
+    pos: THREE.Vector3,
+    tangent: THREE.Vector3,
+    guideN: THREE.Vector3,
+    radius: number,
+    stampIndex: number,
+  ): void => {
+    const side = new THREE.Vector3().crossVectors(tangent, guideN);
+    if (side.lengthSq() < 1e-8) {
+      const ref =
+        Math.abs(guideN.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+      side.crossVectors(ref, guideN);
+    }
+    side.normalize();
+
+    const offsetSide = (rng() * 2 - 1) * jitterOffset * radius;
+    const offsetFwd = (rng() * 2 - 1) * jitterOffset * 0.35 * radius;
+    const scaleFactor = Math.max(0.25, 1 + (rng() * 2 - 1) * jitterScale);
+    const angle = (rng() * 2 - 1) * jitterRotation;
+    const tiltX = isFoliage ? (rng() * 2 - 1) * 0.32 : 0;
+    const tiltY = isFoliage ? (rng() * 2 - 1) * 0.32 : 0;
+
+    const stampPos = pos
+      .clone()
+      .addScaledVector(side, offsetSide)
+      .addScaledVector(tangent, offsetFwd);
+    const bias = SURFACE_BIAS + (stampIndex % 7) * 0.00025;
+
+    emitScatterStamp(
+      sink,
+      stampPos,
+      tangent,
+      guideN,
+      Math.max(1e-4, radius * scaleFactor),
+      angle,
+      tiltX,
+      tiltY,
+      bias,
+    );
+  };
+
+  if (frames.length === 1) {
+    const f = frames[0];
+    const n = guideNormals[0];
+    const tapCount = isSpray ? 4 : 1;
+    for (let k = 0; k < tapCount; k++) {
+      emitAtSample(f.position, f.tangent, n, f.radius * (isSpray ? 0.85 : 1.05), k);
+    }
+    return;
+  }
+
+  const totalLength = frames[frames.length - 1].arcLength;
+  const step = Math.max(baseRadius * (preset.spacing ?? 0.75), 1e-3);
+  const subCount = isSpray ? 2 : 1;
+
+  let stampIndex = 0;
+  let frameCursor = 0;
+  const interpPos = new THREE.Vector3();
+  const interpTan = new THREE.Vector3();
+  const interpNorm = new THREE.Vector3();
+
+  for (let dist = 0; dist <= totalLength + 1e-6 && stampIndex < MAX_SCATTER_STAMPS; dist += step) {
+    const clampedDist = Math.min(dist, totalLength);
+    while (
+      frameCursor < frames.length - 2 &&
+      frames[frameCursor + 1].arcLength < clampedDist
+    ) {
+      frameCursor++;
+    }
+
+    const f0 = frames[frameCursor];
+    const f1 = frames[frameCursor + 1];
+    const span = f1.arcLength - f0.arcLength;
+    const localU = span > 1e-8 ? Math.max(0, Math.min(1, (clampedDist - f0.arcLength) / span)) : 0;
+
+    interpPos.lerpVectors(f0.position, f1.position, localU);
+    interpTan.lerpVectors(f0.tangent, f1.tangent, localU);
+    if (interpTan.lengthSq() < 1e-10) {
+      interpTan.copy(f0.tangent);
+    } else {
+      interpTan.normalize();
+    }
+
+    interpNorm.lerpVectors(guideNormals[frameCursor], guideNormals[frameCursor + 1], localU);
+    if (interpNorm.lengthSq() < 1e-10) {
+      interpNorm.copy(guideNormals[frameCursor]);
+    } else {
+      interpNorm.normalize();
+    }
+
+    const r = f0.radius + (f1.radius - f0.radius) * localU;
+    for (let k = 0; k < subCount && stampIndex < MAX_SCATTER_STAMPS; k++) {
+      emitAtSample(interpPos, interpTan, interpNorm, r, stampIndex);
+      stampIndex++;
+    }
+  }
+}
+
+function populateSink(sink: GeometrySink, stroke: StrokeData, preset?: BrushPreset): void {
+  if (stroke.points.length === 0) {
+    return;
+  }
+
+  const resolvedPreset = preset ?? getBrushPreset(stroke.brushId);
+  const baseRadius = Math.max(
+    1e-4,
+    Number.isFinite(stroke.size) ? Math.abs(stroke.size) : resolvedPreset.defaultSize,
+  );
+  const subdivisions = resolvedPreset.builder === 'tube' ? 4 : 3;
+  const resampled = resampleStrokePoints(stroke.points, subdivisions);
+  const frames = computeParallelTransportFrames(
+    resampled,
+    baseRadius,
+    resolvedPreset.taperStart,
+    resolvedPreset.taperEnd,
+  );
+  if (frames.length === 0) {
+    return;
+  }
+
+  const guideNormals = resolveGuideNormals(resampled, frames);
+
+  switch (resolvedPreset.builder) {
+    case 'ribbon':
+      buildRibbon(sink, frames, guideNormals, resolvedPreset, baseRadius, 2, 4);
+      break;
+    case 'textured-ribbon':
+      buildRibbon(sink, frames, guideNormals, resolvedPreset, baseRadius * 1.12, 3, 3.5);
+      break;
+    case 'tube':
+      buildTube(sink, frames, resolvedPreset, baseRadius);
+      break;
+    case 'scatter':
+      buildScatter(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius);
+      break;
+  }
+}
+
+function computeActiveBounds(
+  positions: Float32Array,
+  vertexCount: number,
+  targetBox: THREE.Box3,
+  targetSphere: THREE.Sphere,
+): void {
+  if (vertexCount === 0) {
+    targetBox.makeEmpty();
+    targetSphere.center.set(0, 0, 0);
+    targetSphere.radius = 0;
+    return;
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxZ = -Infinity;
+
+  for (let i = 0; i < vertexCount; i++) {
+    const o = i * 3;
+    const x = positions[o];
+    const y = positions[o + 1];
+    const z = positions[o + 2];
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (z < minZ) minZ = z;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    if (z > maxZ) maxZ = z;
+  }
+
+  targetBox.min.set(minX, minY, minZ);
+  targetBox.max.set(maxX, maxY, maxZ);
+  targetBox.getBoundingSphere(targetSphere);
+}
+
+export function buildStrokeGeometry(
+  stroke: StrokeData,
+  preset?: BrushPreset,
+): THREE.BufferGeometry {
+  const sink = new GrowableGeometrySink(256, 768);
+  populateSink(sink, stroke, preset);
+
+  const vCount = sink.vertexCount;
+  const iCount = sink.indexCount;
+  const geometry = new THREE.BufferGeometry();
+
+  const positions = sink.positions.slice(0, vCount * 3);
+  const normals = sink.normals.slice(0, vCount * 3);
+  const uvs = sink.uvs.slice(0, vCount * 2);
+  const indices =
+    vCount <= 65535
+      ? Uint16Array.from(sink.indices.subarray(0, iCount))
+      : sink.indices.slice(0, iCount);
+
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+
+  return geometry;
+}
+
+export class DynamicStrokeBuffer {
+  readonly geometry: THREE.BufferGeometry;
+  private readonly sink: GrowableGeometrySink;
+  private positionAttr: THREE.BufferAttribute;
+  private normalAttr: THREE.BufferAttribute;
+  private uvAttr: THREE.BufferAttribute;
+  private indexAttr: THREE.BufferAttribute;
+  private readonly boundsBox = new THREE.Box3();
+  private readonly boundsSphere = new THREE.Sphere();
+
+  constructor(initialMaxVertices = 4096, initialMaxIndices = 12288) {
+    this.sink = new GrowableGeometrySink(initialMaxVertices, initialMaxIndices);
+    this.geometry = new THREE.BufferGeometry();
+
+    this.positionAttr = new THREE.BufferAttribute(this.sink.positions, 3);
+    this.normalAttr = new THREE.BufferAttribute(this.sink.normals, 3);
+    this.uvAttr = new THREE.BufferAttribute(this.sink.uvs, 2);
+    this.indexAttr = new THREE.BufferAttribute(this.sink.indices, 1);
+
+    this.positionAttr.setUsage(THREE.DynamicDrawUsage);
+    this.normalAttr.setUsage(THREE.DynamicDrawUsage);
+    this.uvAttr.setUsage(THREE.DynamicDrawUsage);
+    this.indexAttr.setUsage(THREE.DynamicDrawUsage);
+
+    this.geometry.setAttribute('position', this.positionAttr);
+    this.geometry.setAttribute('normal', this.normalAttr);
+    this.geometry.setAttribute('uv', this.uvAttr);
+    this.geometry.setIndex(this.indexAttr);
+    this.geometry.setDrawRange(0, 0);
+    this.geometry.boundingBox = this.boundsBox;
+    this.geometry.boundingSphere = this.boundsSphere;
+  }
+
+  update(stroke: StrokeData, preset?: BrushPreset): void {
+    this.sink.reset();
+    populateSink(this.sink, stroke, preset);
+
+    const vCount = this.sink.vertexCount;
+    const iCount = this.sink.indexCount;
+
+    if (this.sink.resized) {
+      if (this.positionAttr.array !== this.sink.positions) {
+        this.positionAttr = new THREE.BufferAttribute(this.sink.positions, 3);
+        this.normalAttr = new THREE.BufferAttribute(this.sink.normals, 3);
+        this.uvAttr = new THREE.BufferAttribute(this.sink.uvs, 2);
+        this.positionAttr.setUsage(THREE.DynamicDrawUsage);
+        this.normalAttr.setUsage(THREE.DynamicDrawUsage);
+        this.uvAttr.setUsage(THREE.DynamicDrawUsage);
+        this.geometry.setAttribute('position', this.positionAttr);
+        this.geometry.setAttribute('normal', this.normalAttr);
+        this.geometry.setAttribute('uv', this.uvAttr);
+      }
+      if (this.indexAttr.array !== this.sink.indices) {
+        this.indexAttr = new THREE.BufferAttribute(this.sink.indices, 1);
+        this.indexAttr.setUsage(THREE.DynamicDrawUsage);
+        this.geometry.setIndex(this.indexAttr);
+      }
+    }
+
+    if (vCount > 0) {
+      this.positionAttr.clearUpdateRanges();
+      this.positionAttr.addUpdateRange(0, vCount * 3);
+      this.positionAttr.needsUpdate = true;
+
+      this.normalAttr.clearUpdateRanges();
+      this.normalAttr.addUpdateRange(0, vCount * 3);
+      this.normalAttr.needsUpdate = true;
+
+      this.uvAttr.clearUpdateRanges();
+      this.uvAttr.addUpdateRange(0, vCount * 2);
+      this.uvAttr.needsUpdate = true;
+    }
+
+    if (iCount > 0) {
+      this.indexAttr.clearUpdateRanges();
+      this.indexAttr.addUpdateRange(0, iCount);
+      this.indexAttr.needsUpdate = true;
+    }
+
+    this.geometry.setDrawRange(0, iCount);
+    computeActiveBounds(this.sink.positions, vCount, this.boundsBox, this.boundsSphere);
+  }
+
+  reset(): void {
+    this.sink.reset();
+    this.geometry.setDrawRange(0, 0);
+    this.boundsBox.makeEmpty();
+    this.boundsSphere.center.set(0, 0, 0);
+    this.boundsSphere.radius = 0;
+  }
+
+  dispose(): void {
+    this.geometry.dispose();
+  }
+}
