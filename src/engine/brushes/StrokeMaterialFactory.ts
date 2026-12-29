@@ -1,0 +1,302 @@
+import * as THREE from 'three';
+import type {
+  GrainTextureId,
+  MaterialMode,
+  PatternType,
+  StrokeMaterialConfig,
+} from '../core/types';
+import { BrushTextureFactory } from './BrushTextureFactory';
+
+export const PATTERN_INDEX: Record<PatternType, number> = {
+  none: 0,
+  dot: 1,
+  line: 2,
+  cross: 3,
+  terrazzo: 4,
+  stippled: 5,
+};
+
+export interface GuratMaterialUniforms {
+  uPatternType: { value: number };
+  uPatternIntensity: { value: number };
+  uPatternAngle: { value: number };
+  uPatternContrast: { value: number };
+  uPatternScale: { value: number };
+}
+
+const CUTOUT_ALPHA_TEST = 0.45;
+const MIN_PATTERN_SCALE = 0.05;
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  if (value <= 0) return 0;
+  if (value >= 1) return 1;
+  return value;
+}
+
+function clampPatternScale(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.max(MIN_PATTERN_SCALE, value);
+}
+
+function finiteOr(value: number, fallback: number): number {
+  return Number.isFinite(value) ? value : fallback;
+}
+
+function buildPatternHeaderGlsl(isGlow: boolean): string {
+  const glowVaryings = isGlow
+    ? /* glsl */ `
+varying vec3 vGuratViewNormal;
+varying vec3 vGuratViewPos;
+`
+    : '';
+
+  return /* glsl */ `
+varying vec2 vGuratUv;
+${glowVaryings}
+uniform float uPatternType;
+uniform float uPatternIntensity;
+uniform float uPatternAngle;
+uniform float uPatternContrast;
+uniform float uPatternScale;
+
+vec2 guratHash22( vec2 p ) {
+	vec3 p3 = fract( vec3( p.xyx ) * vec3( 0.1031, 0.1030, 0.0973 ) );
+	p3 += dot( p3, p3.yzx + 33.33 );
+	return fract( ( p3.xx + p3.yz ) * p3.zy );
+}
+
+float guratPatternMask( vec2 p, float pAa, float pType, float contrast ) {
+	if ( pType < 1.5 ) {
+		// 1: dot
+		vec2 cell = fract( p ) - 0.5;
+		float dist = length( cell );
+		float radius = mix( 0.24, 0.34, contrast );
+		float aa = max( pAa * 0.7, 0.014 );
+		return 1.0 - smoothstep( radius - aa, radius + aa, dist );
+	}
+	if ( pType < 2.5 ) {
+		// 2: line
+		float wave = abs( fract( p.y ) - 0.5 );
+		float halfWidth = mix( 0.13, 0.24, contrast );
+		float aa = max( pAa * mix( 0.8, 0.35, contrast ), 0.012 );
+		return 1.0 - smoothstep( halfWidth - aa, halfWidth + aa, wave );
+	}
+	if ( pType < 3.5 ) {
+		// 3: cross
+		float wx = abs( fract( p.x ) - 0.5 );
+		float wy = abs( fract( p.y ) - 0.5 );
+		float halfWidth = mix( 0.09, 0.17, contrast );
+		float aa = max( pAa * mix( 0.8, 0.35, contrast ), 0.012 );
+		float lx = 1.0 - smoothstep( halfWidth - aa, halfWidth + aa, wx );
+		float ly = 1.0 - smoothstep( halfWidth - aa, halfWidth + aa, wy );
+		return max( lx, ly );
+	}
+	if ( pType < 4.5 ) {
+		// 4: terrazzo angular stone chips
+		vec2 tp = p * 0.72;
+		vec2 ip = floor( tp );
+		vec2 fp = fract( tp );
+		float mask = 0.0;
+		float aa = max( pAa * 0.45, 0.014 );
+		for ( int j = -1; j <= 1; j++ ) {
+			for ( int i = -1; i <= 1; i++ ) {
+				vec2 nb = vec2( float( i ), float( j ) );
+				vec2 h = guratHash22( ip + nb );
+				vec2 center = nb + 0.15 + 0.7 * h;
+				vec2 diff = fp - center;
+				float ang = h.x * 6.2831853;
+				float cs = cos( ang );
+				float sn = sin( ang );
+				vec2 local = vec2( cs * diff.x - sn * diff.y, sn * diff.x + cs * diff.y );
+				float aspect = mix( 0.55, 1.35, h.y );
+				vec2 q = abs( vec2( local.x, local.y * aspect ) );
+				float chipDist = max( q.x * 0.92 + q.y * 0.52, q.y * 1.05 );
+				float chipSize = mix( 0.11, 0.24, fract( h.x * 13.7 + h.y * 7.3 ) );
+				float chip = 1.0 - smoothstep( chipSize - aa, chipSize + aa, chipDist );
+				float tone = mix( 0.65, 1.0, fract( h.y * 19.3 ) );
+				mask = max( mask, chip * tone );
+			}
+		}
+		return mask;
+	}
+	// 5: stippled fine organic dots (clamped away from cell edges)
+	vec2 sp = p * 2.2;
+	vec2 ip = floor( sp );
+	vec2 fp = fract( sp ) - 0.5;
+	vec2 h = guratHash22( ip );
+	vec2 jitter = ( h - 0.5 ) * 0.44;
+	float dist = length( fp - jitter );
+	float radius = clamp( mix( 0.10, 0.22, h.x * h.y + 0.35 * contrast ), 0.08, 0.24 );
+	float aa = max( pAa * 1.4, 0.02 );
+	float present = step( 0.18, fract( h.x * 11.3 + h.y * 5.7 ) );
+	return present * ( 1.0 - smoothstep( radius - aa, radius + aa, dist ) );
+}
+`;
+}
+
+const PATTERN_APPLY_GLSL = /* glsl */ `
+	float guratCosA = cos( uPatternAngle );
+	float guratSinA = sin( uPatternAngle );
+	mat2 guratRot = mat2( guratCosA, -guratSinA, guratSinA, guratCosA );
+	vec2 guratP = guratRot * ( vGuratUv * ( max( uPatternScale, 0.05 ) * 6.0 ) );
+	float guratPAa = max( length( fwidth( guratP ) ), 0.01 );
+
+	if ( uPatternType >= 0.5 ) {
+		float guratContrast = clamp( uPatternContrast, 0.0, 1.0 );
+		float guratIntensity = clamp( uPatternIntensity, 0.0, 1.0 );
+		float guratMask = guratPatternMask( guratP, guratPAa, uPatternType, guratContrast );
+		float guratLuma = dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) );
+		vec3 guratDarkMotif = diffuseColor.rgb * ( 0.58 - 0.46 * guratContrast );
+		vec3 guratLightMotif = mix( diffuseColor.rgb, vec3( 0.98, 0.98, 0.99 ), 0.30 + 0.55 * guratContrast );
+		vec3 guratMotifColor = mix( guratDarkMotif, guratLightMotif, step( guratLuma, 0.22 ) );
+		diffuseColor.rgb = mix( diffuseColor.rgb, guratMotifColor, guratMask * guratIntensity );
+	}
+`;
+
+const GLOW_BOOST_GLSL = /* glsl */ `
+	float guratNLen = length( vGuratViewNormal );
+	float guratVLen = length( vGuratViewPos );
+	vec3 guratN = guratNLen > 1e-5 ? ( vGuratViewNormal / guratNLen ) : vec3( 0.0, 0.0, 1.0 );
+	vec3 guratV = guratVLen > 1e-5 ? ( vGuratViewPos / guratVLen ) : vec3( 0.0, 0.0, 1.0 );
+	float guratGlowFacing = pow( max( abs( dot( guratN, guratV ) ), 1e-4 ), 1.35 );
+	outgoingLight *= mix( 1.08, 1.55, guratGlowFacing );
+`;
+
+function applySurfaceState(
+  material: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial,
+  mode: MaterialMode,
+  opacity: number,
+  grainId: GrainTextureId,
+): void {
+  const clampedOpacity = clamp01(Number.isFinite(opacity) ? opacity : 1);
+  material.opacity = clampedOpacity;
+
+  if (mode === 'cutout') {
+    material.transparent = clampedOpacity < 0.999;
+    material.depthWrite = clampedOpacity >= 0.999;
+  } else {
+    material.transparent = clampedOpacity < 0.999 || grainId !== 'solid';
+    material.depthWrite = !material.transparent;
+  }
+}
+
+export class StrokeMaterialFactory {
+  private readonly textures: BrushTextureFactory;
+  private readonly materials = new Set<THREE.Material>();
+
+  constructor(textures: BrushTextureFactory) {
+    this.textures = textures;
+  }
+
+  createMaterial(config: StrokeMaterialConfig, grainId: GrainTextureId): THREE.Material {
+    const mode = config.mode;
+    const isGlow = mode === 'glow';
+    const texture = this.textures.getTexture(grainId);
+
+    const uniforms: GuratMaterialUniforms = {
+      uPatternType: { value: PATTERN_INDEX[config.pattern] ?? 0 },
+      uPatternIntensity: { value: clamp01(config.patternIntensity) },
+      uPatternAngle: { value: finiteOr(config.patternAngle, 0) },
+      uPatternContrast: { value: clamp01(config.patternContrast) },
+      uPatternScale: { value: clampPatternScale(config.patternScale) },
+    };
+
+    const material: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial =
+      mode === 'shaded' || mode === 'cutout'
+        ? new THREE.MeshStandardMaterial({
+            color: config.color,
+            map: texture,
+            side: THREE.DoubleSide,
+            roughness: mode === 'cutout' ? 0.78 : 0.72,
+            metalness: mode === 'cutout' ? 0.0 : 0.04,
+            alphaTest: mode === 'cutout' ? CUTOUT_ALPHA_TEST : 0,
+          })
+        : new THREE.MeshBasicMaterial({
+            color: config.color,
+            map: texture,
+            side: THREE.DoubleSide,
+            alphaTest: 0,
+            toneMapped: false,
+          });
+
+    applySurfaceState(material, mode, config.opacity, grainId);
+
+    material.userData.guratMode = mode;
+    material.userData.guratGrainId = grainId;
+    material.userData.guratUniforms = uniforms;
+    material.customProgramCacheKey = () => `gurat-stroke-${mode}`;
+
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.uPatternType = uniforms.uPatternType;
+      shader.uniforms.uPatternIntensity = uniforms.uPatternIntensity;
+      shader.uniforms.uPatternAngle = uniforms.uPatternAngle;
+      shader.uniforms.uPatternContrast = uniforms.uPatternContrast;
+      shader.uniforms.uPatternScale = uniforms.uPatternScale;
+
+      const vertexHeader = isGlow
+        ? `
+varying vec2 vGuratUv;
+varying vec3 vGuratViewNormal;
+varying vec3 vGuratViewPos;
+`
+        : `
+varying vec2 vGuratUv;
+`;
+      const vertexAssign = isGlow
+        ? `
+	vGuratUv = uv;
+	vGuratViewNormal = normalMatrix * normal;
+	vGuratViewPos = -mvPosition.xyz;
+`
+        : `
+	vGuratUv = uv;
+`;
+
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>\n${vertexHeader}`)
+        .replace('#include <project_vertex>', `#include <project_vertex>\n${vertexAssign}`);
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>\n${buildPatternHeaderGlsl(isGlow)}`)
+        .replace('#include <color_fragment>', `#include <color_fragment>\n${PATTERN_APPLY_GLSL}`);
+
+      if (isGlow) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <opaque_fragment>',
+          `${GLOW_BOOST_GLSL}\n#include <opaque_fragment>`,
+        );
+      }
+    };
+
+    this.materials.add(material);
+    return material;
+  }
+
+  updateMaterial(material: THREE.Material, config: StrokeMaterialConfig): void {
+    const stdOrBasic = material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
+    if ('color' in stdOrBasic && stdOrBasic.color instanceof THREE.Color) {
+      stdOrBasic.color.set(config.color);
+    }
+
+    const mode = (material.userData.guratMode as MaterialMode | undefined) ?? config.mode;
+    const grainId = (material.userData.guratGrainId as GrainTextureId | undefined) ?? 'solid';
+    applySurfaceState(stdOrBasic, mode, config.opacity, grainId);
+
+    const uniforms = material.userData.guratUniforms as GuratMaterialUniforms | undefined;
+    if (uniforms) {
+      uniforms.uPatternType.value = PATTERN_INDEX[config.pattern] ?? 0;
+      uniforms.uPatternIntensity.value = clamp01(config.patternIntensity);
+      uniforms.uPatternAngle.value = finiteOr(config.patternAngle, 0);
+      uniforms.uPatternContrast.value = clamp01(config.patternContrast);
+      uniforms.uPatternScale.value = clampPatternScale(config.patternScale);
+    }
+  }
+
+  dispose(): void {
+    for (const material of this.materials) {
+      material.dispose();
+    }
+    this.materials.clear();
+  }
+}
