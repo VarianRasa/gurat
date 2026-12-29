@@ -93,14 +93,19 @@ export function BookmarksBar() {
       : `${Math.max(1, activeBookmarkIndex + 1)}/${bookmarks.length}`;
 
   const bottomClass = hasSelection ? 'bottom-[192px]' : 'bottom-[120px] sm:bottom-[76px]';
+  const leftClass = hasSelection ? 'left-3 sm:left-4 md:left-[84px]' : 'left-3 sm:left-4';
   const maxWidthClass = stageOpen
-    ? 'max-w-[calc(100vw-24px)] sm:max-w-[calc(100vw-376px)]'
-    : 'max-w-[calc(100vw-24px)] sm:max-w-[calc(100vw-180px)]';
+    ? hasSelection
+      ? 'max-w-[calc(100vw-24px)] sm:max-w-[calc(100vw-376px)] md:max-w-[calc(100vw-444px)]'
+      : 'max-w-[calc(100vw-24px)] sm:max-w-[calc(100vw-376px)]'
+    : hasSelection
+      ? 'max-w-[calc(100vw-24px)] sm:max-w-[calc(100vw-180px)] md:max-w-[calc(100vw-108px)]'
+      : 'max-w-[calc(100vw-24px)] sm:max-w-[calc(100vw-180px)]';
 
   return (
     <section
       aria-label="Camera bookmarks"
-      className={`pointer-events-none fixed left-3 z-20 ${visibilityClass} ${bottomClass} ${maxWidthClass} sm:left-4`}
+      className={`pointer-events-none fixed z-20 ${visibilityClass} ${bottomClass} ${leftClass} ${maxWidthClass}`}
     >
       <div className="studio-popover studio-scrollbar pointer-events-auto flex max-w-full min-w-0 flex-nowrap items-center gap-2 overflow-x-auto rounded-[22px] px-2.5 py-1.5">
         {/* Shutter + Transport controls */}

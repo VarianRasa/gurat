@@ -90,6 +90,8 @@ export function BottomContextDock() {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
   const openPopover = useGuratStore((s) => s.openPopover);
+  const stageOpen = useGuratStore((s) => s.stageOpen);
+  const canvasesRailOpen = useGuratStore((s) => s.canvasesRailOpen);
   const transformPadMode = useGuratStore((s) => s.transformPadMode);
   const togglePopover = useGuratStore((s) => s.togglePopover);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
@@ -105,6 +107,7 @@ export function BottomContextDock() {
     snapshot.selectedLightId !== null;
   const isLiquifyTool = snapshot.activeTool === 'liquify';
   const showContextualBar = hasSelection || isLiquifyTool;
+  const hideOnMobileDrawer = stageOpen || canvasesRailOpen ? 'max-md:hidden' : '';
 
   const padRef = useRef<HTMLDivElement | null>(null);
   const puckRef = useRef<HTMLDivElement | null>(null);
@@ -380,7 +383,7 @@ export function BottomContextDock() {
     return (
       <div
         aria-label={dockTab === 'liquify' ? 'Liquify controls' : 'Transform controls'}
-        className="pointer-events-none fixed inset-x-0 bottom-4 z-20 flex justify-center px-3"
+        className={`pointer-events-none fixed inset-x-0 bottom-4 z-20 flex justify-center px-3 ${hideOnMobileDrawer}`}
       >
         <div className="studio-pill studio-drawer-panel pointer-events-auto flex max-w-[calc(100vw-24px)] flex-col items-center gap-1.5 rounded-[26px] px-2.5 py-2">
           {/* Top row: Transform | Liquify segmented toggle + selection badge */}
@@ -920,7 +923,7 @@ export function BottomContextDock() {
   return (
     <div
       aria-label="3D Guide controls"
-      className="pointer-events-none fixed inset-x-0 bottom-4 z-20 flex flex-wrap items-center justify-center gap-2 px-3 xl:flex-nowrap"
+      className={`pointer-events-none fixed inset-x-0 bottom-4 z-20 flex flex-wrap items-center justify-center gap-2 px-3 xl:flex-nowrap ${hideOnMobileDrawer}`}
     >
       <div className="studio-pill pointer-events-auto relative flex max-w-[calc(100vw-88px)] flex-wrap items-center justify-center gap-0.5 rounded-3xl px-1.5 py-1 sm:max-w-[calc(100vw-24px)] xl:flex-nowrap xl:rounded-full">
         {/* Draw 3D Guide */}
