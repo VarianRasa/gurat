@@ -210,7 +210,7 @@ export function BrushSidebar() {
           onClick={() => togglePopover('brush')}
           aria-label="Brush Library"
           aria-expanded={openPopover === 'brush'}
-          title={`${activePreset.name} — Brush Library`}
+          title={`${activePreset.name}: Brush Library`}
           className={`studio-btn shrink-0 ${openPopover === 'brush' ? 'studio-btn-active' : ''}`}
         >
           <Brush className="h-[18px] w-[18px]" strokeWidth={1.7} />

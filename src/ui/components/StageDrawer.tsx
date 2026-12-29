@@ -1,20 +1,27 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
+  Box,
   BoxSelect,
   Copy,
   Eye,
   EyeOff,
+  Image as ImageIcon,
   Laptop,
+  Lightbulb,
+  Loader2,
   Lock,
   Merge,
   Moon,
   Mouse,
+  Move,
   Plus,
   Sun,
   Trash2,
   Unlock,
+  Upload,
   X,
 } from 'lucide-react';
 import { ENVIRONMENT_PRESETS } from '../../engine/stage/StageManager';
@@ -32,10 +39,33 @@ export function StageDrawer() {
   const setTheme = useGuratStore((s) => s.setTheme);
 
   const idPrefix = useId();
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const modelInputRef = useRef<HTMLInputElement | null>(null);
+
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
   const [draftOpacity, setDraftOpacity] = useState<{ id: string; value: number } | null>(null);
   const pendingOpacityRef = useRef<{ id: string; value: number } | null>(null);
+
+  const [draftRefOpacity, setDraftRefOpacity] = useState<{ id: string; value: number } | null>(
+    null,
+  );
+  const pendingRefOpacityRef = useRef<{ id: string; value: number } | null>(null);
+
+  const [draftLightValue, setDraftLightValue] = useState<{
+    id: string;
+    field: 'intensity' | 'distance';
+    value: number;
+  } | null>(null);
+  const pendingLightRef = useRef<{
+    id: string;
+    field: 'intensity' | 'distance';
+    value: number;
+  } | null>(null);
+
+  const [importingKind, setImportingKind] = useState<'image' | 'model' | null>(null);
+  const [resourceError, setResourceError] = useState<string | null>(null);
+
   const engineRef = useRef(engine);
 
   useEffect(() => {
@@ -50,18 +80,52 @@ export function StageDrawer() {
     engineRef.current?.setGroupOpacity(pending.id, pending.value);
   };
 
+  const commitPendingRefOpacity = () => {
+    const pending = pendingRefOpacityRef.current;
+    if (!pending) return;
+    pendingRefOpacityRef.current = null;
+    setDraftRefOpacity(null);
+    engineRef.current?.setReferenceGuideOpacity(pending.id, pending.value);
+  };
+
+  const commitPendingLight = () => {
+    const pending = pendingLightRef.current;
+    if (!pending) return;
+    pendingLightRef.current = null;
+    setDraftLightValue(null);
+    engineRef.current?.updateSceneLight(
+      pending.id,
+      pending.field === 'intensity'
+        ? { intensity: pending.value }
+        : { distance: pending.value },
+    );
+  };
+
   useEffect(() => {
     return () => {
-      const pending = pendingOpacityRef.current;
-      if (!pending) return;
-      pendingOpacityRef.current = null;
-      engineRef.current?.setGroupOpacity(pending.id, pending.value);
+      commitPendingOpacity();
+      commitPendingRefOpacity();
+      commitPendingLight();
     };
   }, []);
 
   if (!stageOpen) return null;
 
-  const { groups, activeGroupId, soloGroupId, environment, navigationMode } = snapshot;
+  const {
+    groups,
+    activeGroupId,
+    soloGroupId,
+    environment,
+    navigationMode,
+    guides,
+    activeGuideId,
+    lights,
+    selectedLightId,
+  } = snapshot;
+
+  const resourceGuides = guides.filter(
+    (g) => g.type === 'reference-image' || g.type === 'imported-mesh',
+  );
 
   const startRename = (id: string, currentName: string) => {
     setEditingGroupId(id);
@@ -76,17 +140,79 @@ export function StageDrawer() {
     setEditingGroupId(null);
   };
 
+  const handleImportImage = async (file: File | undefined) => {
+    if (!file || !engine) return;
+    setResourceError(null);
+    setImportingKind('image');
+    const captured: { message: string | null } = { message: null };
+    const unsub = engine.events.on('toast', ({ message }) => {
+      captured.message = message;
+    });
+    try {
+      const ok = await engine.importReferenceImage(file);
+      if (!ok) {
+        const errText = captured.message?.trim();
+        setResourceError(
+          errText && errText.length > 0
+            ? errText
+            : `Could not import image "${file.name}". Use PNG, JPG, or WebP.`,
+        );
+      }
+    } catch (err) {
+      setResourceError(
+        err instanceof Error ? err.message : `Failed to import image "${file.name}".`,
+      );
+    } finally {
+      unsub();
+      setImportingKind(null);
+      if (imageInputRef.current) {
+        imageInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleImportModel = async (file: File | undefined) => {
+    if (!file || !engine) return;
+    setResourceError(null);
+    setImportingKind('model');
+    const captured: { message: string | null } = { message: null };
+    const unsub = engine.events.on('toast', ({ message }) => {
+      captured.message = message;
+    });
+    try {
+      const ok = await engine.importReferenceModel(file);
+      if (!ok) {
+        const errText = captured.message?.trim();
+        setResourceError(
+          errText && errText.length > 0
+            ? errText
+            : `Could not import 3D model "${file.name}". Use GLB, GLTF, or OBJ.`,
+        );
+      }
+    } catch (err) {
+      setResourceError(
+        err instanceof Error ? err.message : `Failed to import 3D model "${file.name}".`,
+      );
+    } finally {
+      unsub();
+      setImportingKind(null);
+      if (modelInputRef.current) {
+        modelInputRef.current.value = '';
+      }
+    }
+  };
+
   return (
     <aside
       aria-label="Stage panel"
       className="studio-popover fixed bottom-20 right-3 top-[calc(var(--gurat-topbar-h,68px)+8px)] z-20 flex w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-[22px] sm:bottom-[124px] sm:right-4"
     >
-      {/* Header with Groups & Environment tabs ONLY (no Resource tab in Phase 1) */}
+      {/* Header with all 3 Stage tabs: Groups | Resources | Back */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--studio-divider)] px-2.5 py-2">
         <div
           role="tablist"
           aria-label="Stage sections"
-          className="grid flex-1 grid-cols-2 gap-1 rounded-xl bg-[var(--studio-surface-subtle)] p-1"
+          className="grid flex-1 grid-cols-3 gap-1 rounded-xl bg-[var(--studio-surface-subtle)] p-1"
         >
           <button
             type="button"
@@ -95,7 +221,7 @@ export function StageDrawer() {
             aria-selected={stageTab === 'groups'}
             aria-controls={`${idPrefix}-panel-groups`}
             onClick={() => setStageTab('groups')}
-            className={`min-h-10 rounded-lg px-2 text-[12px] font-medium tracking-tight transition-colors ${
+            className={`min-h-10 rounded-lg px-1.5 text-[11.5px] font-medium tracking-tight transition-colors ${
               stageTab === 'groups'
                 ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)] shadow-xs'
                 : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
@@ -106,17 +232,33 @@ export function StageDrawer() {
           <button
             type="button"
             role="tab"
+            id={`${idPrefix}-tab-resources`}
+            aria-selected={stageTab === 'resources'}
+            aria-controls={`${idPrefix}-panel-resources`}
+            onClick={() => setStageTab('resources')}
+            className={`min-h-10 rounded-lg px-1.5 text-[11.5px] font-medium tracking-tight transition-colors ${
+              stageTab === 'resources'
+                ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)] shadow-xs'
+                : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
+            }`}
+          >
+            Resources
+          </button>
+          <button
+            type="button"
+            role="tab"
             id={`${idPrefix}-tab-environment`}
             aria-selected={stageTab === 'environment'}
             aria-controls={`${idPrefix}-panel-environment`}
+            title="Environment & Lighting"
             onClick={() => setStageTab('environment')}
-            className={`min-h-10 rounded-lg px-2 text-[12px] font-medium tracking-tight transition-colors ${
+            className={`min-h-10 rounded-lg px-1.5 text-[11.5px] font-medium tracking-tight transition-colors ${
               stageTab === 'environment'
                 ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)] shadow-xs'
                 : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
             }`}
           >
-            Environment
+            Back
           </button>
         </div>
 
@@ -169,7 +311,6 @@ export function StageDrawer() {
                   }`}
                 >
                   <div className="flex items-center gap-1">
-                    {/* Color dot */}
                     <label
                       title={`Color for ${group.name}`}
                       className="relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-[var(--studio-hover)]"
@@ -187,7 +328,6 @@ export function StageDrawer() {
                       />
                     </label>
 
-                    {/* Name / inline rename */}
                     {isEditing ? (
                       <input
                         type="text"
@@ -203,7 +343,7 @@ export function StageDrawer() {
                             setEditingGroupId(null);
                           }
                         }}
-                        className="h-10 min-w-0 flex-1 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 text-[12px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--studio-ring)]"
+                        className="h-10 min-w-0 flex-1 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 text-[12px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--studio-accent)]"
                       />
                     ) : (
                       <button
@@ -219,7 +359,6 @@ export function StageDrawer() {
                       </button>
                     )}
 
-                    {/* Quick controls */}
                     <button
                       type="button"
                       onClick={() => engine?.setGroupVisibility(group.id, !group.visible)}
@@ -250,7 +389,6 @@ export function StageDrawer() {
                     </button>
                   </div>
 
-                  {/* Secondary group actions strip on active group */}
                   {isActive ? (
                     <div className="mt-1 flex flex-col gap-1 border-t border-[var(--studio-divider)] pt-1">
                       <div className="flex flex-col px-1">
@@ -388,8 +526,217 @@ export function StageDrawer() {
             })}
           </div>
         </div>
+      ) : stageTab === 'resources' ? (
+        /* Resources tab: 2D reference images & 3D GLB/GLTF/OBJ models */
+        <div
+          role="tabpanel"
+          id={`${idPrefix}-panel-resources`}
+          aria-labelledby={`${idPrefix}-tab-resources`}
+          className="studio-scrollbar flex flex-1 flex-col gap-3 overflow-y-auto p-3.5"
+        >
+          <div className="flex flex-col gap-2">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+              Import References
+            </span>
+            <input
+              ref={imageInputRef}
+              type="file"
+              aria-label="Upload reference image"
+              accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+              className="sr-only"
+              onChange={(e) => {
+                void handleImportImage(e.target.files?.[0]);
+              }}
+            />
+            <input
+              ref={modelInputRef}
+              type="file"
+              aria-label="Upload 3D reference model"
+              accept=".glb,.gltf,.obj,model/gltf-binary,model/gltf+json"
+              className="sr-only"
+              onChange={(e) => {
+                void handleImportModel(e.target.files?.[0]);
+              }}
+            />
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={importingKind !== null}
+                onClick={() => imageInputRef.current?.click()}
+                className="studio-chip gap-1.5 px-2 text-[11.5px]"
+              >
+                {importingKind === 'image' ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" strokeWidth={1.8} />
+                ) : (
+                  <ImageIcon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                )}
+                <span>{importingKind === 'image' ? 'Loading...' : 'Import Image'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={importingKind !== null}
+                onClick={() => modelInputRef.current?.click()}
+                className="studio-chip gap-1.5 px-2 text-[11.5px]"
+              >
+                {importingKind === 'model' ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" strokeWidth={1.8} />
+                ) : (
+                  <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                )}
+                <span>{importingKind === 'model' ? 'Loading...' : 'Import 3D Model'}</span>
+              </button>
+            </div>
+            <p className="text-[10.5px] leading-snug text-[var(--studio-fg-muted)]">
+              Supports PNG, JPG, WebP images and GLB, GLTF, or OBJ meshes.
+            </p>
+          </div>
+
+          {resourceError ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-2xl border border-[var(--studio-danger)]/35 bg-[var(--studio-danger-bg)] p-2.5 text-[11.5px] leading-snug text-[var(--studio-danger)]"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+              <span className="min-w-0 flex-1 break-words">{resourceError}</span>
+              <button
+                type="button"
+                onClick={() => setResourceError(null)}
+                aria-label="Dismiss error"
+                className="studio-btn -mr-1 -mt-1 shrink-0"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </button>
+            </div>
+          ) : null}
+
+          <div className="studio-divider-x" aria-hidden="true" />
+
+          {resourceGuides.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[var(--studio-border)] px-4 py-8 text-center">
+              <ImageIcon className="h-6 w-6 text-[var(--studio-fg-muted)] opacity-70" strokeWidth={1.5} />
+              <p className="text-[12.5px] font-medium">No references yet</p>
+              <p className="text-[11px] leading-snug text-[var(--studio-fg-muted)]">
+                Import a 2D image or 3D model to sketch and trace over in space.
+              </p>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                {resourceGuides.length} {resourceGuides.length === 1 ? 'Reference' : 'References'}
+              </span>
+              {resourceGuides.map((guide) => {
+                const isActive = activeGuideId === guide.id;
+                const isImage = guide.type === 'reference-image';
+                const opacityValue =
+                  draftRefOpacity?.id === guide.id
+                    ? draftRefOpacity.value
+                    : guide.referenceOpacity ?? 0.75;
+                return (
+                  <div
+                    key={guide.id}
+                    className={`flex flex-col gap-1.5 rounded-2xl border p-2 transition-colors ${
+                      isActive
+                        ? 'border-[var(--studio-active-bg)] bg-[var(--studio-surface-subtle)]'
+                        : 'border-[var(--studio-border)] bg-transparent'
+                    }`}
+                  >
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => engine?.setActiveGuide(isActive ? null : guide.id)}
+                        className={`flex min-h-10 min-w-0 flex-1 items-center gap-2 px-1 text-left ${
+                          !guide.visible ? 'opacity-45' : ''
+                        }`}
+                      >
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--studio-surface-subtle)] text-[var(--studio-fg-muted)]">
+                          {isImage ? (
+                            <ImageIcon className="h-4 w-4" strokeWidth={1.7} />
+                          ) : (
+                            <Box className="h-4 w-4" strokeWidth={1.7} />
+                          )}
+                        </span>
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate text-[12px] font-medium">{guide.name}</span>
+                          <span className="text-[10px] text-[var(--studio-fg-muted)]">
+                            {isImage ? '2D Image' : '3D Mesh'}
+                          </span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => engine?.setGuideVisible(guide.id, !guide.visible)}
+                        aria-label={`${guide.visible ? 'Hide' : 'Show'} ${guide.name}`}
+                        className="studio-btn h-10 w-10"
+                      >
+                        {guide.visible ? (
+                          <Eye className="h-3.5 w-3.5" strokeWidth={1.7} />
+                        ) : (
+                          <EyeOff className="h-3.5 w-3.5 opacity-45" strokeWidth={1.7} />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => engine?.selectGuideForTransform(guide.id)}
+                        aria-label={`Transform ${guide.name}`}
+                        title="Transform reference"
+                        className="studio-btn h-10 w-10"
+                      >
+                        <Move className="h-3.5 w-3.5" strokeWidth={1.7} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => engine?.deleteGuide(guide.id)}
+                        aria-label={`Delete ${guide.name}`}
+                        className="studio-btn studio-btn-danger h-10 w-10"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
+                      </button>
+                    </div>
+
+                    {isImage ? (
+                      <div className="flex flex-col gap-0.5 border-t border-[var(--studio-divider)] px-1 pt-1">
+                        <div className="flex items-center justify-between text-[10.5px]">
+                          <label htmlFor={`${idPrefix}-${guide.id}-refop`} className="font-medium">
+                            Opacity for {guide.name}
+                          </label>
+                          <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                            {Math.round(opacityValue * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          id={`${idPrefix}-${guide.id}-refop`}
+                          type="range"
+                          min={0.05}
+                          max={1}
+                          step={0.05}
+                          value={opacityValue}
+                          onChange={(e) => {
+                            const next = Number(e.target.value);
+                            if (
+                              pendingRefOpacityRef.current &&
+                              pendingRefOpacityRef.current.id !== guide.id
+                            ) {
+                              commitPendingRefOpacity();
+                            }
+                            pendingRefOpacityRef.current = { id: guide.id, value: next };
+                            setDraftRefOpacity({ id: guide.id, value: next });
+                          }}
+                          onPointerUp={commitPendingRefOpacity}
+                          onPointerCancel={commitPendingRefOpacity}
+                          onKeyUp={commitPendingRefOpacity}
+                          onBlur={commitPendingRefOpacity}
+                          className="studio-slider w-full"
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
       ) : (
-        /* Environment tab */
+        /* Back (Environment & Lighting) tab */
         <div
           role="tabpanel"
           id={`${idPrefix}-panel-environment`}
@@ -488,12 +835,8 @@ export function StageDrawer() {
               })}
             </div>
 
-            {/* Custom background color */}
             <div className="flex items-center justify-between gap-2 pt-1">
-              <label
-                htmlFor={`${idPrefix}-bg-color`}
-                className="text-[12px] font-medium"
-              >
+              <label htmlFor={`${idPrefix}-bg-color`} className="text-[12px] font-medium">
                 Custom Color
               </label>
               <div className="flex items-center gap-2">
@@ -594,6 +937,236 @@ export function StageDrawer() {
                 {environment.shadowsEnabled ? 'On' : 'Off'}
               </button>
             </div>
+          </div>
+
+          <div className="studio-divider-x" aria-hidden="true" />
+
+          {/* 3D Practical Lights Manager */}
+          <div className="flex flex-col gap-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                3D Practical Lights
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => engine?.addSceneLight('point')}
+                className="studio-chip gap-1 px-2 text-[11.5px]"
+              >
+                <Lightbulb className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span>+ Point Light</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => engine?.addSceneLight('spot')}
+                className="studio-chip gap-1 px-2 text-[11.5px]"
+              >
+                <Lightbulb className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span>+ Spot Light</span>
+              </button>
+            </div>
+
+            {lights.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-[var(--studio-border)] px-3 py-4 text-center text-[11.5px] text-[var(--studio-fg-muted)]">
+                No lights added yet. Add a Point or Spot light to cast practical glow.
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {lights.map((light) => {
+                  const isSelected = selectedLightId === light.id;
+                  const intensityVal =
+                    draftLightValue?.id === light.id && draftLightValue.field === 'intensity'
+                      ? draftLightValue.value
+                      : light.intensity;
+                  const distanceVal =
+                    draftLightValue?.id === light.id && draftLightValue.field === 'distance'
+                      ? draftLightValue.value
+                      : light.distance;
+
+                  return (
+                    <div
+                      key={light.id}
+                      className={`flex flex-col gap-2 rounded-2xl border p-2 transition-colors ${
+                        isSelected
+                          ? 'border-[var(--studio-active-bg)] bg-[var(--studio-surface-subtle)]'
+                          : 'border-[var(--studio-border)] bg-transparent'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1">
+                        <label
+                          title={`Color for ${light.name}`}
+                          className="relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--studio-hover)]"
+                        >
+                          <span
+                            className="h-4 w-4 rounded-full border border-black/20"
+                            style={{ backgroundColor: light.color }}
+                          />
+                          <input
+                            type="color"
+                            aria-label={`Color for ${light.name}`}
+                            value={light.color}
+                            onChange={(e) =>
+                              engine?.updateSceneLight(light.id, { color: e.target.value })
+                            }
+                            className="sr-only"
+                          />
+                        </label>
+                        <div className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate text-[12px] font-medium">{light.name}</span>
+                          <span className="text-[10px] uppercase tracking-wide text-[var(--studio-fg-muted)]">
+                            {light.kind}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            engine?.updateSceneLight(light.id, { visible: !light.visible })
+                          }
+                          aria-label={`${light.visible ? 'Hide' : 'Show'} ${light.name}`}
+                          className="studio-btn h-10 w-10"
+                        >
+                          {light.visible ? (
+                            <Eye className="h-3.5 w-3.5" strokeWidth={1.7} />
+                          ) : (
+                            <EyeOff className="h-3.5 w-3.5 opacity-45" strokeWidth={1.7} />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => engine?.selectLight(isSelected ? null : light.id)}
+                          aria-label={`Select to move ${light.name}`}
+                          aria-pressed={isSelected}
+                          title="Select to Move"
+                          className={`studio-btn h-10 w-10 ${isSelected ? 'studio-btn-active' : ''}`}
+                        >
+                          <Move className="h-3.5 w-3.5" strokeWidth={1.7} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => engine?.deleteSceneLight(light.id)}
+                          aria-label={`Delete ${light.name}`}
+                          className="studio-btn studio-btn-danger h-10 w-10"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
+                        </button>
+                      </div>
+
+                      <div className="flex flex-col gap-1 border-t border-[var(--studio-divider)] px-1 pt-1.5">
+                        <div className="flex flex-col gap-0.5">
+                          <div className="flex items-center justify-between text-[10.5px]">
+                            <label htmlFor={`${idPrefix}-${light.id}-int`} className="font-medium">
+                              Intensity
+                            </label>
+                            <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                              {intensityVal.toFixed(1)}
+                            </span>
+                          </div>
+                          <input
+                            id={`${idPrefix}-${light.id}-int`}
+                            type="range"
+                            aria-label={`Intensity for ${light.name}`}
+                            min={0}
+                            max={15}
+                            step={0.1}
+                            value={intensityVal}
+                            onChange={(e) => {
+                              const next = Number(e.target.value);
+                              if (
+                                pendingLightRef.current &&
+                                (pendingLightRef.current.id !== light.id ||
+                                  pendingLightRef.current.field !== 'intensity')
+                              ) {
+                                commitPendingLight();
+                              }
+                              pendingLightRef.current = {
+                                id: light.id,
+                                field: 'intensity',
+                                value: next,
+                              };
+                              setDraftLightValue({
+                                id: light.id,
+                                field: 'intensity',
+                                value: next,
+                              });
+                            }}
+                            onPointerUp={commitPendingLight}
+                            onPointerCancel={commitPendingLight}
+                            onKeyUp={commitPendingLight}
+                            onBlur={commitPendingLight}
+                            className="studio-slider w-full"
+                          />
+                        </div>
+
+                        <div className="flex flex-col gap-0.5">
+                          <div className="flex items-center justify-between text-[10.5px]">
+                            <label htmlFor={`${idPrefix}-${light.id}-dist`} className="font-medium">
+                              Distance
+                            </label>
+                            <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                              {distanceVal.toFixed(1)}
+                            </span>
+                          </div>
+                          <input
+                            id={`${idPrefix}-${light.id}-dist`}
+                            type="range"
+                            aria-label={`Distance for ${light.name}`}
+                            min={1}
+                            max={30}
+                            step={0.5}
+                            value={distanceVal}
+                            onChange={(e) => {
+                              const next = Number(e.target.value);
+                              if (
+                                pendingLightRef.current &&
+                                (pendingLightRef.current.id !== light.id ||
+                                  pendingLightRef.current.field !== 'distance')
+                              ) {
+                                commitPendingLight();
+                              }
+                              pendingLightRef.current = {
+                                id: light.id,
+                                field: 'distance',
+                                value: next,
+                              };
+                              setDraftLightValue({
+                                id: light.id,
+                                field: 'distance',
+                                value: next,
+                              });
+                            }}
+                            onPointerUp={commitPendingLight}
+                            onPointerCancel={commitPendingLight}
+                            onKeyUp={commitPendingLight}
+                            onBlur={commitPendingLight}
+                            className="studio-slider w-full"
+                          />
+                        </div>
+
+                        <div className="flex items-center justify-between pt-0.5">
+                          <span className="text-[11.5px] font-medium">Ground Pool</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              engine?.updateSceneLight(light.id, {
+                                castGroundPool: !light.castGroundPool,
+                              })
+                            }
+                            aria-label={`Ground Pool for ${light.name}`}
+                            aria-pressed={light.castGroundPool}
+                            className={`studio-chip px-3 text-[11px] ${
+                              light.castGroundPool ? 'studio-chip-active' : ''
+                            }`}
+                          >
+                            {light.castGroundPool ? 'On' : 'Off'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="studio-divider-x" aria-hidden="true" />
@@ -707,6 +1280,122 @@ export function StageDrawer() {
                   value={environment.paperGrainIntensity}
                   onChange={(e) =>
                     engine?.updateEnvironment({ paperGrainIntensity: Number(e.target.value) })
+                  }
+                  className="studio-slider w-full"
+                />
+              </div>
+            </div>
+
+            {/* Depth of Field */}
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-medium">Depth of Field</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    engine?.updateEnvironment({ dofEnabled: !environment.dofEnabled })
+                  }
+                  aria-label="Depth of Field"
+                  aria-pressed={environment.dofEnabled}
+                  className={`studio-chip px-3 ${
+                    environment.dofEnabled ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  {environment.dofEnabled ? 'On' : 'Off'}
+                </button>
+              </div>
+              <div className={`flex flex-col gap-0.5 ${environment.dofEnabled ? '' : 'opacity-45'}`}>
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor={`${idPrefix}-dof-focus`} className="font-medium">
+                    Focus
+                  </label>
+                  <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                    {environment.dofFocus.toFixed(1)}
+                  </span>
+                </div>
+                <input
+                  id={`${idPrefix}-dof-focus`}
+                  type="range"
+                  aria-label="Focus"
+                  min={1}
+                  max={40}
+                  step={0.5}
+                  disabled={!environment.dofEnabled}
+                  value={environment.dofFocus}
+                  onChange={(e) =>
+                    engine?.updateEnvironment({ dofFocus: Number(e.target.value) })
+                  }
+                  className="studio-slider w-full"
+                />
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor={`${idPrefix}-dof-aperture`} className="font-medium">
+                    Aperture
+                  </label>
+                  <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                    {(environment.dofAperture * 1000).toFixed(1)}
+                  </span>
+                </div>
+                <input
+                  id={`${idPrefix}-dof-aperture`}
+                  type="range"
+                  aria-label="Aperture"
+                  min={0}
+                  max={0.02}
+                  step={0.0005}
+                  disabled={!environment.dofEnabled}
+                  value={environment.dofAperture}
+                  onChange={(e) =>
+                    engine?.updateEnvironment({ dofAperture: Number(e.target.value) })
+                  }
+                  className="studio-slider w-full"
+                />
+              </div>
+            </div>
+
+            {/* Pixelate */}
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-medium">Pixelate</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    engine?.updateEnvironment({
+                      pixelateEnabled: !environment.pixelateEnabled,
+                    })
+                  }
+                  aria-label="Pixelate"
+                  aria-pressed={environment.pixelateEnabled}
+                  className={`studio-chip px-3 ${
+                    environment.pixelateEnabled ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  {environment.pixelateEnabled ? 'On' : 'Off'}
+                </button>
+              </div>
+              <div
+                className={`flex flex-col gap-0.5 ${
+                  environment.pixelateEnabled ? '' : 'opacity-45'
+                }`}
+              >
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor={`${idPrefix}-pixel-size`} className="font-medium">
+                    Pixel Size
+                  </label>
+                  <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                    {environment.pixelateSize}px
+                  </span>
+                </div>
+                <input
+                  id={`${idPrefix}-pixel-size`}
+                  type="range"
+                  aria-label="Pixel size"
+                  min={2}
+                  max={16}
+                  step={1}
+                  disabled={!environment.pixelateEnabled}
+                  value={environment.pixelateSize}
+                  onChange={(e) =>
+                    engine?.updateEnvironment({ pixelateSize: Number(e.target.value) })
                   }
                   className="studio-slider w-full"
                 />

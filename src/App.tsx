@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GuratEngine } from './engine/core/GuratEngine';
 import { createDefaultProject } from './engine/core/types';
+import type { VideoExportMode } from './engine/export/VideoExporter';
 import { ProjectStore, type ProjectSummary } from './storage/ProjectStore';
 import { useGuratStore } from './ui/store/useGuratStore';
 import { ViewportCanvas } from './ui/components/ViewportCanvas';
@@ -29,7 +30,7 @@ function createProjectId(): string {
 function sanitizeDownloadName(name: string, ext: string): string {
   const cleaned = name
     .trim()
-    .replace(/\.(gurat|png|jpg|jpeg|glb)$/i, '')
+    .replace(/\.(gurat|png|jpg|jpeg|glb|webm)$/i, '')
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
     .replace(/\s+/g, ' ')
     .replace(/^[.\s]+|[.\s]+$/g, '');
@@ -101,11 +102,22 @@ export default function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [saveStatus, setSaveStatus] = useState<string>('Saved');
   const [importError, setImportError] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [isRecordingVideo, setIsRecordingVideo] = useState(false);
+  const [videoProgress, setVideoProgress] = useState<number | null>(null);
 
   const projectStoreRef = useRef<ProjectStore | null>(null);
   const hydratedRef = useRef(false);
   const saveGenRef = useRef(0);
   const storageAvailableRef = useRef(true);
+  const videoAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      videoAbortRef.current?.abort();
+      videoAbortRef.current = null;
+    };
+  }, []);
 
   const refreshProjects = useCallback(async (store?: ProjectStore | null) => {
     const activeStore = store ?? projectStoreRef.current;
@@ -531,9 +543,22 @@ export default function App() {
     }
   }, [engine, flushAutoSaveNow]);
 
+  const handleCancelVideo = useCallback(() => {
+    videoAbortRef.current?.abort();
+  }, []);
+
+  const handleCloseExport = useCallback(() => {
+    if (videoAbortRef.current) {
+      videoAbortRef.current.abort();
+    }
+    setExportError(null);
+    setExportOpen(false);
+  }, []);
+
   const handleExportImage = useCallback(
     (opts: { format: 'png' | 'jpeg'; scale: 1 | 2 | 4; transparentBackground: boolean }) => {
       if (!engine) return;
+      setExportError(null);
       try {
         const dataUrl = engine.exportImage(opts);
         const blob = dataUrlToBlob(dataUrl);
@@ -541,8 +566,11 @@ export default function App() {
         const name = sanitizeDownloadName(engine.getSnapshot().projectName, ext);
         triggerBlobDownload(blob, name);
         setExportOpen(false);
-      } catch {
+      } catch (err) {
         setSaveStatus('Export failed');
+        setExportError(
+          err instanceof Error ? err.message : 'Failed to export image snapshot.',
+        );
       }
     },
     [engine],
@@ -550,19 +578,70 @@ export default function App() {
 
   const handleExportGLB = useCallback(async () => {
     if (!engine) return;
+    setExportError(null);
     try {
       const buffer = await engine.exportGLB();
       const blob = new Blob([buffer], { type: 'model/gltf-binary' });
       const name = sanitizeDownloadName(engine.getSnapshot().projectName, 'glb');
       triggerBlobDownload(blob, name);
       setExportOpen(false);
-    } catch {
+    } catch (err) {
       setSaveStatus('Export failed');
+      setExportError(
+        err instanceof Error ? err.message : 'Failed to export GLB scene.',
+      );
     }
   }, [engine]);
 
+  const handleExportVideo = useCallback(
+    async (opts: { mode: VideoExportMode; durationSec: 3 | 5 | 8 }) => {
+      if (!engine || videoAbortRef.current) return;
+      const controller = new AbortController();
+      videoAbortRef.current = controller;
+      setExportError(null);
+      setIsRecordingVideo(true);
+      setVideoProgress(0);
+      try {
+        const blob = await engine.recordVideo({
+          mode: opts.mode,
+          durationSec: opts.durationSec,
+          fps: 30,
+          signal: controller.signal,
+          onProgress: (progress) => {
+            if (videoAbortRef.current === controller) {
+              setVideoProgress(progress);
+            }
+          },
+        });
+        if (!controller.signal.aborted) {
+          const name = sanitizeDownloadName(engine.getSnapshot().projectName, 'webm');
+          triggerBlobDownload(blob, name);
+          useGuratStore.getState().showToast('Video saved');
+        }
+      } catch (err) {
+        const isAbort =
+          controller.signal.aborted ||
+          (err instanceof Error && err.name === 'AbortError');
+        if (!isAbort) {
+          setSaveStatus('Export failed');
+          setExportError(
+            err instanceof Error ? err.message : 'Video export failed.',
+          );
+        }
+      } finally {
+        if (videoAbortRef.current === controller) {
+          videoAbortRef.current = null;
+        }
+        setIsRecordingVideo(false);
+        setVideoProgress(null);
+      }
+    },
+    [engine],
+  );
+
   const handleSaveGurat = useCallback(async () => {
     if (!engine) return;
+    setExportError(null);
     const store = projectStoreRef.current;
     await flushAutoSaveNow(store);
     if (!store) return;
@@ -572,8 +651,11 @@ export default function App() {
         setSaveStatus('Saved to disk');
         setExportOpen(false);
       }
-    } catch {
+    } catch (err) {
       setSaveStatus('Save failed');
+      setExportError(
+        err instanceof Error ? err.message : 'Failed to save .gurat project file.',
+      );
     }
   }, [engine, flushAutoSaveNow]);
 
@@ -584,7 +666,7 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (exportOpen) {
-          setExportOpen(false);
+          handleCloseExport();
           return;
         }
         if (galleryOpen) {
@@ -662,6 +744,8 @@ export default function App() {
         engine.setTool('vacuum');
       } else if (key === 's') {
         engine.setTool('select');
+      } else if (key === 'l') {
+        engine.setTool('liquify');
       } else if (key === 'f') {
         engine.setTool('fill');
       } else if (key === 'c') {
@@ -678,7 +762,8 @@ export default function App() {
           snap.selectedStrokeIds.length > 0 ||
           snap.selectedFillIds.length > 0 ||
           snap.selectedGuideId !== null ||
-          snap.selectedCanvasId !== null
+          snap.selectedCanvasId !== null ||
+          snap.selectedLightId !== null
         ) {
           e.preventDefault();
           engine.deleteSelected();
@@ -688,7 +773,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [engine, exportOpen, galleryOpen, handleQuickSave, setLayersCanvasId, setOpenPopover]);
+  }, [engine, exportOpen, galleryOpen, handleCloseExport, handleQuickSave, setLayersCanvasId, setOpenPopover]);
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[var(--studio-canvas)] text-[var(--studio-fg)]">
@@ -698,7 +783,10 @@ export default function App() {
         onOpenGallery={() => {
           void handleOpenGallery();
         }}
-        onOpenExport={() => setExportOpen(true)}
+        onOpenExport={() => {
+          setExportError(null);
+          setExportOpen(true);
+        }}
         onQuickSave={() => {
           void handleQuickSave();
         }}
@@ -743,11 +831,19 @@ export default function App() {
       <ExportModal
         open={exportOpen}
         projectName={snapshot.projectName}
-        onClose={() => setExportOpen(false)}
+        bookmarkCount={snapshot.bookmarks.length}
+        isRecordingVideo={isRecordingVideo}
+        videoProgress={videoProgress}
+        exportError={exportError}
+        onClose={handleCloseExport}
         onExportImage={handleExportImage}
         onExportGLB={() => {
           void handleExportGLB();
         }}
+        onExportVideo={(opts) => {
+          void handleExportVideo(opts);
+        }}
+        onCancelVideo={handleCancelVideo}
         onSaveGurat={() => {
           void handleSaveGurat();
         }}

@@ -325,15 +325,17 @@ describe('Phase 2A Studio HUD components', () => {
     expect(onChangeLight).toHaveBeenCalled();
   });
 
-  it('StageDrawer integrates SunTrackball, Group Opacity/Ref, Rendering toggles, and hides Resource tab', () => {
+  it('StageDrawer integrates SunTrackball, Group Opacity/Ref, Rendering toggles, and Resources/Back tabs', () => {
     const { engine } = createPhase2MockEngine();
     detach = useGuratStore.getState().attachEngine(engine);
     useGuratStore.getState().setStageOpen(true);
 
     render(<StageDrawer />);
 
-    // No Resource tab
-    expect(screen.queryByRole('tab', { name: /resource/i })).toBeNull();
+    // All 3 Feather Stage tabs unlocked
+    expect(screen.getByRole('tab', { name: /^groups$/i })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /^resources$/i })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /^back$/i })).toBeTruthy();
 
     // Groups tab: Opacity slider commits ONCE on release + Ref toggle on active group
     const groupOpacity = screen.getByLabelText(/opacity for group 1/i);
@@ -349,8 +351,8 @@ describe('Phase 2A Studio HUD components', () => {
     fireEvent.click(screen.getByRole('button', { name: /ref group 1/i }));
     expect(engine.toggleGroupReference).toHaveBeenCalledWith('group-1');
 
-    // Environment tab: SunTrackball + rendering toggles
-    fireEvent.click(screen.getByRole('tab', { name: /^environment$/i }));
+    // Back (Environment & Lighting) tab: SunTrackball + rendering toggles
+    fireEvent.click(screen.getByRole('tab', { name: /^back$/i }));
     expect(screen.getByText('45° / 60°')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /^moon$/i }));
