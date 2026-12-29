@@ -44,9 +44,16 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function hash2DPeriodic(ix: number, iy: number, periodX: number, seed: number): number {
+function hash2DPeriodic(
+  ix: number,
+  iy: number,
+  periodX: number,
+  periodY: number,
+  seed: number,
+): number {
   const px = ((ix % periodX) + periodX) % periodX;
-  let h = Math.imul(px, 374761393) ^ Math.imul(iy, 668265263) ^ Math.imul(seed, 1442695041);
+  const py = periodY > 0 ? ((iy % periodY) + periodY) % periodY : iy;
+  let h = Math.imul(px, 374761393) ^ Math.imul(py, 668265263) ^ Math.imul(seed, 1442695041);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
@@ -57,6 +64,7 @@ function periodicValueNoise(
   freqX: number,
   freqY: number,
   seed: number,
+  wrapY = false,
 ): number {
   const x = u * freqX;
   const y = v * freqY;
@@ -67,11 +75,12 @@ function periodicValueNoise(
   const sx = fx * fx * (3 - 2 * fx);
   const sy = fy * fy * (3 - 2 * fy);
   const periodX = Math.max(1, Math.round(freqX));
+  const periodY = wrapY ? Math.max(1, Math.round(freqY)) : 0;
 
-  const n00 = hash2DPeriodic(x0, y0, periodX, seed);
-  const n10 = hash2DPeriodic(x0 + 1, y0, periodX, seed);
-  const n01 = hash2DPeriodic(x0, y0 + 1, periodX, seed);
-  const n11 = hash2DPeriodic(x0 + 1, y0 + 1, periodX, seed);
+  const n00 = hash2DPeriodic(x0, y0, periodX, periodY, seed);
+  const n10 = hash2DPeriodic(x0 + 1, y0, periodX, periodY, seed);
+  const n01 = hash2DPeriodic(x0, y0 + 1, periodX, periodY, seed);
+  const n11 = hash2DPeriodic(x0 + 1, y0 + 1, periodX, periodY, seed);
 
   const nx0 = n00 + (n10 - n00) * sx;
   const nx1 = n01 + (n11 - n01) * sx;
@@ -85,6 +94,7 @@ function periodicFbm(
   baseFreqY: number,
   octaves: number,
   seed: number,
+  wrapY = false,
 ): number {
   let sum = 0;
   let amp = 0.5;
@@ -93,7 +103,7 @@ function periodicFbm(
   let fy = baseFreqY;
 
   for (let o = 0; o < octaves; o++) {
-    sum += amp * periodicValueNoise(u, v, fx, fy, seed + o * 97);
+    sum += amp * periodicValueNoise(u, v, fx, fy, seed + o * 97, wrapY);
     norm += amp;
     amp *= 0.5;
     fx *= 2;
@@ -157,17 +167,22 @@ function fillCharcoal(data: Uint8Array, size: number, seed: number): void {
 }
 
 function fillGouache(data: Uint8Array, size: number, seed: number): void {
+  // Seamlessly tileable in both U and V so wrapped tubes (impasto-oil) have no slit,
+  // with subtle neutral paint-tooth RGB modulation and high opaque alpha (>= 0.92).
   for (let y = 0; y < size; y++) {
-    const v = (y + 0.5) / size;
-    const edgeDist = Math.min(v, 1 - v);
+    const v = y / size;
     for (let x = 0; x < size; x++) {
       const u = x / size;
-      const edgeJitter = (periodicValueNoise(u, v, 6, 6, seed + 13) - 0.5) * 0.08;
-      const band = smoothstep(0.02, 0.11, edgeDist + edgeJitter);
-      const body = periodicFbm(u, v, 4, 14, 3, seed + 37);
-      const ridge = periodicValueNoise(u, v, 3, 24, seed + 71);
-      const coverage = 0.82 + 0.18 * smoothstep(0.2, 0.75, body * 0.6 + ridge * 0.4);
-      writeAlphaPixel(data, y * size + x, band * coverage);
+      const body = periodicFbm(u, v, 4, 12, 3, seed + 37, true);
+      const ridge = periodicValueNoise(u, v, 3, 24, seed + 71, true);
+      const tooth = smoothstep(0.18, 0.82, body * 0.62 + ridge * 0.38);
+      const lum = Math.round((0.84 + 0.16 * tooth) * 255);
+      const alpha = Math.round((0.92 + 0.08 * tooth) * 255);
+      const o = (y * size + x) * 4;
+      data[o] = lum;
+      data[o + 1] = lum;
+      data[o + 2] = lum;
+      data[o + 3] = alpha;
     }
   }
 }

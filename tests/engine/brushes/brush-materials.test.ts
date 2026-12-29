@@ -118,15 +118,24 @@ describe('BrushTextureFactory', () => {
       expect(stats.alphaSum).toBeGreaterThan(0);
       expect(stats.maxAlpha).toBeGreaterThan(128);
 
-      // RGB stays pure white so linear filtering never causes dark fringes
+      // RGB stays pure white for alpha-masked textures so linear filtering never causes dark fringes;
+      // gouache uses opaque neutral grayscale paint tooth (no dark edge halos since alpha >= 0.92).
       for (let i = 0; i < dataA.length; i += 4) {
-        expect(dataA[i]).toBe(255);
-        expect(dataA[i + 1]).toBe(255);
-        expect(dataA[i + 2]).toBe(255);
+        if (id === 'gouache') {
+          expect(dataA[i]).toBe(dataA[i + 1]);
+          expect(dataA[i + 1]).toBe(dataA[i + 2]);
+          expect(dataA[i]).toBeGreaterThanOrEqual(200);
+        } else {
+          expect(dataA[i]).toBe(255);
+          expect(dataA[i + 1]).toBe(255);
+          expect(dataA[i + 2]).toBe(255);
+        }
       }
 
       if (id === 'solid') {
         expect(stats.minAlpha).toBe(255);
+      } else if (id === 'gouache') {
+        expect(stats.minAlpha).toBeGreaterThanOrEqual(235);
       } else {
         expect(stats.minAlpha).toBeLessThan(200);
       }
@@ -166,6 +175,23 @@ describe('BrushTextureFactory', () => {
     const outerRingAlpha = dotData[(Math.floor(size / 2) * size + Math.floor(size * 0.1)) * 4 + 3];
     expect(centerAlpha).toBe(255);
     expect(outerRingAlpha).toBe(0);
+
+    factory.dispose();
+  });
+
+  it('keeps gouache seamlessly opaque across v=0 and v=1 with no transparent slit for impasto-oil tubes', () => {
+    const factory = new BrushTextureFactory(128);
+    const gouache = factory.getTexture('gouache');
+    const data = gouache.image.data as Uint8Array;
+    const size = gouache.image.width;
+
+    for (let x = 0; x < size; x++) {
+      const topAlpha = data[x * 4 + 3];
+      const bottomAlpha = data[((size - 1) * size + x) * 4 + 3];
+      expect(topAlpha).toBeGreaterThanOrEqual(235);
+      expect(bottomAlpha).toBeGreaterThanOrEqual(235);
+      expect(Math.abs(topAlpha - bottomAlpha)).toBeLessThanOrEqual(12);
+    }
 
     factory.dispose();
   });
@@ -382,6 +408,14 @@ describe('StrokeMaterialFactory', () => {
     expect(uniforms.uPatternContrast.value).toBe(1);
     expect(uniforms.uPatternScale.value).toBeGreaterThanOrEqual(0.05);
 
+    // Gouache stays opaque with depthWrite enabled at opacity 1 (for impasto-oil tubes)
+    const gouacheMat = factory.createMaterial(
+      { ...createDefaultMaterial(), opacity: 1, mode: 'shaded' },
+      'gouache',
+    ) as THREE.MeshStandardMaterial;
+    expect(gouacheMat.transparent).toBe(false);
+    expect(gouacheMat.depthWrite).toBe(true);
+
     // Textured non-cutout stays transparent even when opacity is 1
     const wcMat = factory.createMaterial(
       { ...createDefaultMaterial(), opacity: 1, mode: 'shaded' },
@@ -390,16 +424,40 @@ describe('StrokeMaterialFactory', () => {
     expect(wcMat.transparent).toBe(true);
     expect(wcMat.depthWrite).toBe(false);
 
-    // Cutout updates transparency only when opacity drops below 1
+    // Cutout and shaded materials bump material.version (needsUpdate = true) whenever transparent flips
     const leafMat = factory.createMaterial(
       { ...createDefaultMaterial(), opacity: 1, mode: 'cutout' },
       'leaf',
     ) as THREE.MeshStandardMaterial;
     expect(leafMat.transparent).toBe(false);
     expect(leafMat.depthWrite).toBe(true);
-    factory.updateMaterial(leafMat, { ...createDefaultMaterial(), opacity: 0.6, mode: 'cutout' });
+    const leafV0 = leafMat.version;
+    factory.updateMaterial(leafMat, { ...createDefaultMaterial(), opacity: 0.5, mode: 'cutout' });
     expect(leafMat.transparent).toBe(true);
     expect(leafMat.depthWrite).toBe(false);
+    expect(leafMat.version).toBeGreaterThan(leafV0);
+    const leafV1 = leafMat.version;
+    factory.updateMaterial(leafMat, { ...createDefaultMaterial(), opacity: 0.3, mode: 'cutout' });
+    expect(leafMat.version).toBe(leafV1);
+    factory.updateMaterial(leafMat, { ...createDefaultMaterial(), opacity: 1, mode: 'cutout' });
+    expect(leafMat.transparent).toBe(false);
+    expect(leafMat.depthWrite).toBe(true);
+    expect(leafMat.version).toBeGreaterThan(leafV1);
+
+    const shadedSolidMat = factory.createMaterial(
+      { ...createDefaultMaterial(), opacity: 1, mode: 'shaded' },
+      'solid',
+    ) as THREE.MeshStandardMaterial;
+    const shadedV0 = shadedSolidMat.version;
+    factory.updateMaterial(shadedSolidMat, { ...createDefaultMaterial(), opacity: 0.5, mode: 'shaded' });
+    expect(shadedSolidMat.transparent).toBe(true);
+    expect(shadedSolidMat.depthWrite).toBe(false);
+    expect(shadedSolidMat.version).toBeGreaterThan(shadedV0);
+    const shadedV1 = shadedSolidMat.version;
+    factory.updateMaterial(shadedSolidMat, { ...createDefaultMaterial(), opacity: 1, mode: 'shaded' });
+    expect(shadedSolidMat.transparent).toBe(false);
+    expect(shadedSolidMat.depthWrite).toBe(true);
+    expect(shadedSolidMat.version).toBeGreaterThan(shadedV1);
 
     factory.dispose();
     textures.dispose();

@@ -163,12 +163,18 @@ const GLOW_BOOST_GLSL = /* glsl */ `
 	outgoingLight *= mix( 1.08, 1.55, guratGlowFacing );
 `;
 
+const OPAQUE_GRAIN_TEXTURES: ReadonlySet<GrainTextureId> = new Set<GrainTextureId>([
+  'solid',
+  'gouache',
+]);
+
 function applySurfaceState(
   material: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial,
   mode: MaterialMode,
   opacity: number,
   grainId: GrainTextureId,
 ): void {
+  const wasTransparent = material.transparent;
   const clampedOpacity = clamp01(Number.isFinite(opacity) ? opacity : 1);
   material.opacity = clampedOpacity;
 
@@ -176,8 +182,13 @@ function applySurfaceState(
     material.transparent = clampedOpacity < 0.999;
     material.depthWrite = clampedOpacity >= 0.999;
   } else {
-    material.transparent = clampedOpacity < 0.999 || grainId !== 'solid';
+    const isAlphaTextured = !OPAQUE_GRAIN_TEXTURES.has(grainId);
+    material.transparent = clampedOpacity < 0.999 || isAlphaTextured;
     material.depthWrite = !material.transparent;
+  }
+
+  if (material.transparent !== wasTransparent) {
+    material.needsUpdate = true;
   }
 }
 
