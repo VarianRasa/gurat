@@ -69,6 +69,7 @@ void main() {
   float alpha = falloff * uOpacity;
   if (alpha <= 0.001) discard;
   gl_FragColor = vec4(uColor, alpha);
+  #include <colorspace_fragment>
 }
 `;
 
@@ -139,6 +140,7 @@ function createPoolMaterial(color: string): THREE.ShaderMaterial {
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
+    toneMapped: false,
     uniforms: {
       uColor: { value: new THREE.Color(color) },
       uOpacity: { value: 0 },

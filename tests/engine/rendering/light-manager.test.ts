@@ -118,6 +118,8 @@ describe('LightManager', () => {
     expect(mat.transparent).toBe(true);
     expect(mat.depthWrite).toBe(false);
     expect(mat.blending).toBe(THREE.AdditiveBlending);
+    expect(mat.toneMapped).toBe(false);
+    expect(mat.fragmentShader).toContain('#include <colorspace_fragment>');
     expect((mat.uniforms.uColor.value as THREE.Color).getHexString()).toBe('ffb347');
     expect(mat.uniforms.uOpacity.value).toBeGreaterThan(0);
 
