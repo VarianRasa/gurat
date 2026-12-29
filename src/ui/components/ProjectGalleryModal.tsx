@@ -1,0 +1,315 @@
+import { useEffect, useState } from 'react';
+import {
+  AlertCircle,
+  Copy,
+  FileUp,
+  FolderOpen,
+  Pencil,
+  Plus,
+  Shapes,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { ProjectSummary } from '../../storage/ProjectStore';
+
+export interface ProjectGalleryModalProps {
+  open: boolean;
+  projects: ProjectSummary[];
+  activeProjectId: string;
+  importError?: string | null;
+  onClose(): void;
+  onNewSketch(): void;
+  onOpenProject(id: string): void;
+  onRenameProject?(id: string, name: string): void;
+  onDuplicateProject(id: string): void;
+  onDeleteProject(id: string): void;
+  onImportFile(): void;
+}
+
+function formatUpdatedAt(timestamp: number): string {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return '';
+  const diffMs = Date.now() - timestamp;
+  if (diffMs < 45_000) return 'Just now';
+  const diffMin = Math.floor(diffMs / 60_000);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${diffDay}d ago`;
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: 'short',
+      day: 'numeric',
+      year: new Date(timestamp).getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined,
+    }).format(timestamp);
+  } catch {
+    return new Date(timestamp).toLocaleDateString();
+  }
+}
+
+export function ProjectGalleryModal({
+  open,
+  projects,
+  activeProjectId,
+  importError,
+  onClose,
+  onNewSketch,
+  onOpenProject,
+  onRenameProject,
+  onDuplicateProject,
+  onDeleteProject,
+  onImportFile,
+}: ProjectGalleryModalProps) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState('');
+
+  useEffect(() => {
+    if (!open) {
+      setEditingId(null);
+      setDraftName('');
+    }
+  }, [open]);
+
+  if (!open) return null;
+
+  const startRename = (project: ProjectSummary) => {
+    if (!onRenameProject) return;
+    setEditingId(project.id);
+    setDraftName(project.name);
+  };
+
+  const commitRename = (project: ProjectSummary) => {
+    const trimmed = draftName.trim();
+    setEditingId(null);
+    if (trimmed.length > 0 && trimmed !== project.name) {
+      onRenameProject?.(project.id, trimmed);
+    }
+  };
+
+  const cancelRename = () => {
+    setEditingId(null);
+    setDraftName('');
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-3 backdrop-blur-sm sm:p-6"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Local Project Gallery"
+        className="studio-popover flex max-h-[min(86vh,780px)] w-[min(920px,100%)] flex-col overflow-hidden rounded-[26px]"
+      >
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--studio-divider)] px-5 py-4">
+          <div className="min-w-0">
+            <h2 className="text-[16px] font-semibold tracking-tight">Projects</h2>
+            <p className="text-[11.5px] text-[var(--studio-fg-muted)]">
+              {projects.length} {projects.length === 1 ? 'local sketch' : 'local sketches'} · Saved on this device
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onImportFile}
+              className="studio-chip gap-1.5 px-3.5"
+            >
+              <FileUp className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+              <span>Import .gurat</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onNewSketch}
+              className="studio-chip studio-chip-active gap-1.5 px-3.5"
+            >
+              <Plus className="h-4 w-4 shrink-0" strokeWidth={2} />
+              <span>New Sketch</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close gallery"
+              className="studio-btn shrink-0"
+            >
+              <X className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+          </div>
+        </div>
+
+        {/* Corrupt file / import error banner */}
+        {importError ? (
+          <div
+            role="alert"
+            className="mx-5 mt-4 flex items-start gap-2.5 rounded-2xl border border-[var(--studio-danger)]/25 bg-[var(--studio-danger-bg)] px-3.5 py-2.5 text-[12.5px] leading-snug text-[var(--studio-danger)]"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+            <span className="min-w-0 flex-1 break-words">{importError}</span>
+          </div>
+        ) : null}
+
+        {/* Content */}
+        <div className="studio-scrollbar flex-1 overflow-y-auto p-5">
+          {projects.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-6 py-16 text-center">
+              <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] text-[var(--studio-fg-muted)]">
+                <FolderOpen className="h-5 w-5" strokeWidth={1.6} />
+              </div>
+              <p className="text-[14px] font-medium tracking-tight">No saved sketches yet</p>
+              <p className="mt-1 max-w-xs text-[12px] text-[var(--studio-fg-muted)]">
+                Start a fresh 3D sketch or import an existing .gurat file from disk.
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={onNewSketch}
+                  className="studio-chip studio-chip-active gap-1.5 px-4"
+                >
+                  <Plus className="h-4 w-4" strokeWidth={2} />
+                  <span>New Sketch</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onImportFile}
+                  className="studio-chip gap-1.5 px-4"
+                >
+                  <FileUp className="h-4 w-4" strokeWidth={1.7} />
+                  <span>Import .gurat</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              {projects.map((project) => {
+                const isActive = project.id === activeProjectId;
+                const isEditing = editingId === project.id;
+                const updatedLabel = formatUpdatedAt(project.updatedAt);
+
+                return (
+                  <article
+                    key={project.id}
+                    className={`group flex flex-col overflow-hidden rounded-2xl border transition-all ${
+                      isActive
+                        ? 'border-[var(--studio-active-bg)] bg-[var(--studio-surface-elevated)] shadow-sm ring-1 ring-[var(--studio-active-bg)]'
+                        : 'border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] hover:border-[var(--studio-ring)] hover:bg-[var(--studio-surface-elevated)]'
+                    }`}
+                  >
+                    {/* Thumbnail card button */}
+                    <button
+                      type="button"
+                      onClick={() => onOpenProject(project.id)}
+                      aria-label={`Open ${project.name}`}
+                      className="relative aspect-[16/10] w-full cursor-pointer overflow-hidden border-b border-[var(--studio-divider)] bg-[var(--studio-canvas)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--studio-ring)]"
+                    >
+                      {project.thumbnailDataUrl ? (
+                        <img
+                          src={project.thumbnailDataUrl}
+                          alt={project.name}
+                          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-[var(--studio-fg-muted)]">
+                          <Shapes className="h-7 w-7 opacity-40" strokeWidth={1.35} />
+                        </div>
+                      )}
+
+                      {isActive ? (
+                        <span className="absolute left-2.5 top-2.5 rounded-full bg-[var(--studio-active-bg)] px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-[var(--studio-active-fg)] shadow-xs">
+                          Active
+                        </span>
+                      ) : null}
+                    </button>
+
+                    {/* Details + actions */}
+                    <div className="flex flex-1 flex-col gap-1.5 p-2.5">
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          aria-label={`Edit name for ${project.name}`}
+                          autoFocus
+                          value={draftName}
+                          onChange={(e) => setDraftName(e.target.value)}
+                          onBlur={() => commitRename(project)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitRename(project);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              cancelRename();
+                            }
+                          }}
+                          className="h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2.5 text-[13px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--studio-ring)]"
+                        />
+                      ) : (
+                        <div className="flex min-w-0 items-baseline justify-between gap-2 px-1 pt-0.5">
+                          <span
+                            onDoubleClick={() => startRename(project)}
+                            title={project.name}
+                            className="truncate text-[13px] font-semibold tracking-tight"
+                          >
+                            {project.name}
+                          </span>
+                          {updatedLabel ? (
+                            <span className="shrink-0 text-[10.5px] tabular-nums text-[var(--studio-fg-muted)]">
+                              {updatedLabel}
+                            </span>
+                          ) : null}
+                        </div>
+                      )}
+
+                      <div className="mt-auto flex items-center justify-between gap-1 pt-0.5">
+                        <div className="flex items-center gap-0.5">
+                          {onRenameProject ? (
+                            <button
+                              type="button"
+                              onClick={() => startRename(project)}
+                              aria-label={`Rename ${project.name}`}
+                              title="Rename"
+                              className="studio-btn h-10 w-10"
+                            >
+                              <Pencil className="h-3.5 w-3.5" strokeWidth={1.7} />
+                            </button>
+                          ) : null}
+
+                          <button
+                            type="button"
+                            onClick={() => onDuplicateProject(project.id)}
+                            aria-label={`Duplicate ${project.name}`}
+                            title="Duplicate"
+                            className="studio-btn h-10 w-10"
+                          >
+                            <Copy className="h-3.5 w-3.5" strokeWidth={1.7} />
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => onDeleteProject(project.id)}
+                          aria-label={`Delete ${project.name}`}
+                          title="Delete"
+                          className="studio-btn studio-btn-danger h-10 w-10"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

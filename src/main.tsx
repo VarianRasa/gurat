@@ -2,6 +2,9 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App.tsx';
+import { useGuratStore } from './ui/store/useGuratStore.ts';
+
+document.documentElement.dataset.theme = useGuratStore.getState().theme;
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {
