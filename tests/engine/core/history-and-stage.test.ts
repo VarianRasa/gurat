@@ -252,6 +252,8 @@ describe('StageManager', () => {
       visible: true,
       locked: false,
       parentId: null,
+      opacity: 1,
+      isReference: false,
     });
     snapshot.environment.backgroundColor = '#ffffff';
 

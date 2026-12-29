@@ -1,20 +1,27 @@
 import {
   createDefaultMaterial,
   createDefaultProject,
+  type CameraBookmark,
   type CameraState,
+  type CanvasLayerData,
+  type CanvasPlaneData,
   type DefaultPlaneMode,
   type EnvironmentConfig,
+  type FillPolygonData,
   type GroupData,
   type GuideData,
   type GuideType,
   type GuratProject,
+  type HingeConfig,
   type MaterialMode,
   type MirrorPlaneConfig,
   type PatternType,
   type PrimitiveKind,
+  type SceneLightData,
   type StrokeData,
   type StrokeMaterialConfig,
   type StrokePoint,
+  type SunMode,
   type Vec3,
 } from '../engine/core/types';
 
@@ -24,6 +31,8 @@ export type DeserializeResult =
 
 const DEFAULT_BRUSH_ID = 'technical-pen';
 const DEFAULT_STROKE_SIZE = 0.032;
+const DEFAULT_BOOKMARK_TRANSITION_MS = 1200;
+const LEGACY_V1_FOV = 45;
 
 const VALID_MATERIAL_MODES: ReadonlySet<string> = new Set<MaterialMode>([
   'shaded',
@@ -61,6 +70,8 @@ const VALID_PRIMITIVE_KINDS: ReadonlySet<string> = new Set<PrimitiveKind>([
 
 const VALID_MIRROR_AXES: ReadonlySet<string> = new Set(['x', 'y', 'z']);
 const VALID_PLANE_MODES: ReadonlySet<string> = new Set<DefaultPlaneMode>(['ground', 'view']);
+const VALID_SUN_MODES: ReadonlySet<string> = new Set<SunMode>(['sun', 'moon']);
+const VALID_LIGHT_KINDS: ReadonlySet<string> = new Set<SceneLightData['kind']>(['point', 'spot']);
 
 function round4(n: number, fallback = 0): number {
   if (!Number.isFinite(n)) return fallback;
@@ -74,8 +85,172 @@ function roundPositive4(n: number, fallback: number): number {
   return rounded > 0 ? rounded : fallback;
 }
 
+function roundNonNegative4(n: number, fallback: number): number {
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return round4(n, fallback);
+}
+
+function clamp01(n: number, fallback: number): number {
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(1, n));
+}
+
+function roundOpacity4(n: number, fallback = 1): number {
+  return round4(clamp01(n, fallback), fallback);
+}
+
+function roundVec2(v: [number, number], fallback: [number, number] = [0, 0]): [number, number] {
+  return [round4(v[0], fallback[0]), round4(v[1], fallback[1])];
+}
+
 function roundVec3(v: Vec3, fallback: Vec3 = [0, 0, 0]): Vec3 {
   return [round4(v[0], fallback[0]), round4(v[1], fallback[1]), round4(v[2], fallback[2])];
+}
+
+function roundCamera(camera: CameraState, defaults: CameraState): CameraState {
+  return {
+    target: roundVec3(camera.target, defaults.target),
+    azimuth: round4(camera.azimuth, defaults.azimuth),
+    polar: round4(camera.polar, defaults.polar),
+    distance: roundPositive4(camera.distance, defaults.distance),
+    fov: roundPositive4(camera.fov, defaults.fov),
+  };
+}
+
+function roundHinge(h: HingeConfig): HingeConfig {
+  return {
+    enabled: Boolean(h.enabled),
+    pivot: roundVec3(h.pivot, [0, 0, 0]),
+    axis: roundVec3(h.axis, [1, 0, 0]),
+    angle: round4(h.angle, 0),
+  };
+}
+
+function roundCanvasLayer(l: CanvasLayerData): CanvasLayerData {
+  return {
+    id: l.id,
+    name: l.name,
+    visible: Boolean(l.visible),
+    locked: Boolean(l.locked),
+    opacity: roundOpacity4(l.opacity, 1),
+    isReference: Boolean(l.isReference),
+  };
+}
+
+function roundCanvasPlane(c: CanvasPlaneData): CanvasPlaneData {
+  const out: CanvasPlaneData = {
+    id: c.id,
+    name: c.name,
+    visible: Boolean(c.visible),
+    locked: Boolean(c.locked),
+    position: roundVec3(c.position, [0, 0, 0]),
+    rotation: roundVec3(c.rotation, [0, 0, 0]),
+    scale: roundVec3(c.scale, [1, 1, 1]),
+    width: roundPositive4(c.width, 4),
+    height: roundPositive4(c.height, 4),
+    clipToBounds: Boolean(c.clipToBounds),
+    layers: c.layers.map(roundCanvasLayer),
+    activeLayerId: c.activeLayerId,
+  };
+  if (c.isPortalFrame !== undefined) {
+    out.isPortalFrame = Boolean(c.isPortalFrame);
+  }
+  if (c.hinge !== undefined) {
+    out.hinge = roundHinge(c.hinge);
+  }
+  return out;
+}
+
+function roundFillPolygon(f: FillPolygonData): FillPolygonData {
+  const out: FillPolygonData = {
+    id: f.id,
+    groupId: f.groupId,
+    guideId: f.guideId,
+    canvasId: f.canvasId,
+    canvasLayerId: f.canvasLayerId,
+    planeOrigin: roundVec3(f.planeOrigin, [0, 0, 0]),
+    planeNormal: roundVec3(f.planeNormal, [0, 0, 1]),
+    planeTangent: roundVec3(f.planeTangent, [1, 0, 0]),
+    contour: f.contour.map((pt) => roundVec2(pt, [0, 0])),
+    material: roundMaterial(f.material),
+  };
+  if (f.holes !== undefined) {
+    out.holes = f.holes.map((ring) => ring.map((pt) => roundVec2(pt, [0, 0])));
+  }
+  return out;
+}
+
+function roundEnvironmentOverride(
+  override: NonNullable<CameraBookmark['environmentOverride']>,
+): NonNullable<CameraBookmark['environmentOverride']> {
+  const out: NonNullable<CameraBookmark['environmentOverride']> = {};
+  if (override.backgroundColor !== undefined) {
+    out.backgroundColor = override.backgroundColor;
+  }
+  if (override.lightAzimuth !== undefined && Number.isFinite(override.lightAzimuth)) {
+    out.lightAzimuth = round4(override.lightAzimuth, 0);
+  }
+  if (override.lightElevation !== undefined && Number.isFinite(override.lightElevation)) {
+    out.lightElevation = round4(override.lightElevation, 0);
+  }
+  if (override.sunMode !== undefined && VALID_SUN_MODES.has(override.sunMode)) {
+    out.sunMode = override.sunMode;
+  }
+  if (override.toonShading !== undefined) {
+    out.toonShading = Boolean(override.toonShading);
+  }
+  if (override.bloomEnabled !== undefined) {
+    out.bloomEnabled = Boolean(override.bloomEnabled);
+  }
+  return out;
+}
+
+function roundHingeAngles(angles: Record<string, number>): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(angles)) {
+    if (Number.isFinite(value)) {
+      out[key] = round4(value, 0);
+    }
+  }
+  return out;
+}
+
+function roundBookmark(b: CameraBookmark, defaultCamera: CameraState): CameraBookmark {
+  const out: CameraBookmark = {
+    id: b.id,
+    name: b.name,
+    camera: roundCamera(b.camera, defaultCamera),
+    thumbnailDataUrl: b.thumbnailDataUrl,
+    transitionMs:
+      Number.isFinite(b.transitionMs) && b.transitionMs >= 0
+        ? Math.round(b.transitionMs)
+        : DEFAULT_BOOKMARK_TRANSITION_MS,
+  };
+  if (b.environmentOverride !== undefined) {
+    out.environmentOverride = roundEnvironmentOverride(b.environmentOverride);
+  }
+  if (b.hingeAngles !== undefined) {
+    out.hingeAngles = roundHingeAngles(b.hingeAngles);
+  }
+  return out;
+}
+
+function roundLight(l: SceneLightData): SceneLightData {
+  const out: SceneLightData = {
+    id: l.id,
+    name: l.name,
+    kind: l.kind,
+    visible: Boolean(l.visible),
+    position: roundVec3(l.position, [0, 0, 0]),
+    color: l.color,
+    intensity: roundNonNegative4(l.intensity, 1),
+    distance: roundNonNegative4(l.distance, 0),
+    castGroundPool: Boolean(l.castGroundPool),
+  };
+  if (l.target !== undefined) {
+    out.target = roundVec3(l.target, [0, 0, 0]);
+  }
+  return out;
 }
 
 function roundMaterial(mat: StrokeMaterialConfig): StrokeMaterialConfig {
@@ -130,23 +305,18 @@ function roundGuide(g: GuideData): GuideData {
 export function serializeGuratProject(project: GuratProject): string {
   const defaults = createDefaultProject(project.id, project.name);
   const compact: GuratProject = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     app: 'gurat',
     id: project.id,
     name: project.name,
     updatedAt: Number.isFinite(project.updatedAt) ? Math.round(project.updatedAt) : Date.now(),
     activeGroupId: project.activeGroupId,
     activeGuideId: project.activeGuideId,
+    activeCanvasId: project.activeCanvasId ?? null,
     defaultPlaneMode: project.defaultPlaneMode,
     guideLock: project.guideLock,
     isolateGuide: project.isolateGuide,
-    camera: {
-      target: roundVec3(project.camera.target, defaults.camera.target),
-      azimuth: round4(project.camera.azimuth, defaults.camera.azimuth),
-      polar: round4(project.camera.polar, defaults.camera.polar),
-      distance: roundPositive4(project.camera.distance, defaults.camera.distance),
-      fov: roundPositive4(project.camera.fov, defaults.camera.fov),
-    },
+    camera: roundCamera(project.camera, defaults.camera),
     environment: {
       presetId: project.environment.presetId,
       backgroundColor: project.environment.backgroundColor,
@@ -158,6 +328,27 @@ export function serializeGuratProject(project: GuratProject): string {
         defaults.environment.lightElevation,
       ),
       shadowsEnabled: project.environment.shadowsEnabled,
+      sunMode: VALID_SUN_MODES.has(project.environment.sunMode)
+        ? project.environment.sunMode
+        : defaults.environment.sunMode,
+      toonShading: Boolean(project.environment.toonShading),
+      bloomEnabled: Boolean(project.environment.bloomEnabled),
+      bloomStrength: roundNonNegative4(
+        project.environment.bloomStrength,
+        defaults.environment.bloomStrength,
+      ),
+      paperGrainEnabled: Boolean(project.environment.paperGrainEnabled),
+      paperGrainIntensity: roundOpacity4(
+        project.environment.paperGrainIntensity,
+        defaults.environment.paperGrainIntensity,
+      ),
+      contextFadeEnabled: Boolean(project.environment.contextFadeEnabled),
+      dofEnabled: Boolean(project.environment.dofEnabled),
+      dofFocus: roundPositive4(project.environment.dofFocus, defaults.environment.dofFocus),
+      dofAperture: roundNonNegative4(
+        project.environment.dofAperture,
+        defaults.environment.dofAperture,
+      ),
     },
     mirror: {
       enabled: project.mirror.enabled,
@@ -172,17 +363,32 @@ export function serializeGuratProject(project: GuratProject): string {
       visible: grp.visible,
       locked: grp.locked,
       parentId: grp.parentId,
+      opacity: roundOpacity4(grp.opacity, 1),
+      isReference: Boolean(grp.isReference),
     })),
     guides: project.guides.map(roundGuide),
-    strokes: project.strokes.map((s) => ({
-      id: s.id,
-      groupId: s.groupId,
-      guideId: s.guideId,
-      brushId: s.brushId,
-      size: roundPositive4(s.size, DEFAULT_STROKE_SIZE),
-      material: roundMaterial(s.material),
-      points: s.points.map(roundStrokePoint),
-    })),
+    canvases: (project.canvases ?? []).map(roundCanvasPlane),
+    fills: (project.fills ?? []).map(roundFillPolygon),
+    bookmarks: (project.bookmarks ?? []).map((b) => roundBookmark(b, defaults.camera)),
+    lights: (project.lights ?? []).map(roundLight),
+    strokes: project.strokes.map((s) => {
+      const out: StrokeData = {
+        id: s.id,
+        groupId: s.groupId,
+        guideId: s.guideId,
+        brushId: s.brushId,
+        size: roundPositive4(s.size, DEFAULT_STROKE_SIZE),
+        material: roundMaterial(s.material),
+        points: s.points.map(roundStrokePoint),
+      };
+      if (s.canvasId !== undefined) {
+        out.canvasId = s.canvasId;
+      }
+      if (s.canvasLayerId !== undefined) {
+        out.canvasLayerId = s.canvasLayerId;
+      }
+      return out;
+    }),
   };
   return JSON.stringify(compact);
 }
@@ -239,6 +445,34 @@ function hydrateEnvironment(raw: unknown, defaults: EnvironmentConfig): Environm
       : defaults.lightElevation,
     shadowsEnabled:
       typeof raw.shadowsEnabled === 'boolean' ? raw.shadowsEnabled : defaults.shadowsEnabled,
+    sunMode:
+      typeof raw.sunMode === 'string' && VALID_SUN_MODES.has(raw.sunMode)
+        ? (raw.sunMode as SunMode)
+        : defaults.sunMode,
+    toonShading: typeof raw.toonShading === 'boolean' ? raw.toonShading : defaults.toonShading,
+    bloomEnabled: typeof raw.bloomEnabled === 'boolean' ? raw.bloomEnabled : defaults.bloomEnabled,
+    bloomStrength:
+      isFiniteNumber(raw.bloomStrength) && raw.bloomStrength >= 0
+        ? raw.bloomStrength
+        : defaults.bloomStrength,
+    paperGrainEnabled:
+      typeof raw.paperGrainEnabled === 'boolean'
+        ? raw.paperGrainEnabled
+        : defaults.paperGrainEnabled,
+    paperGrainIntensity: isFiniteNumber(raw.paperGrainIntensity)
+      ? clamp01(raw.paperGrainIntensity, defaults.paperGrainIntensity)
+      : defaults.paperGrainIntensity,
+    contextFadeEnabled:
+      typeof raw.contextFadeEnabled === 'boolean'
+        ? raw.contextFadeEnabled
+        : defaults.contextFadeEnabled,
+    dofEnabled: typeof raw.dofEnabled === 'boolean' ? raw.dofEnabled : defaults.dofEnabled,
+    dofFocus:
+      isFiniteNumber(raw.dofFocus) && raw.dofFocus > 0 ? raw.dofFocus : defaults.dofFocus,
+    dofAperture:
+      isFiniteNumber(raw.dofAperture) && raw.dofAperture >= 0
+        ? raw.dofAperture
+        : defaults.dofAperture,
   };
 }
 
@@ -299,7 +533,245 @@ function parseGroup(raw: unknown, index: number): GroupData | string {
     visible: typeof raw.visible === 'boolean' ? raw.visible : true,
     locked: typeof raw.locked === 'boolean' ? raw.locked : false,
     parentId: typeof raw.parentId === 'string' ? raw.parentId : null,
+    opacity: isFiniteNumber(raw.opacity) ? clamp01(raw.opacity, 1) : 1,
+    isReference: typeof raw.isReference === 'boolean' ? raw.isReference : false,
   };
+}
+
+function parseHinge(raw: unknown, canvasId: string): HingeConfig | string {
+  if (!isPlainObject(raw)) return `Canvas "${canvasId}" has invalid "hinge" object.`;
+  const pivot: Vec3 | null = raw.pivot === undefined ? [0, 0, 0] : parseVec3(raw.pivot);
+  if (!pivot) return `Canvas "${canvasId}" hinge has invalid "pivot" Vec3.`;
+  const axis: Vec3 | null = raw.axis === undefined ? [1, 0, 0] : parseVec3(raw.axis);
+  if (!axis) return `Canvas "${canvasId}" hinge has invalid "axis" Vec3.`;
+  if (raw.angle !== undefined && !isFiniteNumber(raw.angle)) {
+    return `Canvas "${canvasId}" hinge has invalid "angle" number.`;
+  }
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : false,
+    pivot,
+    axis,
+    angle: isFiniteNumber(raw.angle) ? raw.angle : 0,
+  };
+}
+
+function parseCanvasLayer(
+  raw: unknown,
+  canvasId: string,
+  index: number,
+): CanvasLayerData | string {
+  if (!isPlainObject(raw)) {
+    return `Canvas "${canvasId}" has invalid layer entry at index ${index}.`;
+  }
+  if (!isNonEmptyString(raw.id)) {
+    return `Canvas "${canvasId}" layer at index ${index} is missing a valid "id".`;
+  }
+  return {
+    id: raw.id,
+    name: typeof raw.name === 'string' ? raw.name : 'Layer',
+    visible: typeof raw.visible === 'boolean' ? raw.visible : true,
+    locked: typeof raw.locked === 'boolean' ? raw.locked : false,
+    opacity: isFiniteNumber(raw.opacity) ? clamp01(raw.opacity, 1) : 1,
+    isReference: typeof raw.isReference === 'boolean' ? raw.isReference : false,
+  };
+}
+
+function parseCanvas(raw: unknown, index: number): CanvasPlaneData | string {
+  if (!isPlainObject(raw)) return `Invalid canvas entry at index ${index}.`;
+  if (!isNonEmptyString(raw.id)) return `Canvas at index ${index} is missing a valid "id".`;
+  if (!Array.isArray(raw.layers)) {
+    return `Canvas "${raw.id}" is missing required "layers" array.`;
+  }
+
+  const layers: CanvasLayerData[] = [];
+  for (let i = 0; i < raw.layers.length; i++) {
+    const layer = parseCanvasLayer(raw.layers[i], raw.id, i);
+    if (typeof layer === 'string') return layer;
+    layers.push(layer);
+  }
+
+  const layerIds = new Set(layers.map((l) => l.id));
+  const activeLayerId =
+    isNonEmptyString(raw.activeLayerId) && (layers.length === 0 || layerIds.has(raw.activeLayerId))
+      ? raw.activeLayerId
+      : (layers[0]?.id ?? '');
+
+  const canvas: CanvasPlaneData = {
+    id: raw.id,
+    name: typeof raw.name === 'string' ? raw.name : 'Canvas',
+    visible: typeof raw.visible === 'boolean' ? raw.visible : true,
+    locked: typeof raw.locked === 'boolean' ? raw.locked : false,
+    position: parseVec3(raw.position) ?? [0, 0, 0],
+    rotation: parseVec3(raw.rotation) ?? [0, 0, 0],
+    scale: parseVec3(raw.scale) ?? [1, 1, 1],
+    width: isFiniteNumber(raw.width) && raw.width > 0 ? raw.width : 4,
+    height: isFiniteNumber(raw.height) && raw.height > 0 ? raw.height : 4,
+    clipToBounds: typeof raw.clipToBounds === 'boolean' ? raw.clipToBounds : false,
+    layers,
+    activeLayerId,
+  };
+
+  if (typeof raw.isPortalFrame === 'boolean') {
+    canvas.isPortalFrame = raw.isPortalFrame;
+  }
+  if (raw.hinge !== undefined) {
+    const hinge = parseHinge(raw.hinge, raw.id);
+    if (typeof hinge === 'string') return hinge;
+    canvas.hinge = hinge;
+  }
+  return canvas;
+}
+
+function parsePoint2List(raw: unknown, label: string): Array<[number, number]> | string {
+  if (!Array.isArray(raw)) return `${label} must be an array of [x,y] tuples.`;
+  const points: Array<[number, number]> = [];
+  for (let i = 0; i < raw.length; i++) {
+    const pt = parseVec2(raw[i]);
+    if (!pt) return `${label} entry ${i} is missing a valid finite [x,y] tuple.`;
+    points.push(pt);
+  }
+  return points;
+}
+
+function parseFill(raw: unknown, index: number, defaultGroupId: string): FillPolygonData | string {
+  if (!isPlainObject(raw)) return `Invalid fill entry at index ${index}.`;
+  if (!isNonEmptyString(raw.id)) return `Fill at index ${index} is missing a valid "id".`;
+  const contour = parsePoint2List(raw.contour, `Fill "${raw.id}" contour`);
+  if (typeof contour === 'string') return contour;
+
+  const planeOrigin: Vec3 | null =
+    raw.planeOrigin === undefined ? [0, 0, 0] : parseVec3(raw.planeOrigin);
+  if (!planeOrigin) return `Fill "${raw.id}" has invalid "planeOrigin" Vec3.`;
+  const planeNormal: Vec3 | null =
+    raw.planeNormal === undefined ? [0, 0, 1] : parseVec3(raw.planeNormal);
+  if (!planeNormal) return `Fill "${raw.id}" has invalid "planeNormal" Vec3.`;
+  const planeTangent: Vec3 | null =
+    raw.planeTangent === undefined ? [1, 0, 0] : parseVec3(raw.planeTangent);
+  if (!planeTangent) return `Fill "${raw.id}" has invalid "planeTangent" Vec3.`;
+
+  const fill: FillPolygonData = {
+    id: raw.id,
+    groupId: isNonEmptyString(raw.groupId) ? raw.groupId : defaultGroupId,
+    guideId: typeof raw.guideId === 'string' ? raw.guideId : null,
+    canvasId: typeof raw.canvasId === 'string' ? raw.canvasId : null,
+    canvasLayerId: typeof raw.canvasLayerId === 'string' ? raw.canvasLayerId : null,
+    planeOrigin,
+    planeNormal,
+    planeTangent,
+    contour,
+    material: hydrateMaterial(raw.material),
+  };
+
+  if (raw.holes !== undefined) {
+    if (!Array.isArray(raw.holes)) return `Fill "${raw.id}" field "holes" must be an array.`;
+    const holes: Array<Array<[number, number]>> = [];
+    for (let i = 0; i < raw.holes.length; i++) {
+      const ring = parsePoint2List(raw.holes[i], `Fill "${raw.id}" hole ${i}`);
+      if (typeof ring === 'string') return ring;
+      holes.push(ring);
+    }
+    fill.holes = holes;
+  }
+
+  return fill;
+}
+
+function parseBookmark(
+  raw: unknown,
+  index: number,
+  defaultCamera: CameraState,
+): CameraBookmark | string {
+  if (!isPlainObject(raw)) return `Invalid bookmark entry at index ${index}.`;
+  if (!isNonEmptyString(raw.id)) return `Bookmark at index ${index} is missing a valid "id".`;
+  if (!isPlainObject(raw.camera)) {
+    return `Bookmark "${raw.id}" is missing required "camera" object.`;
+  }
+  if (raw.camera.target !== undefined && !parseVec3(raw.camera.target)) {
+    return `Bookmark "${raw.id}" camera has invalid "target" Vec3.`;
+  }
+  if (raw.camera.fov !== undefined && (!isFiniteNumber(raw.camera.fov) || raw.camera.fov <= 0)) {
+    return `Bookmark "${raw.id}" camera has invalid "fov".`;
+  }
+  if (
+    raw.camera.distance !== undefined &&
+    (!isFiniteNumber(raw.camera.distance) || raw.camera.distance <= 0)
+  ) {
+    return `Bookmark "${raw.id}" camera has invalid "distance".`;
+  }
+  if (raw.thumbnailDataUrl !== undefined && raw.thumbnailDataUrl !== null && typeof raw.thumbnailDataUrl !== 'string') {
+    return `Bookmark "${raw.id}" has invalid "thumbnailDataUrl".`;
+  }
+
+  const bookmark: CameraBookmark = {
+    id: raw.id,
+    name: typeof raw.name === 'string' ? raw.name : 'Shot',
+    camera: hydrateCamera(raw.camera, defaultCamera),
+    thumbnailDataUrl: typeof raw.thumbnailDataUrl === 'string' ? raw.thumbnailDataUrl : null,
+    transitionMs:
+      isFiniteNumber(raw.transitionMs) && raw.transitionMs >= 0
+        ? Math.round(raw.transitionMs)
+        : DEFAULT_BOOKMARK_TRANSITION_MS,
+  };
+
+  if (raw.environmentOverride !== undefined) {
+    if (!isPlainObject(raw.environmentOverride)) {
+      return `Bookmark "${raw.id}" has invalid "environmentOverride" object.`;
+    }
+    const env = raw.environmentOverride;
+    const override: NonNullable<CameraBookmark['environmentOverride']> = {};
+    if (isNonEmptyString(env.backgroundColor)) override.backgroundColor = env.backgroundColor;
+    if (isFiniteNumber(env.lightAzimuth)) override.lightAzimuth = env.lightAzimuth;
+    if (isFiniteNumber(env.lightElevation)) override.lightElevation = env.lightElevation;
+    if (typeof env.sunMode === 'string' && VALID_SUN_MODES.has(env.sunMode)) {
+      override.sunMode = env.sunMode as SunMode;
+    }
+    if (typeof env.toonShading === 'boolean') override.toonShading = env.toonShading;
+    if (typeof env.bloomEnabled === 'boolean') override.bloomEnabled = env.bloomEnabled;
+    bookmark.environmentOverride = override;
+  }
+
+  if (raw.hingeAngles !== undefined) {
+    if (!isPlainObject(raw.hingeAngles)) {
+      return `Bookmark "${raw.id}" has invalid "hingeAngles" object.`;
+    }
+    const angles: Record<string, number> = {};
+    for (const [key, value] of Object.entries(raw.hingeAngles)) {
+      if (!isFiniteNumber(value)) {
+        return `Bookmark "${raw.id}" hingeAngles["${key}"] must be a finite number.`;
+      }
+      angles[key] = value;
+    }
+    bookmark.hingeAngles = angles;
+  }
+
+  return bookmark;
+}
+
+function parseLight(raw: unknown, index: number): SceneLightData | string {
+  if (!isPlainObject(raw)) return `Invalid light entry at index ${index}.`;
+  if (!isNonEmptyString(raw.id)) return `Light at index ${index} is missing a valid "id".`;
+  if (typeof raw.kind !== 'string' || !VALID_LIGHT_KINDS.has(raw.kind)) {
+    return `Light "${raw.id}" has unsupported kind "${String(raw.kind)}".`;
+  }
+  const position = parseVec3(raw.position);
+  if (!position) return `Light "${raw.id}" is missing a valid finite [x,y,z] position.`;
+  const light: SceneLightData = {
+    id: raw.id,
+    name: typeof raw.name === 'string' ? raw.name : 'Light',
+    kind: raw.kind as SceneLightData['kind'],
+    visible: typeof raw.visible === 'boolean' ? raw.visible : true,
+    position,
+    color: isNonEmptyString(raw.color) ? raw.color : '#ffffff',
+    intensity: isFiniteNumber(raw.intensity) && raw.intensity >= 0 ? raw.intensity : 1,
+    distance: isFiniteNumber(raw.distance) && raw.distance >= 0 ? raw.distance : 0,
+    castGroundPool: typeof raw.castGroundPool === 'boolean' ? raw.castGroundPool : false,
+  };
+  if (raw.target !== undefined) {
+    const target = parseVec3(raw.target);
+    if (!target) return `Light "${raw.id}" has invalid "target" Vec3.`;
+    light.target = target;
+  }
+  return light;
 }
 
 function parseGuide(raw: unknown, index: number): GuideData | string {
@@ -368,7 +840,7 @@ function parseStroke(raw: unknown, index: number, defaultGroupId: string): Strok
     });
   }
 
-  return {
+  const stroke: StrokeData = {
     id: raw.id,
     groupId: isNonEmptyString(raw.groupId) ? raw.groupId : defaultGroupId,
     guideId: typeof raw.guideId === 'string' ? raw.guideId : null,
@@ -377,6 +849,13 @@ function parseStroke(raw: unknown, index: number, defaultGroupId: string): Strok
     material: hydrateMaterial(raw.material),
     points,
   };
+  if (typeof raw.canvasId === 'string' || raw.canvasId === null) {
+    stroke.canvasId = raw.canvasId;
+  }
+  if (typeof raw.canvasLayerId === 'string' || raw.canvasLayerId === null) {
+    stroke.canvasLayerId = raw.canvasLayerId;
+  }
+  return stroke;
 }
 
 export function deserializeGuratProject(json: string): DeserializeResult {
@@ -398,10 +877,10 @@ export function deserializeGuratProject(json: string): DeserializeResult {
   if (parsed.app !== 'gurat') {
     return { ok: false, error: 'Unrecognized project format: expected app "gurat".' };
   }
-  if (parsed.schemaVersion !== 1) {
+  if (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2) {
     return {
       ok: false,
-      error: `Unsupported schemaVersion: ${String(parsed.schemaVersion)}. Expected 1.`,
+      error: `Unsupported schemaVersion: ${String(parsed.schemaVersion)}. Expected 1 or 2.`,
     };
   }
   if (!isNonEmptyString(parsed.id)) {
@@ -416,8 +895,24 @@ export function deserializeGuratProject(json: string): DeserializeResult {
   if (!Array.isArray(parsed.strokes)) {
     return { ok: false, error: 'Missing required array "strokes".' };
   }
+  if (parsed.canvases !== undefined && !Array.isArray(parsed.canvases)) {
+    return { ok: false, error: 'Invalid field "canvases": expected an array.' };
+  }
+  if (parsed.fills !== undefined && !Array.isArray(parsed.fills)) {
+    return { ok: false, error: 'Invalid field "fills": expected an array.' };
+  }
+  if (parsed.bookmarks !== undefined && !Array.isArray(parsed.bookmarks)) {
+    return { ok: false, error: 'Invalid field "bookmarks": expected an array.' };
+  }
+  if (parsed.lights !== undefined && !Array.isArray(parsed.lights)) {
+    return { ok: false, error: 'Invalid field "lights": expected an array.' };
+  }
 
+  const isV1 = parsed.schemaVersion === 1;
   const defaults = createDefaultProject(parsed.id);
+  const cameraDefaults: CameraState = isV1
+    ? { ...defaults.camera, target: [...defaults.camera.target], fov: LEGACY_V1_FOV }
+    : defaults.camera;
 
   const groups: GroupData[] = [];
   for (let i = 0; i < parsed.groups.length; i++) {
@@ -446,6 +941,48 @@ export function deserializeGuratProject(json: string): DeserializeResult {
       ? parsed.activeGuideId
       : null;
 
+  const canvases: CanvasPlaneData[] = [];
+  if (Array.isArray(parsed.canvases)) {
+    for (let i = 0; i < parsed.canvases.length; i++) {
+      const canvas = parseCanvas(parsed.canvases[i], i);
+      if (typeof canvas === 'string') return { ok: false, error: canvas };
+      canvases.push(canvas);
+    }
+  }
+
+  const canvasIds = new Set(canvases.map((c) => c.id));
+  const activeCanvasId =
+    isNonEmptyString(parsed.activeCanvasId) && canvasIds.has(parsed.activeCanvasId)
+      ? parsed.activeCanvasId
+      : null;
+
+  const fills: FillPolygonData[] = [];
+  if (Array.isArray(parsed.fills)) {
+    for (let i = 0; i < parsed.fills.length; i++) {
+      const fill = parseFill(parsed.fills[i], i, activeGroupId);
+      if (typeof fill === 'string') return { ok: false, error: fill };
+      fills.push(fill);
+    }
+  }
+
+  const bookmarks: CameraBookmark[] = [];
+  if (Array.isArray(parsed.bookmarks)) {
+    for (let i = 0; i < parsed.bookmarks.length; i++) {
+      const bookmark = parseBookmark(parsed.bookmarks[i], i, cameraDefaults);
+      if (typeof bookmark === 'string') return { ok: false, error: bookmark };
+      bookmarks.push(bookmark);
+    }
+  }
+
+  const lights: SceneLightData[] = [];
+  if (Array.isArray(parsed.lights)) {
+    for (let i = 0; i < parsed.lights.length; i++) {
+      const light = parseLight(parsed.lights[i], i);
+      if (typeof light === 'string') return { ok: false, error: light };
+      lights.push(light);
+    }
+  }
+
   const strokes: StrokeData[] = [];
   for (let i = 0; i < parsed.strokes.length; i++) {
     const stroke = parseStroke(parsed.strokes[i], i, activeGroupId);
@@ -454,7 +991,7 @@ export function deserializeGuratProject(json: string): DeserializeResult {
   }
 
   const project: GuratProject = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     app: 'gurat',
     id: parsed.id,
     name:
@@ -464,6 +1001,7 @@ export function deserializeGuratProject(json: string): DeserializeResult {
     updatedAt: isFiniteNumber(parsed.updatedAt) ? Math.round(parsed.updatedAt) : defaults.updatedAt,
     activeGroupId,
     activeGuideId,
+    activeCanvasId,
     defaultPlaneMode:
       typeof parsed.defaultPlaneMode === 'string' && VALID_PLANE_MODES.has(parsed.defaultPlaneMode)
         ? (parsed.defaultPlaneMode as DefaultPlaneMode)
@@ -471,11 +1009,15 @@ export function deserializeGuratProject(json: string): DeserializeResult {
     guideLock: typeof parsed.guideLock === 'boolean' ? parsed.guideLock : defaults.guideLock,
     isolateGuide:
       typeof parsed.isolateGuide === 'boolean' ? parsed.isolateGuide : defaults.isolateGuide,
-    camera: hydrateCamera(parsed.camera, defaults.camera),
+    camera: hydrateCamera(parsed.camera, cameraDefaults),
     environment: hydrateEnvironment(parsed.environment, defaults.environment),
     mirror: hydrateMirror(parsed.mirror, defaults.mirror),
     groups,
     guides,
+    canvases,
+    fills,
+    bookmarks,
+    lights,
     strokes,
   };
 

@@ -160,6 +160,8 @@ describe('exportSceneToGLB', () => {
         visible: true,
         locked: false,
         parentId: null,
+        opacity: 1,
+        isReference: false,
       },
       {
         id: 'group-hid',
@@ -168,6 +170,8 @@ describe('exportSceneToGLB', () => {
         visible: false,
         locked: false,
         parentId: null,
+        opacity: 1,
+        isReference: false,
       },
     ];
 

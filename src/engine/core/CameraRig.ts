@@ -21,7 +21,7 @@ const HOME_TARGET: Vec3 = [0, 0, 0];
 const HOME_AZIMUTH = Math.PI / 4;
 const HOME_POLAR = Math.PI / 3;
 const HOME_DISTANCE = 10;
-const HOME_FOV = 45;
+const HOME_FOV = 37.8493;
 
 const _worldUp = new THREE.Vector3(0, 1, 0);
 const _offset = new THREE.Vector3();

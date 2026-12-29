@@ -34,10 +34,61 @@ export interface StrokeMaterialConfig {
   patternScale: number;
 }
 
+export type SunMode = 'sun' | 'moon';
+
+export interface HingeConfig {
+  enabled: boolean;
+  pivot: Vec3;
+  axis: Vec3;
+  angle: number;
+}
+
+export interface CanvasLayerData {
+  id: string;
+  name: string;
+  visible: boolean;
+  locked: boolean;
+  opacity: number;
+  isReference: boolean;
+}
+
+export interface CanvasPlaneData {
+  id: string;
+  name: string;
+  visible: boolean;
+  locked: boolean;
+  position: Vec3;
+  rotation: Vec3;
+  scale: Vec3;
+  width: number;
+  height: number;
+  clipToBounds: boolean;
+  isPortalFrame?: boolean;
+  hinge?: HingeConfig;
+  layers: CanvasLayerData[];
+  activeLayerId: string;
+}
+
+export interface FillPolygonData {
+  id: string;
+  groupId: string;
+  guideId: string | null;
+  canvasId: string | null;
+  canvasLayerId: string | null;
+  planeOrigin: Vec3;
+  planeNormal: Vec3;
+  planeTangent: Vec3;
+  contour: Array<[number, number]>;
+  holes?: Array<Array<[number, number]>>;
+  material: StrokeMaterialConfig;
+}
+
 export interface StrokeData {
   id: string;
   groupId: string;
   guideId: string | null;
+  canvasId?: string | null;
+  canvasLayerId?: string | null;
   brushId: string;
   size: number;
   material: StrokeMaterialConfig;
@@ -75,6 +126,8 @@ export interface GroupData {
   visible: boolean;
   locked: boolean;
   parentId: string | null;
+  opacity: number;
+  isReference: boolean;
 }
 
 export interface EnvironmentConfig {
@@ -85,6 +138,49 @@ export interface EnvironmentConfig {
   lightAzimuth: number;
   lightElevation: number;
   shadowsEnabled: boolean;
+  sunMode: SunMode;
+  toonShading: boolean;
+  bloomEnabled: boolean;
+  bloomStrength: number;
+  paperGrainEnabled: boolean;
+  paperGrainIntensity: number;
+  contextFadeEnabled: boolean;
+  dofEnabled: boolean;
+  dofFocus: number;
+  dofAperture: number;
+}
+
+export interface CameraBookmark {
+  id: string;
+  name: string;
+  camera: CameraState;
+  thumbnailDataUrl: string | null;
+  transitionMs: number;
+  environmentOverride?: Partial<
+    Pick<
+      EnvironmentConfig,
+      | 'backgroundColor'
+      | 'lightAzimuth'
+      | 'lightElevation'
+      | 'sunMode'
+      | 'toonShading'
+      | 'bloomEnabled'
+    >
+  >;
+  hingeAngles?: Record<string, number>;
+}
+
+export interface SceneLightData {
+  id: string;
+  name: string;
+  kind: 'point' | 'spot';
+  visible: boolean;
+  position: Vec3;
+  target?: Vec3;
+  color: string;
+  intensity: number;
+  distance: number;
+  castGroundPool: boolean;
 }
 
 export interface MirrorPlaneConfig {
@@ -102,7 +198,7 @@ export interface CameraState {
   fov: number;
 }
 
-export type ToolId = 'draw' | 'shape' | 'erase' | 'vacuum' | 'select';
+export type ToolId = 'draw' | 'shape' | 'fill' | 'erase' | 'vacuum' | 'select' | 'liquify';
 
 export type ShapeKind = 'line' | 'circle' | 'ellipse';
 
@@ -113,13 +209,14 @@ export type ThemeMode = 'light' | 'dark';
 export type DefaultPlaneMode = 'ground' | 'view';
 
 export interface GuratProject {
-  schemaVersion: 1;
+  schemaVersion: 2;
   app: 'gurat';
   id: string;
   name: string;
   updatedAt: number;
   activeGroupId: string;
   activeGuideId: string | null;
+  activeCanvasId: string | null;
   defaultPlaneMode: DefaultPlaneMode;
   guideLock: boolean;
   isolateGuide: boolean;
@@ -128,6 +225,10 @@ export interface GuratProject {
   mirror: MirrorPlaneConfig;
   groups: GroupData[];
   guides: GuideData[];
+  canvases: CanvasPlaneData[];
+  fills: FillPolygonData[];
+  bookmarks: CameraBookmark[];
+  lights: SceneLightData[];
   strokes: StrokeData[];
 }
 
@@ -147,13 +248,14 @@ export function createDefaultMaterial(): StrokeMaterialConfig {
 export function createDefaultProject(id: string, name = 'Untitled Sketch'): GuratProject {
   const defaultGroupId = 'group-1';
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     app: 'gurat',
     id,
     name,
     updatedAt: Date.now(),
     activeGroupId: defaultGroupId,
     activeGuideId: null,
+    activeCanvasId: null,
     defaultPlaneMode: 'ground',
     guideLock: false,
     isolateGuide: false,
@@ -162,7 +264,7 @@ export function createDefaultProject(id: string, name = 'Untitled Sketch'): Gura
       azimuth: Math.PI / 4,
       polar: Math.PI / 3,
       distance: 10,
-      fov: 45,
+      fov: 37.8493,
     },
     environment: {
       presetId: 'paper-white',
@@ -172,6 +274,16 @@ export function createDefaultProject(id: string, name = 'Untitled Sketch'): Gura
       lightAzimuth: Math.PI / 4,
       lightElevation: Math.PI / 3,
       shadowsEnabled: true,
+      sunMode: 'sun',
+      toonShading: false,
+      bloomEnabled: false,
+      bloomStrength: 0.65,
+      paperGrainEnabled: false,
+      paperGrainIntensity: 0.18,
+      contextFadeEnabled: false,
+      dofEnabled: false,
+      dofFocus: 10,
+      dofAperture: 0.002,
     },
     mirror: {
       enabled: false,
@@ -187,9 +299,15 @@ export function createDefaultProject(id: string, name = 'Untitled Sketch'): Gura
         visible: true,
         locked: false,
         parentId: null,
+        opacity: 1,
+        isReference: false,
       },
     ],
     guides: [],
+    canvases: [],
+    fills: [],
+    bookmarks: [],
+    lights: [],
     strokes: [],
   };
 }

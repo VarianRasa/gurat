@@ -70,6 +70,16 @@ describe('GuratSerializer', () => {
       lightAzimuth: 1.5707963,
       lightElevation: 0.5235987,
       shadowsEnabled: false,
+      sunMode: 'moon',
+      toonShading: true,
+      bloomEnabled: true,
+      bloomStrength: 0.712345,
+      paperGrainEnabled: true,
+      paperGrainIntensity: 0.234567,
+      contextFadeEnabled: true,
+      dofEnabled: true,
+      dofFocus: 8.765432,
+      dofAperture: 0.003456,
     };
     project.mirror = {
       enabled: true,
@@ -101,7 +111,7 @@ describe('GuratSerializer', () => {
     expect(project.strokes[0].points[0].position[0]).toBe(1.234567);
 
     const parsedJson = JSON.parse(raw) as GuratProject;
-    expect(parsedJson.schemaVersion).toBe(1);
+    expect(parsedJson.schemaVersion).toBe(2);
     expect(parsedJson.app).toBe('gurat');
     expect(parsedJson.updatedAt).toBe(1735480000123);
     expect(Object.is(parsedJson.strokes[0].points[0].position[1], 0)).toBe(true);
@@ -110,11 +120,274 @@ describe('GuratSerializer', () => {
     expect(parsedJson.strokes[0].points[1].normal).toEqual([0.5774, 0.5774, 0.5774]);
     expect(parsedJson.strokes[0].size).toBe(0.1235);
     expect(parsedJson.camera.distance).toBe(12.3457);
+    expect(parsedJson.environment.bloomStrength).toBe(0.7123);
+    expect(parsedJson.environment.paperGrainIntensity).toBe(0.2346);
+    expect(parsedJson.environment.dofFocus).toBe(8.7654);
+    expect(parsedJson.environment.dofAperture).toBe(0.0035);
 
     const result = deserializeGuratProject(raw);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.project).toEqual(parsedJson);
+  });
+
+  it('auto-upgrades a genuine schemaVersion 1 payload to schemaVersion 2 while preserving exact camera.fov (45)', () => {
+    const v1Payload = JSON.stringify({
+      schemaVersion: 1,
+      app: 'gurat',
+      id: 'proj-v1-legacy',
+      name: 'Legacy Sketch',
+      updatedAt: 1700000000000,
+      activeGroupId: 'group-1',
+      activeGuideId: null,
+      defaultPlaneMode: 'ground',
+      guideLock: false,
+      isolateGuide: false,
+      camera: {
+        target: [1, 2, 3],
+        azimuth: 0.7854,
+        polar: 1.0472,
+        distance: 10,
+        fov: 45,
+      },
+      environment: {
+        presetId: 'paper-white',
+        backgroundColor: '#f5f5f7',
+        showGrid: true,
+        gridOpacity: 0.35,
+        lightAzimuth: 0.7854,
+        lightElevation: 1.0472,
+        shadowsEnabled: true,
+      },
+      mirror: {
+        enabled: false,
+        axis: 'x',
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+      },
+      groups: [
+        {
+          id: 'group-1',
+          name: 'Group 1',
+          color: '#3b82f6',
+          visible: true,
+          locked: false,
+          parentId: null,
+        },
+      ],
+      guides: [],
+      strokes: [
+        {
+          id: 's-legacy',
+          groupId: 'group-1',
+          guideId: null,
+          brushId: 'technical-pen',
+          size: 0.04,
+          material: {
+            color: '#1e293b',
+            opacity: 1,
+            mode: 'shaded',
+            pattern: 'none',
+            patternIntensity: 0.6,
+            patternAngle: 0,
+            patternContrast: 0.5,
+            patternScale: 1,
+          },
+          points: [{ position: [0, 0, 0], normal: [0, 1, 0], pressure: 1, tilt: [0, 0], t: 0 }],
+        },
+      ],
+    });
+
+    const result = deserializeGuratProject(v1Payload);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const p = result.project;
+    expect(p.schemaVersion).toBe(2);
+    expect(p.camera.fov).toBe(45);
+    expect(p.activeCanvasId).toBeNull();
+    expect(p.canvases).toEqual([]);
+    expect(p.fills).toEqual([]);
+    expect(p.bookmarks).toEqual([]);
+    expect(p.lights).toEqual([]);
+    expect(p.groups[0].opacity).toBe(1);
+    expect(p.groups[0].isReference).toBe(false);
+    expect(p.environment.sunMode).toBe('sun');
+    expect(p.environment.toonShading).toBe(false);
+    expect(p.environment.bloomEnabled).toBe(false);
+    expect(p.environment.bloomStrength).toBeCloseTo(0.65, 4);
+    expect(p.environment.paperGrainEnabled).toBe(false);
+    expect(p.environment.paperGrainIntensity).toBeCloseTo(0.18, 4);
+    expect(p.environment.contextFadeEnabled).toBe(false);
+    expect(p.environment.dofEnabled).toBe(false);
+    expect(p.strokes).toHaveLength(1);
+  });
+
+  it('round-trips a rich schemaVersion 2 project with canvases, hinge, fills with holes, bookmarks, lights, and canvas-owned strokes', () => {
+    const project = createDefaultProject('proj-v2-rich', 'Shadow Box Radio');
+    project.updatedAt = 1735500000123;
+    project.activeCanvasId = 'canvas-1';
+    project.groups[0].opacity = 0.87654;
+    project.groups[0].isReference = true;
+    project.canvases = [
+      {
+        id: 'canvas-1',
+        name: 'Portal Frame',
+        visible: true,
+        locked: false,
+        position: [0.123456, 1.234567, -2.345678],
+        rotation: [0, 0.785398, -0.00001],
+        scale: [1.11111, 2.22222, 1],
+        width: 3.23456,
+        height: 2.34567,
+        clipToBounds: true,
+        isPortalFrame: true,
+        hinge: {
+          enabled: true,
+          pivot: [-1.61234, 0, 0],
+          axis: [0, 1.00004, 0],
+          angle: 1.047197,
+        },
+        layers: [
+          {
+            id: 'layer-1',
+            name: 'Matte',
+            visible: true,
+            locked: false,
+            opacity: 0.91234,
+            isReference: false,
+          },
+          {
+            id: 'layer-2',
+            name: 'Sketch Ref',
+            visible: true,
+            locked: true,
+            opacity: 0.54321,
+            isReference: true,
+          },
+        ],
+        activeLayerId: 'layer-1',
+      },
+    ];
+    project.fills = [
+      {
+        id: 'fill-1',
+        groupId: 'group-1',
+        guideId: null,
+        canvasId: 'canvas-1',
+        canvasLayerId: 'layer-1',
+        planeOrigin: [0.00001, 0, 0],
+        planeNormal: [0, 0, 1.00004],
+        planeTangent: [1.00004, 0, 0],
+        contour: [
+          [-1.61234, -1.61234],
+          [1.61234, -1.61234],
+          [1.61234, 1.61234],
+          [-1.61234, 1.61234],
+        ],
+        holes: [
+          [
+            [-1.00004, -1.00004],
+            [-1.00004, 1.00004],
+            [1.00004, 1.00004],
+            [1.00004, -1.00004],
+          ],
+        ],
+        material: {
+          ...createDefaultMaterial(),
+          color: '#f5f5f7',
+          opacity: 0.98765,
+          mode: 'shadeless',
+          pattern: 'cross',
+          patternScale: 1.23456,
+        },
+      },
+    ];
+    project.bookmarks = [
+      {
+        id: 'bm-1',
+        name: 'Dusk Entry',
+        camera: {
+          target: [0.12345, 0.23456, -0.34567],
+          azimuth: 0.34567,
+          polar: 1.23456,
+          distance: 7.65432,
+          fov: 37.849288,
+        },
+        thumbnailDataUrl: 'data:image/jpeg;base64,thumb',
+        transitionMs: 1450.7,
+        environmentOverride: {
+          backgroundColor: '#1e2430',
+          lightAzimuth: 2.34567,
+          lightElevation: 0.45678,
+          sunMode: 'moon',
+          toonShading: true,
+          bloomEnabled: true,
+        },
+        hingeAngles: {
+          'canvas-1': 1.570796,
+        },
+      },
+    ];
+    project.lights = [
+      {
+        id: 'light-1',
+        name: 'Streetlamp',
+        kind: 'spot',
+        visible: true,
+        position: [1.23456, 3.45678, -2.34567],
+        target: [0.11111, 0, -2.34567],
+        color: '#ffd166',
+        intensity: 2.34567,
+        distance: 9.87654,
+        castGroundPool: true,
+      },
+    ];
+    project.strokes.push(
+      makeSampleStroke({
+        id: 'stroke-canvas',
+        canvasId: 'canvas-1',
+        canvasLayerId: 'layer-2',
+      }),
+    );
+
+    const raw = serializeGuratProject(project);
+    // Input must remain unmutated.
+    expect(project.canvases[0].position[0]).toBe(0.123456);
+    expect(project.fills[0].contour[0][0]).toBe(-1.61234);
+    expect(project.bookmarks[0].hingeAngles?.['canvas-1']).toBe(1.570796);
+    expect(project.lights[0].intensity).toBe(2.34567);
+
+    const parsedJson = JSON.parse(raw) as GuratProject;
+    expect(parsedJson.schemaVersion).toBe(2);
+    expect(parsedJson.groups[0].opacity).toBe(0.8765);
+    expect(parsedJson.canvases[0].position).toEqual([0.1235, 1.2346, -2.3457]);
+    expect(parsedJson.canvases[0].hinge?.angle).toBe(1.0472);
+    expect(parsedJson.canvases[0].layers[0].opacity).toBe(0.9123);
+    expect(parsedJson.fills[0].contour[0]).toEqual([-1.6123, -1.6123]);
+    expect(parsedJson.fills[0].holes?.[0][0]).toEqual([-1, -1]);
+    expect(parsedJson.bookmarks[0].transitionMs).toBe(1451);
+    expect(parsedJson.bookmarks[0].environmentOverride?.lightAzimuth).toBe(2.3457);
+    expect(parsedJson.bookmarks[0].hingeAngles?.['canvas-1']).toBe(1.5708);
+    expect(parsedJson.lights[0].intensity).toBe(2.3457);
+    expect(parsedJson.strokes[0].canvasId).toBe('canvas-1');
+    expect(parsedJson.strokes[0].canvasLayerId).toBe('layer-2');
+
+    const result = deserializeGuratProject(raw);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.project).toEqual(parsedJson);
+
+    // Ensure deserialized result does not share mutable references with subsequent calls.
+    result.project.canvases[0].hinge!.pivot[0] = 99;
+    result.project.fills[0].holes![0][0][0] = 99;
+    result.project.bookmarks[0].hingeAngles!['canvas-1'] = 99;
+    const second = deserializeGuratProject(raw);
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.project.canvases[0].hinge!.pivot[0]).toBe(-1.6123);
+    expect(second.project.fills[0].holes![0][0][0]).toBe(-1);
+    expect(second.project.bookmarks[0].hingeAngles!['canvas-1']).toBe(1.5708);
   });
 
   it('guards non-finite numbers during serialization', () => {
@@ -219,8 +492,10 @@ describe('GuratSerializer', () => {
     expect(p.defaultPlaneMode).toBe('ground');
     expect(p.guideLock).toBe(false);
     expect(p.isolateGuide).toBe(false);
+    expect(p.schemaVersion).toBe(2);
     expect(p.camera.fov).toBe(45);
     expect(p.environment.presetId).toBe('paper-white');
+    expect(p.environment.sunMode).toBe('sun');
     expect(p.mirror.axis).toBe('x');
 
     expect(p.groups[0]).toEqual({
@@ -230,6 +505,8 @@ describe('GuratSerializer', () => {
       visible: true,
       locked: false,
       parentId: null,
+      opacity: 1,
+      isReference: false,
     });
     expect(p.guides.map((g) => g.type)).toEqual([
       'loft',
@@ -343,6 +620,100 @@ describe('GuratSerializer', () => {
       [
         'stroke point with overflowed Infinity (1e400)',
         '{"schemaVersion":1,"app":"gurat","id":"p1","groups":[],"guides":[],"strokes":[{"id":"s1","points":[{"position":[1e400,0,0]}]}]}',
+      ],
+      [
+        'non-array canvases in v2',
+        JSON.stringify({ schemaVersion: 2, app: 'gurat', id: 'p2', groups: [], guides: [], strokes: [], canvases: {} }),
+      ],
+      [
+        'malformed canvas missing layers',
+        JSON.stringify({ schemaVersion: 2, app: 'gurat', id: 'p2', groups: [], guides: [], strokes: [], canvases: [{ id: 'c1' }] }),
+      ],
+      [
+        'malformed canvas hinge',
+        JSON.stringify({
+          schemaVersion: 2,
+          app: 'gurat',
+          id: 'p2',
+          groups: [],
+          guides: [],
+          strokes: [],
+          canvases: [{ id: 'c1', layers: [], hinge: { enabled: true, pivot: [0, 1] } }],
+        }),
+      ],
+      [
+        'non-array fills in v2',
+        JSON.stringify({ schemaVersion: 2, app: 'gurat', id: 'p2', groups: [], guides: [], strokes: [], fills: 'bad' }),
+      ],
+      [
+        'malformed fill contour tuple',
+        JSON.stringify({
+          schemaVersion: 2,
+          app: 'gurat',
+          id: 'p2',
+          groups: [],
+          guides: [],
+          strokes: [],
+          fills: [{ id: 'f1', contour: [[0]] }],
+        }),
+      ],
+      [
+        'malformed fill holes',
+        JSON.stringify({
+          schemaVersion: 2,
+          app: 'gurat',
+          id: 'p2',
+          groups: [],
+          guides: [],
+          strokes: [],
+          fills: [{ id: 'f1', contour: [[0, 0], [1, 0], [0, 1]], holes: 'bad' }],
+        }),
+      ],
+      [
+        'non-array bookmarks in v2',
+        JSON.stringify({ schemaVersion: 2, app: 'gurat', id: 'p2', groups: [], guides: [], strokes: [], bookmarks: 123 }),
+      ],
+      [
+        'malformed bookmark missing camera',
+        JSON.stringify({
+          schemaVersion: 2,
+          app: 'gurat',
+          id: 'p2',
+          groups: [],
+          guides: [],
+          strokes: [],
+          bookmarks: [{ id: 'b1', name: 'Shot 1' }],
+        }),
+      ],
+      [
+        'malformed bookmark invalid environmentOverride',
+        JSON.stringify({
+          schemaVersion: 2,
+          app: 'gurat',
+          id: 'p2',
+          groups: [],
+          guides: [],
+          strokes: [],
+          bookmarks: [
+            {
+              id: 'b1',
+              camera: { target: [0, 0, 0], azimuth: 0, polar: 1, distance: 5, fov: 37.8 },
+              environmentOverride: 'bad',
+            },
+          ],
+        }),
+      ],
+      [
+        'malformed light kind',
+        JSON.stringify({
+          schemaVersion: 2,
+          app: 'gurat',
+          id: 'p2',
+          groups: [],
+          guides: [],
+          strokes: [],
+          lights: [{ id: 'l1', kind: 'area', position: [0, 1, 0] }],
+        }),
       ],
     ];
 

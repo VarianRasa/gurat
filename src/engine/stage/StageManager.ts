@@ -96,6 +96,16 @@ function createDefaultEnvironment(): EnvironmentConfig {
     lightAzimuth: DEFAULT_PRESET.lightAzimuth,
     lightElevation: DEFAULT_PRESET.lightElevation,
     shadowsEnabled: DEFAULT_PRESET.shadowsEnabled,
+    sunMode: 'sun',
+    toonShading: false,
+    bloomEnabled: false,
+    bloomStrength: 0.65,
+    paperGrainEnabled: false,
+    paperGrainIntensity: 0.18,
+    contextFadeEnabled: false,
+    dofEnabled: false,
+    dofFocus: 10,
+    dofAperture: 0.002,
   };
 }
 
@@ -107,6 +117,8 @@ function createDefaultGroup(): GroupData {
     visible: true,
     locked: false,
     parentId: null,
+    opacity: 1,
+    isReference: false,
   };
 }
 
@@ -158,6 +170,8 @@ export class StageManager {
       visible: true,
       locked: false,
       parentId: null,
+      opacity: 1,
+      isReference: false,
     };
     this.groups.push(group);
     this.activeGroupId = group.id;
@@ -319,6 +333,43 @@ export class StageManager {
     if (patch.shadowsEnabled !== undefined) {
       this.environment.shadowsEnabled = patch.shadowsEnabled;
     }
+    if (patch.sunMode === 'sun' || patch.sunMode === 'moon') {
+      this.environment.sunMode = patch.sunMode;
+    }
+    if (patch.toonShading !== undefined) {
+      this.environment.toonShading = patch.toonShading;
+    }
+    if (patch.bloomEnabled !== undefined) {
+      this.environment.bloomEnabled = patch.bloomEnabled;
+    }
+    if (patch.bloomStrength !== undefined && Number.isFinite(patch.bloomStrength)) {
+      this.environment.bloomStrength = Math.max(0, patch.bloomStrength);
+    }
+    if (patch.paperGrainEnabled !== undefined) {
+      this.environment.paperGrainEnabled = patch.paperGrainEnabled;
+    }
+    if (patch.paperGrainIntensity !== undefined && Number.isFinite(patch.paperGrainIntensity)) {
+      this.environment.paperGrainIntensity = clampOpacity(
+        patch.paperGrainIntensity,
+        this.environment.paperGrainIntensity,
+      );
+    }
+    if (patch.contextFadeEnabled !== undefined) {
+      this.environment.contextFadeEnabled = patch.contextFadeEnabled;
+    }
+    if (patch.dofEnabled !== undefined) {
+      this.environment.dofEnabled = patch.dofEnabled;
+    }
+    if (patch.dofFocus !== undefined && Number.isFinite(patch.dofFocus) && patch.dofFocus > 0) {
+      this.environment.dofFocus = patch.dofFocus;
+    }
+    if (
+      patch.dofAperture !== undefined &&
+      Number.isFinite(patch.dofAperture) &&
+      patch.dofAperture >= 0
+    ) {
+      this.environment.dofAperture = patch.dofAperture;
+    }
   }
 
   applyPreset(presetId: string): void {
@@ -327,9 +378,9 @@ export class StageManager {
       return;
     }
     this.environment = {
+      ...this.environment,
       presetId: preset.id,
       backgroundColor: preset.backgroundColor,
-      showGrid: this.environment.showGrid,
       gridOpacity: preset.gridOpacity,
       lightAzimuth: preset.lightAzimuth,
       lightElevation: preset.lightElevation,
@@ -354,6 +405,8 @@ export class StageManager {
       this.groups = data.groups.map((group) => ({
         ...group,
         parentId: group.parentId ?? null,
+        opacity: clampOpacity(group.opacity, 1),
+        isReference: Boolean(group.isReference),
       }));
       const hasActive = this.groups.some((group) => group.id === data.activeGroupId);
       this.activeGroupId = hasActive ? data.activeGroupId : this.groups[0].id;
@@ -374,6 +427,45 @@ export class StageManager {
         ? data.environment.lightElevation
         : defaults.lightElevation,
       shadowsEnabled: data.environment.shadowsEnabled,
+      sunMode:
+        data.environment.sunMode === 'sun' || data.environment.sunMode === 'moon'
+          ? data.environment.sunMode
+          : defaults.sunMode,
+      toonShading:
+        typeof data.environment.toonShading === 'boolean'
+          ? data.environment.toonShading
+          : defaults.toonShading,
+      bloomEnabled:
+        typeof data.environment.bloomEnabled === 'boolean'
+          ? data.environment.bloomEnabled
+          : defaults.bloomEnabled,
+      bloomStrength:
+        Number.isFinite(data.environment.bloomStrength) && data.environment.bloomStrength >= 0
+          ? data.environment.bloomStrength
+          : defaults.bloomStrength,
+      paperGrainEnabled:
+        typeof data.environment.paperGrainEnabled === 'boolean'
+          ? data.environment.paperGrainEnabled
+          : defaults.paperGrainEnabled,
+      paperGrainIntensity: Number.isFinite(data.environment.paperGrainIntensity)
+        ? clampOpacity(data.environment.paperGrainIntensity, defaults.paperGrainIntensity)
+        : defaults.paperGrainIntensity,
+      contextFadeEnabled:
+        typeof data.environment.contextFadeEnabled === 'boolean'
+          ? data.environment.contextFadeEnabled
+          : defaults.contextFadeEnabled,
+      dofEnabled:
+        typeof data.environment.dofEnabled === 'boolean'
+          ? data.environment.dofEnabled
+          : defaults.dofEnabled,
+      dofFocus:
+        Number.isFinite(data.environment.dofFocus) && data.environment.dofFocus > 0
+          ? data.environment.dofFocus
+          : defaults.dofFocus,
+      dofAperture:
+        Number.isFinite(data.environment.dofAperture) && data.environment.dofAperture >= 0
+          ? data.environment.dofAperture
+          : defaults.dofAperture,
     };
 
     let maxSeq = 1;

@@ -357,6 +357,8 @@ export class GuratEngine {
   private readonly onGizmoDraggingChanged = (event: { value: unknown }): void =>
     this.handleGizmoDraggingChanged(Boolean(event.value));
   private readonly onGizmoObjectChange = (): void => this.handleGizmoObjectChange();
+  private readonly onWindowBlur = (): void => this.handleWindowBlur();
+  private readonly onCanvasPointerCancel = (): void => this.handleCanvasPointerCancel();
 
   private resizeObserver: ResizeObserver | null = null;
   private rafId: number | null = null;
@@ -535,6 +537,10 @@ export class GuratEngine {
     this.transformControls.setMode(toTransformControlsMode(this.transformMode));
     this.transformControls.addEventListener('dragging-changed', this.onGizmoDraggingChanged);
     this.transformControls.addEventListener('objectChange', this.onGizmoObjectChange);
+    this.renderer.domElement.addEventListener('pointercancel', this.onCanvasPointerCancel);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('blur', this.onWindowBlur);
+    }
     this.transformControlsHelper = this.transformControls.getHelper();
     this.transformControlsHelper.name = 'gurat-transform-controls';
 
@@ -1086,6 +1092,7 @@ export class GuratEngine {
   }
 
   setTransformMode(mode: TransformMode): void {
+    this.cancelActiveGizmoDrag();
     if (this.joystickActive) {
       this.endJoystickTransform();
     }
@@ -1097,6 +1104,9 @@ export class GuratEngine {
 
   setShowGizmo(show: boolean): void {
     this.showGizmo = show;
+    if (!show) {
+      this.cancelActiveGizmoDrag();
+    }
     this.updateSelectionOverlay();
     this.emitSnapshot();
   }
@@ -1345,13 +1355,14 @@ export class GuratEngine {
     const stageData = this.stage.serialize();
     const guideData = this.guides.serialize();
     return {
-      schemaVersion: 1,
+      schemaVersion: 2,
       app: 'gurat',
       id: this.projectId,
       name: this.projectName,
       updatedAt: Date.now(),
       activeGroupId: stageData.activeGroupId,
       activeGuideId: guideData.activeGuideId,
+      activeCanvasId: null,
       defaultPlaneMode: guideData.defaultPlaneMode,
       guideLock: guideData.guideLock,
       isolateGuide: guideData.isolate,
@@ -1360,6 +1371,10 @@ export class GuratEngine {
       mirror: this.tools.getMirror(),
       groups: stageData.groups,
       guides: guideData.guides,
+      canvases: [],
+      fills: [],
+      bookmarks: [],
+      lights: [],
       strokes: Array.from(this.strokes.values(), cloneStroke),
     };
   }
@@ -1419,6 +1434,11 @@ export class GuratEngine {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
 
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('blur', this.onWindowBlur);
+    }
+    this.renderer.domElement.removeEventListener('pointercancel', this.onCanvasPointerCancel);
+    this.cancelActiveGizmoDrag();
     this.transformControls.removeEventListener('dragging-changed', this.onGizmoDraggingChanged);
     this.transformControls.removeEventListener('objectChange', this.onGizmoObjectChange);
     this.transformControls.detach();
@@ -2135,20 +2155,49 @@ export class GuratEngine {
     }
   }
 
-  private cancelActiveJoystickTransform(): void {
-    if (this.gizmoDragging) {
-      this.gizmoDragging = false;
-      this.input.setExternalDragActive(false);
-      if (this.gizmoDragGuideStart) {
-        const { id, before } = this.gizmoDragGuideStart;
-        this.gizmoDragGuideStart = null;
-        if (this.guides.getGuide(id)) {
-          this.guides.transformGuide(id, before.position, before.rotation, before.scale);
-        }
-      }
-      this.transformControls.reset();
-      this.transformControls.pointerUp(null);
+  private handleWindowBlur(): void {
+    if (this.disposed) return;
+    if (this.cancelActiveGizmoDrag()) {
+      this.updateSelectionOverlay();
     }
+  }
+
+  private handleCanvasPointerCancel(): void {
+    if (this.disposed) return;
+    if (this.cancelActiveGizmoDrag()) {
+      this.updateSelectionOverlay();
+    }
+  }
+
+  private cancelActiveGizmoDrag(): boolean {
+    if (!this.gizmoDragging && !this.transformControls.dragging) {
+      return false;
+    }
+
+    const wasEngineDragging = this.gizmoDragging;
+    this.gizmoDragging = false;
+    this.input.setExternalDragActive(false);
+
+    if (this.gizmoDragGuideStart) {
+      const { id, before } = this.gizmoDragGuideStart;
+      this.gizmoDragGuideStart = null;
+      if (this.guides.getGuide(id)) {
+        this.guides.transformGuide(id, before.position, before.rotation, before.scale);
+      }
+    } else if (wasEngineDragging) {
+      this.tools.cancelTransformSession();
+    }
+
+    // Reset before disabling/pointerUp so TransformControls.reset() restores the proxy cleanly.
+    if (this.transformControls.object !== undefined && this.transformControls.enabled) {
+      this.transformControls.reset();
+    }
+    this.transformControls.pointerUp(null);
+    return true;
+  }
+
+  private cancelActiveJoystickTransform(): void {
+    this.cancelActiveGizmoDrag();
     if (this.activeGuideTransform) {
       const { id, before } = this.activeGuideTransform;
       this.activeGuideTransform = null;
@@ -2318,6 +2367,7 @@ export class GuratEngine {
     }
 
     if (!hasBounds) {
+      this.cancelActiveGizmoDrag();
       this.selectionOverlay.visible = false;
       this.transformControls.enabled = false;
       if (this.transformControls.object !== undefined) {
@@ -2350,6 +2400,7 @@ export class GuratEngine {
         this.transformControls.attach(this.gizmoProxy);
       }
     } else {
+      this.cancelActiveGizmoDrag();
       this.transformControls.enabled = false;
       if (this.transformControls.object !== undefined) {
         this.transformControls.detach();
