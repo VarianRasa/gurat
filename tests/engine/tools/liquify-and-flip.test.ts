@@ -724,4 +724,101 @@ describe('ToolController Liquify & Flip', () => {
     expect(strokes.get('cs')!.points[1].position[0]).toBeLessThan(csBeforeX1);
     expect(signedArea2D(fills.get('cf')!.contour)).toBeGreaterThan(0);
   });
+
+  it('keeps canvas-owned stroke localZ exact during off-plane pinch and uses spherical world radius under non-uniform scale', () => {
+    const { controller, canvases, strokes } = createHarness();
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+    camera.position.set(0, 0, 10);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+
+    // Non-uniformly scaled canvas: scaleX = 2, scaleY = 0.5, scaleZ = 1
+    const canvas = canvases.createViewAlignedCanvas(camera, new THREE.Vector3(0, 0, 0), 'Stretched');
+    canvases.transformCanvas(canvas.id, [0, 0, 0], [0, 0, 0], [2, 0.5, 1]);
+    const layerId = canvas.activeLayerId;
+
+    // Points sit at local Z = 0.125:
+    // - p0: local (0.4, 0, 0.125) -> world (0.8, 0, 0.125)
+    // - p1: local (0, 1.6, 0.125) -> world (0, 0.8, 0.125)
+    // Both points are EXACTLY world distance 0.8 from (0, 0, 0.125).
+    strokes.set('nu', makeStroke('nu', [
+      [0.4, 0, 0.125],
+      [0, 1.6, 0.125],
+    ], {
+      canvasId: canvas.id,
+      canvasLayerId: layerId,
+    }));
+
+    // Off-plane pinch center at world (0, 0, 0.625) -> distance to both points in world is hypot(0.8, 0.5)
+    controller.beginLiquifySession();
+    expect(controller.applyLiquifyStep({
+      mode: 'pinch',
+      center: [0, 0, 0.625],
+      delta: [0, 0, 0],
+      radius: 1.0,
+      strength: 1.0,
+    })).toBe(true);
+    controller.commitLiquifySession();
+
+    const nu = strokes.get('nu')!;
+    // Local Z must remain strictly 0.125 (zero drift!)
+    expect(nu.points[0].position[2]).toBeCloseTo(0.125, 9);
+    expect(nu.points[1].position[2]).toBeCloseTo(0.125, 9);
+    // In world space, both points were equidistant from the pinch center, so both must shrink by the exact same fraction!
+    const worldXRatio = (nu.points[0].position[0] * 2) / 0.8;
+    const worldYRatio = (nu.points[1].position[1] * 0.5) / 0.8;
+    expect(worldXRatio).toBeLessThan(1);
+    expect(worldXRatio).toBeCloseTo(worldYRatio, 6);
+  });
+
+  it('keeps strokes straddling the YZ mirror plane strictly symmetric when mirrored brushes overlap', () => {
+    const { controller, strokes, fills } = createHarness();
+    strokes.set('seam', makeStroke('seam', [
+      [-0.5, 0, 0],
+      [0, 0, 0],
+      [0.5, 0, 0],
+    ]));
+    fills.set('seam-fill', makeFill('seam-fill', {
+      contour: [
+        [-0.5, -0.5],
+        [0, -0.5],
+        [0.5, -0.5],
+        [0.5, 0.5],
+        [0, 0.5],
+        [-0.5, 0.5],
+      ],
+    }));
+
+    controller.setMirror({
+      enabled: true,
+      axis: 'x',
+      position: [0, 0, 0],
+      rotation: [0, 0, 0],
+    });
+
+    // Primary brush center near x = 0 overlaps the mirror plane heavily
+    controller.beginLiquifySession();
+    expect(controller.applyLiquifyStep({
+      mode: 'push',
+      center: [0.2, 0, 0],
+      delta: [0.4, 0.2, 0],
+      radius: 1.0,
+      strength: 1.0,
+    })).toBe(true);
+    controller.commitLiquifySession();
+
+    const pts = strokes.get('seam')!.points;
+    // Center seam vertex stays strictly at x = 0 (equal and opposite X push cancels identically)
+    expect(pts[1].position[0]).toBeCloseTo(0, 12);
+    expect(pts[1].position[1]).toBeGreaterThan(0);
+    // Left and right vertices remain exact mirror images of each other across x = 0
+    expect(pts[0].position[0]).toBeCloseTo(-pts[2].position[0], 12);
+    expect(pts[0].position[1]).toBeCloseTo(pts[2].position[1], 12);
+
+    const contour = fills.get('seam-fill')!.contour;
+    expect(contour[1][0]).toBeCloseTo(0, 12);
+    expect(contour[4][0]).toBeCloseTo(0, 12);
+    expect(contour[0][0]).toBeCloseTo(-contour[2][0], 12);
+    expect(contour[0][1]).toBeCloseTo(contour[2][1], 12);
+  });
 });

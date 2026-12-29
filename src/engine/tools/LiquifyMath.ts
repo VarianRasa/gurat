@@ -87,84 +87,117 @@ export function liquifyFalloff(distance: number, radius: number): number {
   return inner * inner;
 }
 
-function deformPositions3D(
+function deformPositionsWithBrushes3D(
   positions: readonly Vec3[],
-  brush: LiquifyBrushInput,
-  strength: number,
+  brushes: readonly LiquifyBrushInput[],
   closed: boolean,
 ): { positions: Vec3[]; changed: boolean } {
   const n = positions.length;
-  const out: Vec3[] = new Array(n);
-  const [cx, cy, cz] = brush.center;
-  const [dx, dy, dz] = brush.delta;
-  const pinchSign = brush.invertPinch ? -1 : 1;
-  let changed = false;
+  const out: Vec3[] = positions.map((p) => [p[0], p[1], p[2]] as Vec3);
+  if (n === 0 || brushes.length === 0) {
+    return { positions: out, changed: false };
+  }
 
+  const offsetsX = new Float64Array(n);
+  const offsetsY = new Float64Array(n);
+  const offsetsZ = new Float64Array(n);
+  let anyActive = false;
+
+  for (let b = 0; b < brushes.length; b++) {
+    const brush = brushes[b];
+    const strength = resolveBrushStrength(brush);
+    if (strength <= 0) {
+      continue;
+    }
+
+    const [cx, cy, cz] = brush.center;
+    const [dx, dy, dz] = brush.delta;
+    const pinchSign = brush.invertPinch ? -1 : 1;
+
+    for (let i = 0; i < n; i++) {
+      const p = positions[i];
+      if (!isFiniteVec3(p)) {
+        continue;
+      }
+
+      const toCenterX = cx - p[0];
+      const toCenterY = cy - p[1];
+      const toCenterZ = cz - p[2];
+      const dist = Math.hypot(toCenterX, toCenterY, toCenterZ);
+      const w = liquifyFalloff(dist, brush.radius) * strength;
+      if (w <= 0) {
+        continue;
+      }
+
+      let ox = 0;
+      let oy = 0;
+      let oz = 0;
+
+      if (brush.mode === 'push') {
+        ox = dx * w;
+        oy = dy * w;
+        oz = dz * w;
+      } else if (brush.mode === 'pinch') {
+        if (dist > MIN_PINCH_DIST) {
+          const factor = pinchSign * PINCH_SCALE * w;
+          ox = toCenterX * factor;
+          oy = toCenterY * factor;
+          oz = toCenterZ * factor;
+        }
+      } else {
+        // Comb: damped Jacobi Laplacian smoothing (< 0.5 avoids sign-flip oscillation)
+        // combined with gentle drag-direction advection.
+        const hasNeighbors = closed ? n >= 3 : i > 0 && i < n - 1;
+        if (hasNeighbors) {
+          const prev = positions[(i - 1 + n) % n];
+          const next = positions[(i + 1) % n];
+          if (isFiniteVec3(prev) && isFiniteVec3(next)) {
+            const avgX = (prev[0] + next[0]) * 0.5;
+            const avgY = (prev[1] + next[1]) * 0.5;
+            const avgZ = (prev[2] + next[2]) * 0.5;
+            const smoothW = COMB_SMOOTH_SCALE * w;
+            ox = (avgX - p[0]) * smoothW;
+            oy = (avgY - p[1]) * smoothW;
+            oz = (avgZ - p[2]) * smoothW;
+          }
+        }
+        const dragW = COMB_DRAG_SCALE * w;
+        ox += dx * dragW;
+        oy += dy * dragW;
+        oz += dz * dragW;
+      }
+
+      if (!Number.isFinite(ox) || !Number.isFinite(oy) || !Number.isFinite(oz)) {
+        continue;
+      }
+
+      offsetsX[i] += ox;
+      offsetsY[i] += oy;
+      offsetsZ[i] += oz;
+      anyActive = true;
+    }
+  }
+
+  if (!anyActive) {
+    return { positions: out, changed: false };
+  }
+
+  let changed = false;
   for (let i = 0; i < n; i++) {
     const p = positions[i];
     if (!isFiniteVec3(p)) {
-      out[i] = [p[0], p[1], p[2]];
       continue;
     }
-
-    const toCenterX = cx - p[0];
-    const toCenterY = cy - p[1];
-    const toCenterZ = cz - p[2];
-    const dist = Math.hypot(toCenterX, toCenterY, toCenterZ);
-    const w = liquifyFalloff(dist, brush.radius) * strength;
-    if (w <= 0) {
-      out[i] = [p[0], p[1], p[2]];
-      continue;
-    }
-
-    let ox = 0;
-    let oy = 0;
-    let oz = 0;
-
-    if (brush.mode === 'push') {
-      ox = dx * w;
-      oy = dy * w;
-      oz = dz * w;
-    } else if (brush.mode === 'pinch') {
-      if (dist > MIN_PINCH_DIST) {
-        const factor = pinchSign * PINCH_SCALE * w;
-        ox = toCenterX * factor;
-        oy = toCenterY * factor;
-        oz = toCenterZ * factor;
-      }
-    } else {
-      // Comb: damped Jacobi Laplacian smoothing (< 0.5 avoids sign-flip oscillation)
-      // combined with gentle drag-direction advection.
-      const hasNeighbors = closed ? n >= 3 : i > 0 && i < n - 1;
-      if (hasNeighbors) {
-        const prev = positions[(i - 1 + n) % n];
-        const next = positions[(i + 1) % n];
-        if (isFiniteVec3(prev) && isFiniteVec3(next)) {
-          const avgX = (prev[0] + next[0]) * 0.5;
-          const avgY = (prev[1] + next[1]) * 0.5;
-          const avgZ = (prev[2] + next[2]) * 0.5;
-          const smoothW = COMB_SMOOTH_SCALE * w;
-          ox = (avgX - p[0]) * smoothW;
-          oy = (avgY - p[1]) * smoothW;
-          oz = (avgZ - p[2]) * smoothW;
-        }
-      }
-      const dragW = COMB_DRAG_SCALE * w;
-      ox += dx * dragW;
-      oy += dy * dragW;
-      oz += dz * dragW;
-    }
-
+    const ox = offsetsX[i];
+    const oy = offsetsY[i];
+    const oz = offsetsZ[i];
     const nx = p[0] + ox;
     const ny = p[1] + oy;
     const nz = p[2] + oz;
     if (!Number.isFinite(nx) || !Number.isFinite(ny) || !Number.isFinite(nz)) {
-      out[i] = [p[0], p[1], p[2]];
       continue;
     }
-
-    const moveSq = ox * ox + oy * oy + oz * oz;
-    if (moveSq > CHANGE_EPS_SQ) {
+    if (ox * ox + oy * oy + oz * oz > CHANGE_EPS_SQ) {
       changed = true;
     }
     out[i] = [nx, ny, nz];
@@ -173,18 +206,17 @@ function deformPositions3D(
   return { positions: out, changed };
 }
 
-export function deformStrokePoints3D(
+export function deformStrokePointsWithBrushes3D(
   points: readonly StrokePoint[],
-  brush: LiquifyBrushInput,
+  brushes: readonly LiquifyBrushInput[],
 ): { points: StrokePoint[]; changed: boolean } {
   const outPoints = points.map(cloneStrokePoint);
-  const strength = resolveBrushStrength(brush);
-  if (strength <= 0 || outPoints.length === 0) {
+  if (outPoints.length === 0 || brushes.length === 0) {
     return { points: outPoints, changed: false };
   }
 
   const rawPositions = points.map((pt) => pt.position);
-  const { positions, changed } = deformPositions3D(rawPositions, brush, strength, false);
+  const { positions, changed } = deformPositionsWithBrushes3D(rawPositions, brushes, false);
   if (!changed) {
     return { points: outPoints, changed: false };
   }
@@ -195,15 +227,21 @@ export function deformStrokePoints3D(
   return { points: outPoints, changed: true };
 }
 
-export function deformFillContour3D(
-  fill: FillPolygonData,
+export function deformStrokePoints3D(
+  points: readonly StrokePoint[],
   brush: LiquifyBrushInput,
+): { points: StrokePoint[]; changed: boolean } {
+  return deformStrokePointsWithBrushes3D(points, [brush]);
+}
+
+export function deformFillContourWithBrushes3D(
+  fill: FillPolygonData,
+  brushes: readonly LiquifyBrushInput[],
   worldMatrix?: THREE.Matrix4,
 ): { fill: FillPolygonData; changed: boolean } {
   const outFill = cloneFill(fill);
-  const strength = resolveBrushStrength(brush);
   if (
-    strength <= 0 ||
+    brushes.length === 0 ||
     !isFiniteVec3(fill.planeOrigin) ||
     !isFiniteVec3(fill.planeNormal) ||
     !isFiniteVec3(fill.planeTangent)
@@ -250,7 +288,7 @@ export function deformFillContour3D(
       return [_tmpVec.x, _tmpVec.y, _tmpVec.z];
     });
 
-    const deformed = deformPositions3D(worldPositions, brush, strength, true);
+    const deformed = deformPositionsWithBrushes3D(worldPositions, brushes, true);
     if (!deformed.changed) {
       return { ring: ring.map(([u, v]) => [u, v] as [number, number]), changed: false };
     }
@@ -307,4 +345,12 @@ export function deformFillContour3D(
   }
 
   return { fill: outFill, changed: anyChanged };
+}
+
+export function deformFillContour3D(
+  fill: FillPolygonData,
+  brush: LiquifyBrushInput,
+  worldMatrix?: THREE.Matrix4,
+): { fill: FillPolygonData; changed: boolean } {
+  return deformFillContourWithBrushes3D(fill, [brush], worldMatrix);
 }

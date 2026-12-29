@@ -19,8 +19,8 @@ import type { GuideManager } from '../guides/GuideManager';
 import type { StageManager } from '../stage/StageManager';
 import { doesVacuumHitStroke, pointToSegmentDistanceSq, splitStrokeByEraser } from './EraseMath';
 import {
-  deformFillContour3D,
-  deformStrokePoints3D,
+  deformFillContourWithBrushes3D,
+  deformStrokePointsWithBrushes3D,
   type LiquifyBrushInput,
 } from './LiquifyMath';
 import {
@@ -2210,43 +2210,58 @@ export class ToolController {
         continue;
       }
 
-      let currentPoints = stroke.points;
+      let nextPoints: StrokeData['points'] | null = null;
       let strokeChanged = false;
 
       if (matrix) {
         _invMatrix.copy(matrix).invert();
-        const scale = getCanvasWorldToLocalScale(matrix);
-        for (const activeBrush of brushes) {
-          const localCenter = transformPointByMatrix(activeBrush.center, _invMatrix);
-          const [lx, ly] = worldDeltaToCanvasLocalXY(activeBrush.delta, _invMatrix);
-          const localBrush: LiquifyBrushInput = {
-            ...activeBrush,
-            center: localCenter,
-            delta: [lx, ly, 0],
-            radius: activeBrush.radius / scale,
-          };
-          const res = deformStrokePoints3D(currentPoints, localBrush);
-          if (res.changed) {
-            currentPoints = res.points;
-            strokeChanged = true;
+        // Evaluate all active brushes simultaneously in world space for exact spherical
+        // radius (even on non-uniformly scaled canvases), then restore original local Z.
+        const worldPoints = stroke.points.map((pt) => ({
+          position: transformPointByMatrix(pt.position, matrix),
+          normal: cloneVec3(pt.normal),
+          pressure: pt.pressure,
+          tilt: [pt.tilt[0], pt.tilt[1]] as [number, number],
+          t: pt.t,
+        }));
+        const res = deformStrokePointsWithBrushes3D(worldPoints, brushes);
+        if (res.changed) {
+          const restored = res.points.map((pt, i) => {
+            const orig = stroke.points[i];
+            const lp = transformPointByMatrix(pt.position, _invMatrix);
+            const localPos: Vec3 = [lp[0], lp[1], orig.position[2]];
+            if (
+              Math.abs(localPos[0] - orig.position[0]) > CHANGE_EPS ||
+              Math.abs(localPos[1] - orig.position[1]) > CHANGE_EPS
+            ) {
+              strokeChanged = true;
+            }
+            return {
+              position: localPos,
+              normal: cloneVec3(orig.normal),
+              pressure: orig.pressure,
+              tilt: [orig.tilt[0], orig.tilt[1]] as [number, number],
+              t: orig.t,
+            };
+          });
+          if (strokeChanged) {
+            nextPoints = restored;
           }
         }
       } else {
-        for (const activeBrush of brushes) {
-          const res = deformStrokePoints3D(currentPoints, activeBrush);
-          if (res.changed) {
-            currentPoints = res.points;
-            strokeChanged = true;
-          }
+        const res = deformStrokePointsWithBrushes3D(stroke.points, brushes);
+        if (res.changed) {
+          nextPoints = res.points;
+          strokeChanged = true;
         }
       }
 
-      if (strokeChanged) {
+      if (strokeChanged && nextPoints) {
         if (!session.beforeStrokes.has(stroke.id)) {
           session.beforeStrokes.set(stroke.id, cloneStroke(stroke));
         }
         const nextStroke = cloneStroke(stroke);
-        nextStroke.points = currentPoints;
+        nextStroke.points = nextPoints;
         this.host.replaceStroke(nextStroke);
         session.changed = true;
         stepChanged = true;
@@ -2267,21 +2282,12 @@ export class ToolController {
           continue;
         }
 
-        let currentFill = fill;
-        let fillChanged = false;
-        for (const activeBrush of brushes) {
-          const res = deformFillContour3D(currentFill, activeBrush, worldMatrix);
-          if (res.changed) {
-            currentFill = res.fill;
-            fillChanged = true;
-          }
-        }
-
-        if (fillChanged) {
+        const res = deformFillContourWithBrushes3D(fill, brushes, worldMatrix);
+        if (res.changed) {
           if (!session.beforeFills.has(fill.id)) {
             session.beforeFills.set(fill.id, cloneFill(fill));
           }
-          this.host.replaceFill(currentFill);
+          this.host.replaceFill(res.fill);
           session.changed = true;
           stepChanged = true;
         }
