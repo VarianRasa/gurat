@@ -394,17 +394,21 @@ export class GuideManager {
       }
     }
 
+    const stayOnFallbackPlane = isMidStroke && startedOnGuideId === null;
+
     if (this.activeGuideId !== null) {
       const activeEntry = this.entries.get(this.activeGuideId);
       if (activeEntry && activeEntry.data.visible && activeEntry.mesh && activeEntry.bvh && activeEntry.geometry) {
-        const hit = this.raycastGuideEntry(activeEntry, _worldRay);
-        if (hit) {
-          return {
-            position: toVec3(hit.position),
-            normal: toVec3(hit.normal),
-            guideId: activeEntry.data.id,
-            clamped: false,
-          };
+        if (!stayOnFallbackPlane) {
+          const hit = this.raycastGuideEntry(activeEntry, _worldRay);
+          if (hit) {
+            return {
+              position: toVec3(hit.position),
+              normal: toVec3(hit.normal),
+              guideId: activeEntry.data.id,
+              clamped: false,
+            };
+          }
         }
         if (this.guideLock) {
           return null;

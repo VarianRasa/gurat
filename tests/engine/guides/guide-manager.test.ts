@@ -251,6 +251,23 @@ describe('GuideManager', () => {
     expect(continuedOutside?.guideId).toBeNull();
     expect(continuedOutside?.clamped).toBe(false);
 
+    // Reverse-direction regression: starting outside and dragging across the Sphere center
+    // must stay on the focal plane (z = -1) instead of jumping onto the Sphere front (z = 0)
+    const acrossCenterRay = new THREE.Ray(new THREE.Vector3(0, 2, 5), new THREE.Vector3(0, 0, -1));
+    const acrossCenterHit = manager.raycastSurface(
+      acrossCenterRay,
+      camera,
+      new THREE.Vector3(0, 0, 0),
+      true,
+      null,
+    );
+    expect(acrossCenterHit).not.toBeNull();
+    expect(acrossCenterHit?.guideId).toBeNull();
+    expect(acrossCenterHit?.clamped).toBe(false);
+    expect(acrossCenterHit?.position[0]).toBeCloseTo(0, 3);
+    expect(acrossCenterHit?.position[1]).toBeCloseTo(2, 3);
+    expect(acrossCenterHit?.position[2]).toBeCloseTo(-1, 3);
+
     // Guide Lock enabled restricts drawing strictly to the guide surface
     manager.setGuideLock(true);
     expect(manager.isGuideLockEnabled()).toBe(true);
