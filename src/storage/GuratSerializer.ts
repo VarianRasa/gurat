@@ -73,6 +73,7 @@ const VALID_PLANE_MODES: ReadonlySet<string> = new Set<DefaultPlaneMode>(['groun
 const VALID_SUN_MODES: ReadonlySet<string> = new Set<SunMode>(['sun', 'moon']);
 const VALID_LIGHT_KINDS: ReadonlySet<string> = new Set<SceneLightData['kind']>(['point', 'spot']);
 const VALID_BEND_AXES: ReadonlySet<string> = new Set(['x', 'y']);
+const SAFE_REFERENCE_IMAGE_DATA_URL = /^data:image\/(png|jpe?g|webp);base64,/i;
 
 function clampRange(n: number, min: number, max: number, fallback: number): number {
   if (!Number.isFinite(n)) return fallback;
@@ -917,7 +918,13 @@ function parseGuide(raw: unknown, index: number): GuideData | string {
   if (isFiniteNumber(raw.revolveSegments) && raw.revolveSegments >= 3) {
     guide.revolveSegments = Math.min(128, Math.round(raw.revolveSegments));
   }
-  if (typeof raw.referenceImageDataUrl === 'string' && raw.referenceImageDataUrl.length > 0) {
+  if (raw.referenceImageDataUrl !== undefined) {
+    if (
+      typeof raw.referenceImageDataUrl !== 'string' ||
+      !SAFE_REFERENCE_IMAGE_DATA_URL.test(raw.referenceImageDataUrl)
+    ) {
+      return `Guide "${raw.id}" has invalid "referenceImageDataUrl": expected base64 PNG, JPG, or WebP data URL.`;
+    }
     guide.referenceImageDataUrl = raw.referenceImageDataUrl;
   }
   if (isFiniteNumber(raw.referenceAspect) && raw.referenceAspect > 0) {

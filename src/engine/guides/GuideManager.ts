@@ -17,7 +17,10 @@ import {
   buildLoftGuideGeometry,
   buildRevolveGuideGeometry,
 } from './LoftGuideBuilder';
-import { buildImportedMeshGeometry } from './ReferenceLoader';
+import {
+  SAFE_REFERENCE_IMAGE_DATA_URL,
+  buildImportedMeshGeometry,
+} from './ReferenceLoader';
 
 export interface GuideHit {
   position: Vec3;
@@ -831,7 +834,7 @@ export class GuideManager {
   }
 
   private attachReferenceImageTexture(entry: GuideEntry, dataUrl: string): void {
-    if (typeof Image === 'undefined' || !dataUrl) return;
+    if (typeof Image === 'undefined' || !SAFE_REFERENCE_IMAGE_DATA_URL.test(dataUrl)) return;
     let swapped = false;
     const img = new Image();
     const applyLoadedImage = () => {

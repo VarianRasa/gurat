@@ -8,6 +8,8 @@ export interface LoadedReferenceMesh {
   indices: number[];
 }
 
+export const SAFE_REFERENCE_IMAGE_DATA_URL = /^data:image\/(png|jpe?g|webp);base64,/i;
+
 const TARGET_BOUND_SIZE = 3.0;
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const IMAGE_EXT_PATTERN = /\.(png|jpe?g|webp)$/i;
@@ -286,24 +288,21 @@ export function buildImportedMeshGeometry(
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(posArray, 3));
 
-  if (indices && indices.length >= 3) {
-    const triLength = Math.floor(indices.length / 3) * 3;
-    const validIndices: number[] = [];
-    let allValid = true;
-    for (let i = 0; i < triLength; i++) {
-      const idx = indices[i];
-      if (!Number.isInteger(idx) || idx < 0 || idx >= vertexCount) {
-        allValid = false;
-        break;
-      }
-      validIndices.push(idx);
-    }
-    if (allValid && validIndices.length >= 3) {
-      geometry.setIndex(validIndices);
-    } else if (vertexCount % 3 !== 0) {
+  if (indices !== undefined) {
+    if (indices.length < 3 || indices.length % 3 !== 0) {
       geometry.dispose();
       return new THREE.BufferGeometry();
     }
+    const validIndices: number[] = [];
+    for (let i = 0; i < indices.length; i++) {
+      const idx = indices[i];
+      if (!Number.isInteger(idx) || idx < 0 || idx >= vertexCount) {
+        geometry.dispose();
+        return new THREE.BufferGeometry();
+      }
+      validIndices.push(idx);
+    }
+    geometry.setIndex(validIndices);
   } else if (vertexCount % 3 !== 0) {
     geometry.dispose();
     return new THREE.BufferGeometry();

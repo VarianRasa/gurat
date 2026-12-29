@@ -13,7 +13,8 @@ import {
   parseObjToReferenceMesh,
 } from '../../../src/engine/guides/ReferenceLoader';
 import { GuideManager } from '../../../src/engine/guides/GuideManager';
-import type { Vec3 } from '../../../src/engine/core/types';
+import { createDefaultProject, type Vec3 } from '../../../src/engine/core/types';
+import { deserializeGuratProject } from '../../../src/storage/GuratSerializer';
 
 function makeFrontCamera(distance = 8): THREE.PerspectiveCamera {
   const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 100);
@@ -486,5 +487,82 @@ describe('GuideManager advanced 3D guides', () => {
     restored.hydrate(manager.serialize());
     expect(restored.getGuideMesh(imported.id)?.geometry.boundsTree).toBeDefined();
     restored.dispose();
+  });
+
+  it('rejects corrupted indices even when vertexCount is divisible by 3', () => {
+    const triPositions = [0, 0, 0, 1, 0, 0, 0, 1, 0];
+    const badCases: number[][] = [
+      [],
+      [0, 1],
+      [0, 1, 99],
+      [0, 1, -1],
+      [0, 1, 1.5],
+      [0, 1, 2, 0],
+    ];
+    for (const badIndices of badCases) {
+      const geo = buildImportedMeshGeometry(triPositions, badIndices);
+      expect(geo.getAttribute('position'), `expected empty geometry for ${JSON.stringify(badIndices)}`).toBeUndefined();
+      geo.dispose();
+    }
+
+    // Valid unindexed triangle soup (indices omitted) still works
+    const unindexed = buildImportedMeshGeometry(triPositions);
+    expect(unindexed.getAttribute('position')?.count).toBe(3);
+    unindexed.dispose();
+  });
+
+  it('rejects external URLs and SVG data URLs in deserializeGuratProject and refuses img.src in GuideManager', () => {
+    const unsafeUrls = [
+      'https://evil.example/track.png',
+      'http://evil.example/track.jpg',
+      'data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+',
+      '',
+    ];
+
+    for (const url of unsafeUrls) {
+      const proj = createDefaultProject('sec-test', 'Security Test');
+      proj.guides.push({
+        id: 'guide-ref-bad',
+        name: 'Bad Ref',
+        type: 'reference-image',
+        visible: true,
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        referenceImageDataUrl: url,
+        referenceAspect: 1,
+        referenceOpacity: 0.75,
+      });
+      const res = deserializeGuratProject(JSON.stringify(proj));
+      expect(res.ok, `expected rejection for ${url}`).toBe(false);
+    }
+
+    const assignedSrcs: string[] = [];
+    const OriginalImage = globalThis.Image;
+    class SpyImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      complete = false;
+      naturalWidth = 0;
+      naturalHeight = 0;
+      set src(value: string) {
+        assignedSrcs.push(value);
+      }
+    }
+    vi.stubGlobal('Image', SpyImage);
+    try {
+      for (const url of unsafeUrls) {
+        const ref = manager.createReferenceImageGuide(url, 1, [0, 0, 0], 'Unsafe Ref');
+        expect(manager.getGuideMesh(ref.id)).toBeDefined();
+      }
+      expect(assignedSrcs).toEqual([]);
+
+      // Safe PNG data URL is still allowed through
+      const safePng = 'data:image/png;base64,iVBORw0KGgo=';
+      manager.createReferenceImageGuide(safePng, 1, [0, 0, 0], 'Safe Ref');
+      expect(assignedSrcs).toEqual([safePng]);
+    } finally {
+      vi.stubGlobal('Image', OriginalImage);
+    }
   });
 });
