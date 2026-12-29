@@ -1,0 +1,716 @@
+import * as THREE from 'three';
+import { describe, expect, it, vi } from 'vitest';
+import { BookmarkSequencer } from '../../../src/engine/camera/BookmarkSequencer';
+import { CanvasPlaneManager } from '../../../src/engine/canvases/CanvasPlaneManager';
+import { CommandHistory } from '../../../src/engine/core/CommandHistory';
+import { EventBus } from '../../../src/engine/core/EventBus';
+import {
+  GuratEngine,
+  createDefaultEngineSnapshot,
+  type GuratEngineEvents,
+} from '../../../src/engine/core/GuratEngine';
+import {
+  createDefaultMaterial,
+  createDefaultProject,
+  type FillPolygonData,
+  type SceneLightData,
+  type StrokeData,
+} from '../../../src/engine/core/types';
+import { GuideManager } from '../../../src/engine/guides/GuideManager';
+import { LightManager } from '../../../src/engine/rendering/LightManager';
+import { StageManager } from '../../../src/engine/stage/StageManager';
+import { ToolController } from '../../../src/engine/tools/ToolController';
+
+function makeStroke(id: string, xOffset = 0, zOffset = 0): StrokeData {
+  return {
+    id,
+    groupId: 'group-1',
+    guideId: null,
+    brushId: 'technical-pen',
+    size: 0.04,
+    material: createDefaultMaterial(),
+    points: [
+      { position: [xOffset, 0, zOffset], normal: [0, 1, 0], pressure: 1, tilt: [0, 0], t: 0 },
+      { position: [xOffset + 0.5, 0.5, zOffset], normal: [0, 1, 0], pressure: 1, tilt: [0, 0], t: 0.5 },
+      { position: [xOffset + 1, 0, zOffset], normal: [0, 1, 0], pressure: 1, tilt: [0, 0], t: 1 },
+    ],
+  };
+}
+
+function createRealHarness() {
+  const domElement = document.createElement('canvas');
+  const events = new EventBus<GuratEngineEvents>();
+  const history = new CommandHistory(100);
+  const stage = new StageManager();
+  const guides = new GuideManager();
+  const canvases = new CanvasPlaneManager();
+  const lights = new LightManager();
+  const bookmarks = new BookmarkSequencer();
+  const strokes = new Map<string, StrokeData>();
+  const fills = new Map<string, FillPolygonData>();
+
+  const tools = new ToolController({
+    history,
+    stage,
+    guides,
+    canvases,
+    getStrokes: () => strokes,
+    addStroke: (s) => strokes.set(s.id, s),
+    removeStroke: (id) => strokes.delete(id),
+    replaceStroke: (s) => strokes.set(s.id, s),
+    getFills: () => fills,
+    addFill: (f) => fills.set(f.id, f),
+    removeFill: (id) => fills.delete(id),
+    replaceFill: (f) => fills.set(f.id, f),
+  });
+
+  const camera = new THREE.PerspectiveCamera(40, 16 / 9, 0.1, 100);
+  camera.position.set(5, 3, 5);
+  camera.lookAt(0, 0, 0);
+  camera.updateMatrixWorld(true);
+
+  let cameraState = {
+    target: [0, 0, 0] as [number, number, number],
+    azimuth: Math.PI / 4,
+    polar: Math.PI / 3,
+    distance: 10,
+    fov: 37.8493,
+  };
+
+  const cameraRig = {
+    camera,
+    getTarget: () => new THREE.Vector3(...cameraState.target),
+    getState: () => ({
+      ...cameraState,
+      target: [...cameraState.target] as [number, number, number],
+    }),
+    setState: (next: typeof cameraState) => {
+      cameraState = {
+        ...next,
+        target: [...next.target] as [number, number, number],
+      };
+    },
+    getFocalLengthMm: () => 35,
+    update: vi.fn(),
+  };
+
+  const postProcessing = {
+    setConfig: vi.fn(),
+    resize: vi.fn(),
+    render: vi.fn(),
+    dispose: vi.fn(),
+  };
+
+  const keyLight = new THREE.DirectionalLight();
+  const hemiLight = new THREE.HemisphereLight();
+  const fillLight = new THREE.DirectionalLight();
+  const rimLight = new THREE.DirectionalLight();
+  const shadowPlane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShadowMaterial());
+  const gridHelper = new THREE.GridHelper(10, 10);
+  const mirrorGroup = new THREE.Group();
+  const overlaysRoot = new THREE.Group();
+  const liquifyCursorGeo = new THREE.SphereGeometry(1, 12, 8);
+  const liquifyCursorMat = new THREE.MeshBasicMaterial({ wireframe: true });
+  const liquifyCursorMesh = new THREE.Mesh(liquifyCursorGeo, liquifyCursorMat);
+  liquifyCursorMesh.visible = false;
+  overlaysRoot.add(liquifyCursorMesh);
+
+  const transformControls = {
+    enabled: false,
+    dragging: false,
+    object: undefined as THREE.Object3D | undefined,
+    setMode: vi.fn(),
+    reset: vi.fn(),
+    pointerUp: vi.fn(),
+    detach: vi.fn(),
+    attach: vi.fn(),
+    removeEventListener: vi.fn(),
+    dispose: vi.fn(),
+  };
+
+  const raw = Object.create(GuratEngine.prototype) as Record<string, unknown>;
+  Object.assign(raw, {
+    disposed: false,
+    events,
+    container: document.createElement('div'),
+    scene: new THREE.Scene(),
+    renderer: {
+      domElement,
+      shadowMap: { enabled: true },
+      dispose: vi.fn(),
+      getSize: (t: THREE.Vector2) => t.set(640, 360),
+      setSize: vi.fn(),
+      getPixelRatio: () => 1,
+      setPixelRatio: vi.fn(),
+      getClearColor: (t: THREE.Color) => t.set(0xffffff),
+      getClearAlpha: () => 1,
+      setClearColor: vi.fn(),
+      render: vi.fn(),
+    },
+    cameraRig,
+    postProcessing,
+    bookmarks,
+    history,
+    stage,
+    guides,
+    canvases,
+    lights,
+    tools,
+    stabilizer: { getLevel: () => 0.25 },
+    materialFactory: { setToonEnabled: vi.fn(), dispose: vi.fn() },
+    textureFactory: { dispose: vi.fn() },
+    input: {
+      getNavigationMode: () => 'mouse',
+      isTouchOrbitMode: () => false,
+      setExternalDragActive: vi.fn(),
+      detach: vi.fn(),
+    },
+    keyLight,
+    hemiLight,
+    fillLight,
+    rimLight,
+    shadowPlane,
+    shadowPlaneGeo: shadowPlane.geometry,
+    shadowPlaneMat: shadowPlane.material,
+    gridHelper,
+    mirrorGroup,
+    mirrorFillGeo: new THREE.PlaneGeometry(),
+    mirrorFillMat: new THREE.MeshBasicMaterial(),
+    mirrorBorderGeo: new THREE.EdgesGeometry(new THREE.PlaneGeometry()),
+    mirrorBorderMat: new THREE.LineBasicMaterial(),
+    strokesRoot: new THREE.Group(),
+    strokes,
+    strokeMeshes: new Map(),
+    fillsRoot: new THREE.Group(),
+    fills,
+    fillMeshes: new Map(),
+    overlaysRoot,
+    primaryPreviewBuffer: { dispose: vi.fn(), reset: vi.fn() },
+    mirrorPreviewBuffer: { dispose: vi.fn(), reset: vi.fn() },
+    primaryPreviewMesh: new THREE.Mesh(),
+    mirrorPreviewMesh: new THREE.Mesh(),
+    fillPreviewGeo: new THREE.BufferGeometry(),
+    fillPreviewMat: null,
+    fillPreviewMesh: new THREE.Mesh(),
+    fillCloseLineGeo: new THREE.BufferGeometry(),
+    fillCloseLineMat: new THREE.LineDashedMaterial(),
+    fillCloseLine: new THREE.Line(),
+    guidePreviewGeo: new THREE.BufferGeometry(),
+    guidePreviewMat: new THREE.LineBasicMaterial(),
+    guidePreviewLine: new THREE.Line(),
+    selectionOverlay: new THREE.Group(),
+    selectionBoxGeo: new THREE.BoxGeometry(),
+    selectionEdgesGeo: new THREE.EdgesGeometry(new THREE.BoxGeometry()),
+    selectionEdgesMat: new THREE.LineBasicMaterial(),
+    selectionTintMat: new THREE.MeshBasicMaterial(),
+    selectionBoxLines: new THREE.LineSegments(),
+    selectionBoxTint: new THREE.Mesh(),
+    liquifyCursorMesh,
+    liquifyCursorGeo,
+    liquifyCursorMat,
+    gizmoProxy: new THREE.Object3D(),
+    transformControls,
+    transformControlsHelper: new THREE.Object3D(),
+    onGizmoDraggingChanged: vi.fn(),
+    onGizmoObjectChange: vi.fn(),
+    onWindowBlur: vi.fn(),
+    onCanvasPointerCancel: vi.fn(),
+    onLiquifyPointerMove: vi.fn(),
+    onLiquifyPointerLeave: vi.fn(),
+    projectId: 'proj-finale',
+    projectName: 'Finale Test',
+    brushId: 'technical-pen',
+    brushSize: 0.04,
+    brushOpacity: 1,
+    pressureEnabled: true,
+    material: createDefaultMaterial(),
+    isDrawingGuide: false,
+    selectedGuideId: null,
+    selectedCanvasId: null,
+    selectedLightId: null,
+    liquifyMode: 'push',
+    liquifyRadius: 0.75,
+    liquifyStrength: 0.55,
+    liquifyActive: false,
+    liquifyLastPoint: null,
+    liquifyPlaneAnchor: new THREE.Vector3(),
+    liquifyPlaneNormal: new THREE.Vector3(0, 0, 1),
+    hadTransientBookmarkEnv: false,
+    hadTransientBookmarkHinges: false,
+    videoRecordingActive: false,
+    transformMode: 'move',
+    showGizmo: false,
+    stylusDetected: false,
+    strokeIdSeq: 1,
+    fillIdSeq: 1,
+    joystickActive: false,
+    joystickMoveAccum: [0, 0, 0],
+    joystickRotateAccum: [0, 0, 0],
+    joystickScaleAccum: 1,
+    activeGuideTransform: null,
+    activeCanvasTransform: null,
+    activeLightTransform: null,
+    gizmoDragging: false,
+    gizmoDragStartPos: new THREE.Vector3(),
+    gizmoDragStartQuat: new THREE.Quaternion(),
+    gizmoDragStartScale: new THREE.Vector3(1, 1, 1),
+    gizmoDragGuideStart: null,
+    gizmoDragCanvasStart: null,
+    gizmoDragLightStart: null,
+    resizeObserver: null,
+    rafId: null,
+    captureThumbnailWithWidth: vi.fn(() => 'data:image/jpeg;base64,thumb'),
+  });
+
+  return {
+    engine: raw as unknown as GuratEngine,
+    raw,
+    events,
+    history,
+    stage,
+    guides,
+    canvases,
+    lights,
+    bookmarks,
+    tools,
+    strokes,
+    fills,
+    camera,
+    cameraRig,
+    postProcessing,
+    overlaysRoot,
+    liquifyCursorMesh,
+    gridHelper,
+    mirrorGroup,
+  };
+}
+
+describe('GuratEngine Finale Wave 2B + Phase 3 integration', () => {
+  it('includes all Wave 2B + Phase 3 fields in createDefaultEngineSnapshot()', () => {
+    const snap = createDefaultEngineSnapshot();
+    expect(snap.lights).toEqual([]);
+    expect(snap.selectedLightId).toBeNull();
+    expect(snap.liquifyMode).toBe('push');
+    expect(snap.liquifyRadius).toBeCloseTo(0.75, 4);
+    expect(snap.liquifyStrength).toBeCloseTo(0.55, 4);
+    expect(snap.environment.dofEnabled).toBe(false);
+    expect(snap.environment.pixelateEnabled).toBe(false);
+  });
+
+  it('exposes all Wave 2B + Phase 3 facade methods on GuratEngine.prototype', () => {
+    const proto = GuratEngine.prototype as unknown as Record<string, unknown>;
+    const requiredMethods = [
+      'createLoftFromSelectedStrokes',
+      'setGuideLoftTension',
+      'bendGuide',
+      'revolveSelectedStroke',
+      'importReferenceImage',
+      'importReferenceModel',
+      'setReferenceGuideOpacity',
+      'setLiquifyMode',
+      'setLiquifyRadius',
+      'setLiquifyStrength',
+      'addSceneLight',
+      'updateSceneLight',
+      'deleteSceneLight',
+      'selectLight',
+      'setCanvasHingePreset',
+      'setCanvasHingeAngle',
+      'flipSelected',
+      'recordVideo',
+    ];
+    for (const name of requiredMethods) {
+      expect(typeof proto[name], `missing method ${name}`).toBe('function');
+    }
+  });
+
+  it('persists and hydrates SceneLightData via LightManager and cleans up on dispose()', () => {
+    const h = createRealHarness();
+    const added = h.engine.addSceneLight('spot');
+    expect(added.kind).toBe('spot');
+    expect(h.engine.getSnapshot().lights).toHaveLength(1);
+    expect(h.engine.getSnapshot().selectedLightId).toBe(added.id);
+
+    const serialized = h.engine.serializeProject();
+    expect(serialized.lights).toHaveLength(1);
+    expect(serialized.lights[0].id).toBe(added.id);
+
+    // Undo/redo addSceneLight
+    h.engine.undo();
+    expect(h.lights.getLights()).toHaveLength(0);
+    h.engine.redo();
+    expect(h.lights.getLights()).toHaveLength(1);
+
+    // Update & delete with undo/redo
+    h.engine.updateSceneLight(added.id, { intensity: 7, color: '#ff8800' });
+    expect(h.lights.getLight(added.id)?.intensity).toBe(7);
+    h.engine.undo();
+    expect(h.lights.getLight(added.id)?.intensity).toBe(added.intensity);
+
+    // Hydrate clears selectedLightId and restores lights from payload
+    const nextProject = createDefaultProject('hydrated');
+    const spot: SceneLightData = {
+      id: 'light-42',
+      name: 'Hero Spot',
+      kind: 'spot',
+      visible: true,
+      position: [1, 4, 2],
+      target: [0, 0, 0],
+      color: '#ffd27d',
+      intensity: 5,
+      distance: 12,
+      castGroundPool: true,
+    };
+    nextProject.lights = [spot];
+    h.engine.hydrateProject(nextProject);
+    expect(h.engine.getSnapshot().selectedLightId).toBeNull();
+    expect(h.engine.getSnapshot().lights).toEqual([spot]);
+
+    h.engine.selectLight('light-42');
+    expect(h.engine.getSnapshot().selectedLightId).toBe('light-42');
+    h.engine.deleteSceneLight('light-42');
+    expect(h.engine.getSnapshot().lights).toHaveLength(0);
+    expect(h.engine.getSnapshot().selectedLightId).toBeNull();
+    h.engine.undo();
+    expect(h.engine.getSnapshot().lights).toHaveLength(1);
+
+    const lightDisposeSpy = vi.spyOn(h.lights, 'dispose');
+    const geoDisposeSpy = vi.spyOn(h.raw.liquifyCursorGeo as THREE.BufferGeometry, 'dispose');
+    const matDisposeSpy = vi.spyOn(h.raw.liquifyCursorMat as THREE.Material, 'dispose');
+    h.engine.dispose();
+    expect(lightDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(geoDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(matDisposeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes camera.matrixWorld right/up vectors to flipSelected and emits toast events', () => {
+    const h = createRealHarness();
+    const toasts: string[] = [];
+    h.events.on('toast', ({ message }) => toasts.push(message));
+
+    const s1 = makeStroke('stroke-1', 0, 0);
+    const s2 = makeStroke('stroke-2', 0, 1);
+    h.strokes.set(s1.id, s1);
+    h.strokes.set(s2.id, s2);
+    h.tools.setSelection([s1.id, s2.id]);
+
+    const flipSpy = vi.spyOn(h.tools, 'flipSelected');
+    h.engine.flipSelected('x');
+    const expectedRight = new THREE.Vector3()
+      .setFromMatrixColumn(h.camera.matrixWorld, 0)
+      .normalize();
+    const expectedUp = new THREE.Vector3()
+      .setFromMatrixColumn(h.camera.matrixWorld, 1)
+      .normalize();
+
+    expect(flipSpy).toHaveBeenCalledTimes(1);
+    const [axis, rightVec, upVec] = flipSpy.mock.calls[0];
+    expect(axis).toBe('x');
+    expect(rightVec?.[0]).toBeCloseTo(expectedRight.x, 5);
+    expect(rightVec?.[1]).toBeCloseTo(expectedRight.y, 5);
+    expect(rightVec?.[2]).toBeCloseTo(expectedRight.z, 5);
+    expect(upVec?.[0]).toBeCloseTo(expectedUp.x, 5);
+    expect(upVec?.[1]).toBeCloseTo(expectedUp.y, 5);
+    expect(upVec?.[2]).toBeCloseTo(expectedUp.z, 5);
+
+    h.engine.copySelected();
+    h.engine.duplicateSelected();
+    h.engine.pasteClipboard();
+
+    expect(toasts.length).toBeGreaterThanOrEqual(4);
+    expect(toasts.some((m) => m.includes('copied'))).toBe(true);
+    expect(toasts.some((m) => m.includes('duplicated'))).toBe(true);
+    expect(toasts.some((m) => m.includes('pasted'))).toBe(true);
+  });
+
+  it('creates undoable loft, bend, and revolve guides and enforces Active Drawing Surface rule', () => {
+    const h = createRealHarness();
+    const toasts: string[] = [];
+    h.events.on('toast', ({ message }) => toasts.push(message));
+
+    const canvas = h.canvases.createViewAlignedCanvas(h.camera, new THREE.Vector3(0, 0, 0));
+    expect(h.canvases.getActiveCanvasId()).toBe(canvas.id);
+
+    const s1 = makeStroke('s-1', 0, 0);
+    const s2 = makeStroke('s-2', 0, 1.5);
+    h.strokes.set(s1.id, s1);
+    h.strokes.set(s2.id, s2);
+    h.tools.setSelection([s1.id, s2.id]);
+
+    expect(h.engine.createLoftFromSelectedStrokes(0.6)).toBe(true);
+    expect(h.canvases.getActiveCanvasId()).toBeNull();
+    const loftGuide = h.guides.getGuides().find((g) => g.type === 'loft');
+    expect(loftGuide).toBeDefined();
+    expect(toasts).toContain('Loft guide created');
+
+    h.engine.setGuideLoftTension(loftGuide!.id, 0.9);
+    expect(h.guides.getGuide(loftGuide!.id)?.loftTension).toBeCloseTo(0.9, 4);
+    h.engine.undo();
+    expect(h.guides.getGuide(loftGuide!.id)?.loftTension).toBeCloseTo(0.6, 4);
+    h.engine.undo();
+    expect(h.guides.getGuides()).toHaveLength(0);
+    expect(h.canvases.getActiveCanvasId()).toBe(canvas.id);
+
+    // Revolve 1 selected stroke
+    h.tools.setSelection([s1.id]);
+    expect(h.engine.revolveSelectedStroke(24)).toBe(true);
+    expect(h.guides.getGuides()).toHaveLength(1);
+    expect(h.canvases.getActiveCanvasId()).toBeNull();
+    expect(toasts).toContain('Revolve guide created');
+
+    // Bend primitive plane guide
+    h.engine.addPrimitiveGuide('plane');
+    const planeGuide = h.guides.getGuides().find((g) => g.type === 'primitive');
+    expect(planeGuide).toBeDefined();
+    h.engine.bendGuide(planeGuide!.id, Math.PI / 4, 'y');
+    expect(h.guides.getGuide(planeGuide!.id)?.type).toBe('bent');
+    expect(h.guides.getGuide(planeGuide!.id)?.bendAngle).toBeCloseTo(Math.PI / 4, 4);
+    h.engine.undo();
+    expect(h.guides.getGuide(planeGuide!.id)?.type).toBe('primitive');
+  });
+
+  it('clamps liquify settings, scales brush cursor, and hides cursor / finalizes session on tool switch', () => {
+    const h = createRealHarness();
+    h.engine.setTool('liquify');
+    h.engine.setLiquifyMode('comb');
+    h.engine.setLiquifyRadius(99);
+    h.engine.setLiquifyStrength(0.001);
+
+    const snap = h.engine.getSnapshot();
+    expect(snap.liquifyMode).toBe('comb');
+    expect(snap.liquifyRadius).toBe(3.0);
+    expect(snap.liquifyStrength).toBe(0.05);
+    expect(h.liquifyCursorMesh.scale.x).toBe(3.0);
+
+    // Simulate active drag session then switch tool
+    h.liquifyCursorMesh.visible = true;
+    h.raw.liquifyActive = true;
+    h.tools.beginLiquifySession();
+    const commitSpy = vi.spyOn(h.tools, 'commitLiquifySession');
+
+    h.engine.setTool('draw');
+    expect(commitSpy).toHaveBeenCalledTimes(1);
+    expect(h.raw.liquifyActive).toBe(false);
+    expect(h.liquifyCursorMesh.visible).toBe(false);
+  });
+
+  it('wires hinged canvas presets/angles with undo and bookmark hinge snapshot forwarding', () => {
+    const h = createRealHarness();
+    const canvas = h.canvases.createViewAlignedCanvas(h.camera, new THREE.Vector3(0, 0, 0));
+
+    h.engine.setCanvasHingePreset(canvas.id, 'left');
+    expect(h.canvases.getCanvas(canvas.id)?.hinge?.enabled).toBe(true);
+
+    h.engine.setCanvasHingeAngle(canvas.id, Math.PI / 3);
+    expect(h.canvases.getCanvas(canvas.id)?.hinge?.angle).toBeCloseTo(Math.PI / 3, 4);
+
+    h.engine.captureBookmark('Open Door', true);
+    const bm = h.bookmarks.getBookmarks()[0];
+    expect(bm.hingeAngles?.[canvas.id]).toBeCloseTo(Math.PI / 3, 4);
+
+    h.engine.undo();
+    expect(h.canvases.getCanvas(canvas.id)?.hinge?.angle).toBeCloseTo(0, 4);
+
+    const flySpy = vi.spyOn(h.bookmarks, 'flyToBookmark');
+    h.engine.flyToBookmark(bm.id);
+    expect(flySpy).toHaveBeenCalledWith(
+      bm.id,
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ [canvas.id]: 0 }),
+    );
+  });
+
+  it('forwards Airbreath DoF and Pixelation settings to PostProcessingPipeline', () => {
+    const h = createRealHarness();
+    h.engine.updateEnvironment({
+      dofEnabled: true,
+      dofFocus: 8.5,
+      dofAperture: 0.012,
+      pixelateEnabled: true,
+      pixelateSize: 6,
+    });
+    expect(h.postProcessing.setConfig).toHaveBeenCalledWith(
+      expect.objectContaining({
+        dofEnabled: true,
+        dofFocus: 8.5,
+        dofAperture: 0.012,
+        pixelateEnabled: true,
+        pixelateSize: 6,
+      }),
+    );
+  });
+
+  it('drives turntable recordVideo, hides light/overlay objects, suppresses Context Fade, and restores state', async () => {
+    const h = createRealHarness();
+    const light = h.engine.addSceneLight('point');
+    const lightOverlays = h.lights.getOverlayObjects();
+    expect(lightOverlays.length).toBeGreaterThan(0);
+
+    const prevCanvas = h.raw.renderer as { domElement: HTMLCanvasElement };
+    const fakeStream = { getTracks: () => [{ stop: vi.fn() }] } as unknown as MediaStream;
+    (prevCanvas.domElement as unknown as { captureStream: () => MediaStream }).captureStream =
+      vi.fn(() => fakeStream);
+
+    class FakeMediaRecorder {
+      static isTypeSupported = () => true;
+      state: 'inactive' | 'recording' = 'inactive';
+      mimeType = 'video/webm';
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start() {
+        this.state = 'recording';
+      }
+      stop() {
+        this.state = 'inactive';
+        this.ondataavailable?.({ data: new Blob(['abc'], { type: 'video/webm' }) });
+        this.onstop?.();
+      }
+    }
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+
+    const syncSpy = vi.spyOn(h.raw as { syncArtworkRenderStates: (v: boolean) => void }, 'syncArtworkRenderStates');
+    let sawHiddenLightOverlay = false;
+    h.postProcessing.render.mockImplementation(() => {
+      if (lightOverlays.every((o) => !o.visible) && !h.overlaysRoot.visible) {
+        sawHiddenLightOverlay = true;
+      }
+    });
+
+    const initialAzimuth = h.cameraRig.getState().azimuth;
+    try {
+      const blob = await h.engine.recordVideo({ mode: 'turntable', fps: 10, durationSec: 0.2 });
+      expect(blob.size).toBeGreaterThan(0);
+      expect(sawHiddenLightOverlay).toBe(true);
+      expect(syncSpy).toHaveBeenCalledWith(true);
+      expect(lightOverlays.every((o) => o.visible)).toBe(true);
+      expect(h.overlaysRoot.visible).toBe(true);
+      expect(h.cameraRig.getState().azimuth).toBeCloseTo(initialAzimuth, 5);
+      expect(h.raw.videoRecordingActive).toBe(false);
+      expect(h.lights.getLight(light.id)).toBeDefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('drives sequence recordVideo with transient lighting and hinge angles while keeping Context Fade suppressed', async () => {
+    const h = createRealHarness();
+    const canvas = h.canvases.createViewAlignedCanvas(h.camera, new THREE.Vector3(0, 0, 0));
+    h.engine.setCanvasHingePreset(canvas.id, 'left');
+    h.engine.setCanvasHingeAngle(canvas.id, 0);
+    h.engine.captureBookmark('Closed', true);
+
+    h.cameraRig.setState({
+      target: [0, 0, 0],
+      azimuth: 1.2,
+      polar: Math.PI / 3,
+      distance: 9,
+      fov: 37.8493,
+    });
+    h.engine.setCanvasHingeAngle(canvas.id, Math.PI / 2);
+    h.engine.updateEnvironment({ backgroundColor: '#111827' });
+    h.engine.captureBookmark('Open', true);
+    h.bookmarks.updateBookmark(h.bookmarks.getBookmarks()[1].id, { transitionMs: 120 });
+
+    const prevCanvas = h.raw.renderer as { domElement: HTMLCanvasElement };
+    const fakeStream = { getTracks: () => [{ stop: vi.fn() }] } as unknown as MediaStream;
+    (prevCanvas.domElement as unknown as { captureStream: () => MediaStream }).captureStream =
+      vi.fn(() => fakeStream);
+
+    class FakeMediaRecorder {
+      static isTypeSupported = () => true;
+      state: 'inactive' | 'recording' = 'inactive';
+      mimeType = 'video/webm';
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start() {
+        this.state = 'recording';
+      }
+      stop() {
+        this.state = 'inactive';
+        this.ondataavailable?.({ data: new Blob(['seq'], { type: 'video/webm' }) });
+        this.onstop?.();
+      }
+    }
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+
+    const syncSpy = vi.spyOn(
+      h.raw as { syncArtworkRenderStates: (v: boolean) => void },
+      'syncArtworkRenderStates',
+    );
+    const hingeSpy = vi.spyOn(h.canvases, 'applyTransientHingeAngles');
+    const savedAzimuth = h.cameraRig.getState().azimuth;
+
+    try {
+      const blob = await h.engine.recordVideo({ mode: 'sequence', fps: 20, durationSec: 0.3 });
+      expect(blob.size).toBeGreaterThan(0);
+      expect(hingeSpy).toHaveBeenCalled();
+      expect(syncSpy).toHaveBeenCalledWith(true);
+      // Camera and overlays restored cleanly in finally.
+      expect(h.cameraRig.getState().azimuth).toBeCloseTo(savedAzimuth, 5);
+      expect(h.overlaysRoot.visible).toBe(true);
+      expect(h.raw.videoRecordingActive).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('cancels active liquify session and hides cursor on pointercancel and blur', () => {
+    const h = createRealHarness();
+    const s = makeStroke('liq-1', 0, 0);
+    h.strokes.set(s.id, s);
+    h.engine.setTool('liquify');
+
+    const cancelSpy = vi.spyOn(h.tools, 'cancelLiquifySession');
+    h.raw.liquifyActive = true;
+    h.raw.liquifyLastPoint = [0, 0, 0];
+    h.liquifyCursorMesh.visible = true;
+    h.tools.beginLiquifySession();
+
+    (h.raw.handleCanvasPointerCancel as () => void).call(h.engine);
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(h.raw.liquifyActive).toBe(false);
+    expect(h.liquifyCursorMesh.visible).toBe(false);
+
+    h.raw.liquifyActive = true;
+    h.raw.liquifyLastPoint = [0, 0, 0];
+    h.liquifyCursorMesh.visible = true;
+    h.tools.beginLiquifySession();
+
+    (h.raw.handleWindowBlur as () => void).call(h.engine);
+    expect(cancelSpy).toHaveBeenCalledTimes(2);
+    expect(h.raw.liquifyActive).toBe(false);
+    expect(h.liquifyCursorMesh.visible).toBe(false);
+  });
+
+  it('moves selected light via joystick transform with undo/redo', () => {
+    const h = createRealHarness();
+    const light = h.engine.addSceneLight('point');
+    const beforePos = [...light.position] as [number, number, number];
+
+    h.engine.beginJoystickTransform();
+    h.engine.applyJoystickTransform(1.5, 0, 0);
+    h.engine.endJoystickTransform();
+
+    const afterPos = h.lights.getLight(light.id)!.position;
+    expect(
+      Math.hypot(
+        afterPos[0] - beforePos[0],
+        afterPos[1] - beforePos[1],
+        afterPos[2] - beforePos[2],
+      ),
+    ).toBeCloseTo(1.5, 4);
+
+    h.engine.undo();
+    const undonePos = h.lights.getLight(light.id)!.position;
+    expect(undonePos[0]).toBeCloseTo(beforePos[0], 4);
+    expect(undonePos[1]).toBeCloseTo(beforePos[1], 4);
+    expect(undonePos[2]).toBeCloseTo(beforePos[2], 4);
+
+    h.engine.redo();
+    const redonePos = h.lights.getLight(light.id)!.position;
+    expect(redonePos[0]).toBeCloseTo(afterPos[0], 4);
+  });
+});
