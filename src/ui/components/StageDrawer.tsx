@@ -57,7 +57,7 @@ export function StageDrawer() {
   return (
     <aside
       aria-label="Stage panel"
-      className="studio-popover fixed bottom-20 right-3 top-[68px] z-20 flex w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-[22px] sm:right-4"
+      className="studio-popover fixed bottom-20 right-3 top-[68px] z-20 flex w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-[22px] sm:bottom-[124px] sm:right-4"
     >
       {/* Header with Groups & Environment tabs ONLY (no Resource tab in Phase 1) */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--studio-divider)] px-2.5 py-2">
@@ -150,10 +150,10 @@ export function StageDrawer() {
                     {/* Color dot */}
                     <label
                       title={`Color for ${group.name}`}
-                      className="relative flex h-10 w-7 shrink-0 cursor-pointer items-center justify-center"
+                      className="relative flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-[var(--studio-hover)]"
                     >
                       <span
-                        className="h-3 w-3 rounded-full border border-black/15"
+                        className="h-3.5 w-3.5 rounded-full border border-black/15"
                         style={{ backgroundColor: group.color }}
                       />
                       <input
@@ -181,7 +181,7 @@ export function StageDrawer() {
                             setEditingGroupId(null);
                           }
                         }}
-                        className="h-9 min-w-0 flex-1 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 text-[12px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--studio-ring)]"
+                        className="h-10 min-w-0 flex-1 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 text-[12px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--studio-ring)]"
                       />
                     ) : (
                       <button

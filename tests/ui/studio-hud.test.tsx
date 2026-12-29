@@ -233,6 +233,97 @@ describe('Studio HUD & Zustand bridge', () => {
     expect(engine.restyleSelected).toHaveBeenCalledWith({ materialPatch: { pattern: 'dot' } });
   });
 
+  it('commits a single restyleSelected call after continuous SV pad and pattern slider drags', () => {
+    const { engine } = createMockEngine({ selectedStrokeIds: ['stroke-1'] });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    act(() => {
+      useGuratStore.getState().setOpenPopover('color');
+    });
+    render(<ColorMaterialPopover />);
+
+    const restyleMock = engine.restyleSelected as ReturnType<typeof vi.fn>;
+    const setMaterialMock = engine.setMaterialConfig as ReturnType<typeof vi.fn>;
+
+    // Discrete pattern select -> Dot
+    fireEvent.click(screen.getByRole('button', { name: /^Dot$/i }));
+    expect(restyleMock).toHaveBeenCalledTimes(1);
+    restyleMock.mockClear();
+    setMaterialMock.mockClear();
+
+    // Continuous SV pad drag (pointerDown + multiple pointerMoves + pointerUp)
+    const svPad = screen.getByLabelText(/saturation and brightness picker/i);
+    fireEvent.pointerDown(svPad, { pointerId: 7, clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(svPad, { pointerId: 7, clientX: 40, clientY: 30 });
+    fireEvent.pointerMove(svPad, { pointerId: 7, clientX: 60, clientY: 50 });
+    expect(setMaterialMock).toHaveBeenCalledTimes(3);
+    expect(restyleMock).toHaveBeenCalledTimes(0);
+
+    fireEvent.pointerUp(svPad, { pointerId: 7, clientX: 60, clientY: 50 });
+    expect(restyleMock).toHaveBeenCalledTimes(1);
+    restyleMock.mockClear();
+    setMaterialMock.mockClear();
+
+    // Continuous pattern slider drag (multiple changes + pointerUp)
+    const intensitySlider = screen.getByLabelText(/intensity/i);
+    fireEvent.change(intensitySlider, { target: { value: '0.2' } });
+    fireEvent.change(intensitySlider, { target: { value: '0.45' } });
+    fireEvent.change(intensitySlider, { target: { value: '0.8' } });
+    expect(setMaterialMock).toHaveBeenCalledTimes(3);
+    expect(restyleMock).toHaveBeenCalledTimes(0);
+
+    fireEvent.pointerUp(intensitySlider);
+    expect(restyleMock).toHaveBeenCalledTimes(1);
+    expect(restyleMock).toHaveBeenLastCalledWith({
+      materialPatch: { patternIntensity: 0.8 },
+    });
+
+    // Swatch touch targets >= 40px classes
+    const firstSwatch = screen.getByRole('button', { name: 'Color #14161a' });
+    expect(firstSwatch.className).toContain('h-10');
+    expect(firstSwatch.className).toContain('min-w-10');
+  });
+
+  it('StageDrawer clears CameraCubeWidget on sm+ viewports and enforces 40px group targets', () => {
+    const { engine } = createMockEngine();
+    detach = useGuratStore.getState().attachEngine(engine);
+    useGuratStore.getState().setStageOpen(true);
+
+    render(<StageDrawer />);
+    const drawer = screen.getByLabelText(/stage panel/i);
+    expect(drawer.className).toContain('sm:bottom-[124px]');
+
+    const colorInput = screen.getByLabelText(/color for group 1/i);
+    const colorLabel = colorInput.closest('label');
+    expect(colorLabel?.className).toContain('h-10');
+    expect(colorLabel?.className).toContain('w-10');
+
+    // Inline rename input uses h-10
+    fireEvent.doubleClick(screen.getByRole('button', { name: 'Group 1' }));
+    const renameInput = screen.getByLabelText(/rename group 1/i);
+    expect(renameInput.className).toContain('h-10');
+  });
+
+  it('BottomContextDock anchors popovers to outer pill and BrushSidebar scrolls on short viewports', () => {
+    const { engine } = createMockEngine({ selectedStrokeIds: [] });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    render(
+      <>
+        <BrushSidebar />
+        <BottomContextDock />
+      </>,
+    );
+
+    const sidebar = screen.getByLabelText(/brush controls/i).firstElementChild;
+    expect(sidebar?.className).toContain('overflow-y-auto');
+    expect(sidebar?.className).toContain('max-h-[calc(100vh-140px)]');
+
+    fireEvent.click(screen.getByRole('button', { name: /primitives/i }));
+    const primitivesMenu = screen.getByRole('menu', { name: /primitive 3d guides/i });
+    expect(primitivesMenu.parentElement?.className).toContain('studio-pill');
+  });
+
   it('StageDrawer renders Groups and Environment tabs only, with no Resource tab', () => {
     const { engine } = createMockEngine();
     detach = useGuratStore.getState().attachEngine(engine);

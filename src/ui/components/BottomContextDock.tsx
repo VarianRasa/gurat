@@ -343,7 +343,7 @@ export function BottomContextDock() {
       aria-label="3D Guide controls"
       className="pointer-events-none fixed inset-x-0 bottom-4 z-20 flex items-center justify-center gap-2 px-3"
     >
-      <div className="studio-pill pointer-events-auto relative flex items-center gap-0.5 rounded-full px-1.5 py-1">
+      <div className="studio-pill pointer-events-auto relative flex max-w-[calc(100vw-24px)] items-center gap-0.5 rounded-full px-1.5 py-1">
         {/* Draw 3D Guide */}
         <button
           type="button"
@@ -359,46 +359,44 @@ export function BottomContextDock() {
           <span className="hidden sm:inline">Draw 3D Guide</span>
         </button>
 
-        {/* Primitives popover trigger */}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => togglePopover('primitives')}
-            aria-label="Primitives"
-            aria-expanded={openPopover === 'primitives'}
-            title="Add Primitive 3D Guide"
-            className={`studio-btn gap-1.5 px-2.5 text-[12px] font-medium tracking-tight ${
-              openPopover === 'primitives' ? 'studio-btn-active' : ''
-            }`}
-          >
-            <Box className="h-4 w-4 shrink-0" strokeWidth={1.7} />
-            <span className="hidden md:inline">Primitives</span>
-          </button>
+        {/* Primitives popover trigger (popover anchors to outer .studio-pill) */}
+        <button
+          type="button"
+          onClick={() => togglePopover('primitives')}
+          aria-label="Primitives"
+          aria-expanded={openPopover === 'primitives'}
+          title="Add Primitive 3D Guide"
+          className={`studio-btn gap-1.5 px-2.5 text-[12px] font-medium tracking-tight ${
+            openPopover === 'primitives' ? 'studio-btn-active' : ''
+          }`}
+        >
+          <Box className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+          <span className="hidden md:inline">Primitives</span>
+        </button>
 
-          {openPopover === 'primitives' ? (
-            <div
-              role="menu"
-              aria-label="Primitive 3D Guides"
-              className="studio-popover absolute bottom-full left-1/2 mb-2.5 grid w-[228px] -translate-x-1/2 grid-cols-3 gap-1.5 rounded-2xl p-2"
-            >
-              {PRIMITIVES.map((item) => (
-                <button
-                  key={item.kind}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    engine?.addPrimitiveGuide(item.kind);
-                    setOpenPopover('none');
-                  }}
-                  className="studio-chip flex-col gap-1 py-2 text-[10.5px]"
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                </button>
-              ))}
-            </div>
-          ) : null}
-        </div>
+        {openPopover === 'primitives' ? (
+          <div
+            role="menu"
+            aria-label="Primitive 3D Guides"
+            className="studio-popover absolute bottom-full left-1/2 mb-2.5 grid w-[min(228px,calc(100vw-24px))] -translate-x-1/2 grid-cols-3 gap-1.5 rounded-2xl p-2"
+          >
+            {PRIMITIVES.map((item) => (
+              <button
+                key={item.kind}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  engine?.addPrimitiveGuide(item.kind);
+                  setOpenPopover('none');
+                }}
+                className="studio-chip flex-col gap-1 py-2 text-[10.5px]"
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
 
         {/* Ground / View plane switch */}
         <button
@@ -420,125 +418,123 @@ export function BottomContextDock() {
           </span>
         </button>
 
-        {/* Saved Guides popover trigger */}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => togglePopover('saved-guides')}
-            aria-label="Saved Guides"
-            aria-expanded={openPopover === 'saved-guides'}
-            title="Saved 3D Guides"
-            className={`studio-btn gap-1 px-2.5 text-[12px] font-medium tracking-tight ${
-              openPopover === 'saved-guides' ? 'studio-btn-active' : ''
-            }`}
-          >
-            <Bookmark className="h-4 w-4 shrink-0" strokeWidth={1.7} />
-            {snapshot.guides.length > 0 ? (
-              <span className="tabular-nums text-[11px] opacity-80">
-                {snapshot.guides.length}
-              </span>
-            ) : null}
-          </button>
-
-          {openPopover === 'saved-guides' ? (
-            <div
-              aria-label="Saved Guides list"
-              className="studio-popover studio-scrollbar absolute bottom-full left-1/2 mb-2.5 flex max-h-[280px] w-[min(300px,calc(100vw-32px))] -translate-x-1/2 flex-col gap-1 overflow-y-auto rounded-2xl p-2"
-            >
-              <div className="flex items-center justify-between px-2 py-1">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
-                  Saved Guides
-                </span>
-                {snapshot.activeGuideId !== null ? (
-                  <button
-                    type="button"
-                    onClick={() => engine?.setActiveGuide(null)}
-                    className="min-h-10 px-2 text-[11px] font-medium text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]"
-                  >
-                    Use plane
-                  </button>
-                ) : null}
-              </div>
-
-              {snapshot.guides.length === 0 ? (
-                <p className="px-2 py-4 text-center text-[11.5px] text-[var(--studio-fg-muted)]">
-                  No 3D guides yet. Draw one or insert a primitive.
-                </p>
-              ) : (
-                snapshot.guides.map((guide) => {
-                  const isActive = snapshot.activeGuideId === guide.id;
-                  return (
-                    <div
-                      key={guide.id}
-                      className={`flex items-center gap-1 rounded-xl border px-1.5 py-1 transition-colors ${
-                        isActive
-                          ? 'border-[var(--studio-active-bg)] bg-[var(--studio-surface-subtle)]'
-                          : 'border-transparent hover:bg-[var(--studio-hover)]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => engine?.setActiveGuide(isActive ? null : guide.id)}
-                        className="flex min-h-10 min-w-0 flex-1 items-center gap-2 px-1.5 text-left"
-                      >
-                        <span
-                          className={`h-2 w-2 shrink-0 rounded-full ${
-                            isActive
-                              ? 'bg-[var(--studio-accent)]'
-                              : 'bg-[var(--studio-track)]'
-                          }`}
-                        />
-                        <span className="truncate text-[12px] font-medium">
-                          {guide.name}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => engine?.setGuideVisible(guide.id, !guide.visible)}
-                        aria-label={`${guide.visible ? 'Hide' : 'Show'} ${guide.name}`}
-                        className="studio-btn h-10 w-10"
-                      >
-                        {guide.visible ? (
-                          <Eye className="h-3.5 w-3.5" strokeWidth={1.7} />
-                        ) : (
-                          <EyeOff className="h-3.5 w-3.5 opacity-50" strokeWidth={1.7} />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          engine?.selectGuideForTransform(guide.id);
-                          setOpenPopover('none');
-                        }}
-                        aria-label={`Transform ${guide.name}`}
-                        title="Transform guide"
-                        className="studio-btn h-10 w-10"
-                      >
-                        <Move className="h-3.5 w-3.5" strokeWidth={1.7} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => engine?.duplicateGuide(guide.id)}
-                        aria-label={`Duplicate ${guide.name}`}
-                        className="studio-btn h-10 w-10"
-                      >
-                        <Copy className="h-3.5 w-3.5" strokeWidth={1.7} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => engine?.deleteGuide(guide.id)}
-                        aria-label={`Delete ${guide.name}`}
-                        className="studio-btn studio-btn-danger h-10 w-10"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
-                      </button>
-                    </div>
-                  );
-                })
-              )}
-            </div>
+        {/* Saved Guides popover trigger (popover anchors to outer .studio-pill) */}
+        <button
+          type="button"
+          onClick={() => togglePopover('saved-guides')}
+          aria-label="Saved Guides"
+          aria-expanded={openPopover === 'saved-guides'}
+          title="Saved 3D Guides"
+          className={`studio-btn gap-1 px-2.5 text-[12px] font-medium tracking-tight ${
+            openPopover === 'saved-guides' ? 'studio-btn-active' : ''
+          }`}
+        >
+          <Bookmark className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+          {snapshot.guides.length > 0 ? (
+            <span className="tabular-nums text-[11px] opacity-80">
+              {snapshot.guides.length}
+            </span>
           ) : null}
-        </div>
+        </button>
+
+        {openPopover === 'saved-guides' ? (
+          <div
+            aria-label="Saved Guides list"
+            className="studio-popover studio-scrollbar absolute bottom-full left-1/2 mb-2.5 flex max-h-[280px] w-[min(300px,calc(100vw-24px))] -translate-x-1/2 flex-col gap-1 overflow-y-auto rounded-2xl p-2"
+          >
+            <div className="flex items-center justify-between px-2 py-1">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                Saved Guides
+              </span>
+              {snapshot.activeGuideId !== null ? (
+                <button
+                  type="button"
+                  onClick={() => engine?.setActiveGuide(null)}
+                  className="min-h-10 px-2 text-[11px] font-medium text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]"
+                >
+                  Use plane
+                </button>
+              ) : null}
+            </div>
+
+            {snapshot.guides.length === 0 ? (
+              <p className="px-2 py-4 text-center text-[11.5px] text-[var(--studio-fg-muted)]">
+                No 3D guides yet. Draw one or insert a primitive.
+              </p>
+            ) : (
+              snapshot.guides.map((guide) => {
+                const isActive = snapshot.activeGuideId === guide.id;
+                return (
+                  <div
+                    key={guide.id}
+                    className={`flex items-center gap-1 rounded-xl border px-1.5 py-1 transition-colors ${
+                      isActive
+                        ? 'border-[var(--studio-active-bg)] bg-[var(--studio-surface-subtle)]'
+                        : 'border-transparent hover:bg-[var(--studio-hover)]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => engine?.setActiveGuide(isActive ? null : guide.id)}
+                      className="flex min-h-10 min-w-0 flex-1 items-center gap-2 px-1.5 text-left"
+                    >
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${
+                          isActive
+                            ? 'bg-[var(--studio-accent)]'
+                            : 'bg-[var(--studio-track)]'
+                        }`}
+                      />
+                      <span className="truncate text-[12px] font-medium">
+                        {guide.name}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => engine?.setGuideVisible(guide.id, !guide.visible)}
+                      aria-label={`${guide.visible ? 'Hide' : 'Show'} ${guide.name}`}
+                      className="studio-btn h-10 w-10"
+                    >
+                      {guide.visible ? (
+                        <Eye className="h-3.5 w-3.5" strokeWidth={1.7} />
+                      ) : (
+                        <EyeOff className="h-3.5 w-3.5 opacity-50" strokeWidth={1.7} />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        engine?.selectGuideForTransform(guide.id);
+                        setOpenPopover('none');
+                      }}
+                      aria-label={`Transform ${guide.name}`}
+                      title="Transform guide"
+                      className="studio-btn h-10 w-10"
+                    >
+                      <Move className="h-3.5 w-3.5" strokeWidth={1.7} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => engine?.duplicateGuide(guide.id)}
+                      aria-label={`Duplicate ${guide.name}`}
+                      className="studio-btn h-10 w-10"
+                    >
+                      <Copy className="h-3.5 w-3.5" strokeWidth={1.7} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => engine?.deleteGuide(guide.id)}
+                      aria-label={`Delete ${guide.name}`}
+                      className="studio-btn studio-btn-danger h-10 w-10"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        ) : null}
 
         <span className="studio-divider-y mx-0.5" aria-hidden="true" />
 

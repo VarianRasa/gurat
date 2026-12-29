@@ -184,11 +184,17 @@
   .studio-slider {
     -webkit-appearance: none;
     appearance: none;
+    height: 2.5rem;
+    min-height: 2.5rem;
+    background: transparent;
+    outline: none;
+    cursor: pointer;
+  }
+
+  .studio-slider::-webkit-slider-runnable-track {
     height: 4px;
     border-radius: 9999px;
     background: var(--studio-track);
-    outline: none;
-    cursor: pointer;
   }
 
   .studio-slider::-webkit-slider-thumb {
@@ -196,6 +202,7 @@
     appearance: none;
     width: 16px;
     height: 16px;
+    margin-top: -6px;
     border-radius: 9999px;
     background: var(--studio-active-bg);
     border: 2px solid var(--studio-surface-elevated);
@@ -205,6 +212,12 @@
 
   .studio-slider::-webkit-slider-thumb:hover {
     transform: scale(1.1);
+  }
+
+  .studio-slider::-moz-range-track {
+    height: 4px;
+    border-radius: 9999px;
+    background: var(--studio-track);
   }
 
   .studio-slider::-moz-range-thumb {
@@ -220,6 +233,49 @@
   .studio-slider:disabled {
     opacity: 0.35;
     cursor: not-allowed;
+  }
+
+  .studio-hue-slider {
+    -webkit-appearance: none;
+    appearance: none;
+    height: 2.5rem;
+    min-height: 2.5rem;
+    background: transparent;
+    outline: none;
+    cursor: pointer;
+  }
+
+  .studio-hue-slider::-webkit-slider-runnable-track {
+    height: 12px;
+    border-radius: 9999px;
+    background: transparent;
+  }
+
+  .studio-hue-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 18px;
+    height: 18px;
+    margin-top: -3px;
+    border-radius: 9999px;
+    background: #ffffff;
+    border: 2px solid var(--studio-active-bg);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  }
+
+  .studio-hue-slider::-moz-range-track {
+    height: 12px;
+    border-radius: 9999px;
+    background: transparent;
+  }
+
+  .studio-hue-slider::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+    border-radius: 9999px;
+    background: #ffffff;
+    border: 2px solid var(--studio-active-bg);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
   }
 
   .studio-checkerboard {

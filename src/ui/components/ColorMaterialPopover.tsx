@@ -31,12 +31,10 @@ const STUDIO_SWATCHES = [
   '#dc2626',
   '#ea580c',
   '#d97706',
-  '#65a30d',
   '#10b981',
   '#06b6d4',
   '#2563eb',
   '#4f46e5',
-  '#9333ea',
   '#ec4899',
 ];
 
@@ -160,9 +158,21 @@ export function ColorMaterialPopover() {
   const idPrefix = useId();
   const svPadRef = useRef<HTMLDivElement | null>(null);
   const svPointerIdRef = useRef<number | null>(null);
+  const pendingSvColorRef = useRef<string | null>(null);
+  const pendingSliderPatchRef = useRef<Partial<StrokeMaterialConfig> | null>(null);
+  const engineRef = useRef(engine);
+  const selectionCountRef = useRef(snapshot.selectedStrokeIds.length);
 
   const [hexDraft, setHexDraft] = useState(snapshot.material.color);
   const [hue, setHue] = useState(() => hexToHsv(snapshot.material.color).h);
+
+  useEffect(() => {
+    engineRef.current = engine;
+  }, [engine]);
+
+  useEffect(() => {
+    selectionCountRef.current = snapshot.selectedStrokeIds.length;
+  }, [snapshot.selectedStrokeIds.length]);
 
   useEffect(() => {
     setHexDraft(snapshot.material.color);
@@ -171,6 +181,21 @@ export function ColorMaterialPopover() {
       setHue(hsv.h);
     }
   }, [snapshot.material.color]);
+
+  const flushPendingRestyle = () => {
+    const svColor = pendingSvColorRef.current;
+    pendingSvColorRef.current = null;
+    const sliderPatch = pendingSliderPatchRef.current;
+    pendingSliderPatchRef.current = null;
+
+    const merged: Partial<StrokeMaterialConfig> = {
+      ...(sliderPatch ?? {}),
+      ...(svColor !== null ? { color: svColor } : {}),
+    };
+    if (Object.keys(merged).length > 0 && selectionCountRef.current > 0) {
+      engineRef.current?.restyleSelected({ materialPatch: merged });
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -186,6 +211,7 @@ export function ColorMaterialPopover() {
         }
       }
       svPointerIdRef.current = null;
+      flushPendingRestyle();
     };
   }, []);
 
@@ -198,11 +224,39 @@ export function ColorMaterialPopover() {
   const hasPattern = material.pattern !== 'none';
   const angleDeg = Math.round(((material.patternAngle * 180) / Math.PI + 360) % 360);
 
-  const applyMaterialPatch = (patch: Partial<StrokeMaterialConfig>) => {
+  const previewMaterialPatch = (patch: Partial<StrokeMaterialConfig>) => {
+    engine?.setMaterialConfig(patch);
+  };
+
+  const applyDiscreteMaterialPatch = (patch: Partial<StrokeMaterialConfig>) => {
     if (!engine) return;
     engine.setMaterialConfig(patch);
     if (selectionCount > 0) {
       engine.restyleSelected({ materialPatch: patch });
+    }
+  };
+
+  const commitPendingSv = () => {
+    const pendingColor = pendingSvColorRef.current;
+    pendingSvColorRef.current = null;
+    if (pendingColor !== null && selectionCountRef.current > 0) {
+      engineRef.current?.restyleSelected({ materialPatch: { color: pendingColor } });
+    }
+  };
+
+  const queueSliderPatch = (patch: Partial<StrokeMaterialConfig>) => {
+    previewMaterialPatch(patch);
+    pendingSliderPatchRef.current = {
+      ...(pendingSliderPatchRef.current ?? {}),
+      ...patch,
+    };
+  };
+
+  const commitPendingSlider = () => {
+    const pending = pendingSliderPatchRef.current;
+    pendingSliderPatchRef.current = null;
+    if (pending && Object.keys(pending).length > 0 && selectionCountRef.current > 0) {
+      engineRef.current?.restyleSelected({ materialPatch: pending });
     }
   };
 
@@ -212,13 +266,15 @@ export function ColorMaterialPopover() {
     const rect = el.getBoundingClientRect();
     const s = Math.max(0, Math.min(1, (clientX - rect.left) / (rect.width || 1)));
     const v = 1 - Math.max(0, Math.min(1, (clientY - rect.top) / (rect.height || 1)));
-    applyMaterialPatch({ color: hsvToHex(activeHue, s, v) });
+    const nextColor = hsvToHex(activeHue, s, v);
+    pendingSvColorRef.current = nextColor;
+    previewMaterialPatch({ color: nextColor });
   };
 
   return (
     <section
       aria-label="Color & Material"
-      className="studio-popover studio-scrollbar fixed left-[72px] top-1/2 z-30 flex max-h-[calc(100vh-110px)] w-[min(304px,calc(100vw-88px))] -translate-y-1/2 flex-col gap-3 overflow-y-auto rounded-[22px] p-3.5 sm:left-[76px]"
+      className="studio-popover studio-scrollbar fixed left-[72px] top-1/2 z-30 flex max-h-[calc(100vh-110px)] w-[min(308px,calc(100vw-88px))] -translate-y-1/2 flex-col gap-3 overflow-y-auto rounded-[22px] p-3.5 sm:left-[76px]"
     >
       {/* Header */}
       <div className="flex items-center justify-between">
@@ -271,15 +327,18 @@ export function ColorMaterialPopover() {
                   // ignore
                 }
               }
+              commitPendingSv();
             }
           }}
           onPointerCancel={(e) => {
             if (svPointerIdRef.current === e.pointerId) {
               svPointerIdRef.current = null;
+              commitPendingSv();
             }
           }}
           onLostPointerCapture={() => {
             svPointerIdRef.current = null;
+            commitPendingSv();
           }}
           className="relative h-28 w-full cursor-crosshair touch-none overflow-hidden rounded-xl border border-[var(--studio-border)]"
           style={{
@@ -298,24 +357,36 @@ export function ColorMaterialPopover() {
           />
         </div>
 
-        {/* Hue slider */}
-        <input
-          type="range"
-          aria-label="Hue"
-          min={0}
-          max={360}
-          value={Math.round(activeHue)}
-          onChange={(e) => {
-            const nextHue = Number(e.target.value);
-            setHue(nextHue);
-            applyMaterialPatch({ color: hsvToHex(nextHue, hsv.s || 0.75, hsv.v || 0.85) });
-          }}
-          className="h-3 w-full cursor-pointer appearance-none rounded-full border border-[var(--studio-border)]"
-          style={{
-            background:
-              'linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000)',
-          }}
-        />
+        {/* Hue slider with >= 40px vertical touch target */}
+        <div className="relative flex h-10 w-full items-center">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none h-3 w-full rounded-full border border-[var(--studio-border)]"
+            style={{
+              background:
+                'linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000)',
+            }}
+          />
+          <input
+            type="range"
+            aria-label="Hue"
+            min={0}
+            max={360}
+            value={Math.round(activeHue)}
+            onChange={(e) => {
+              const nextHue = Number(e.target.value);
+              setHue(nextHue);
+              queueSliderPatch({
+                color: hsvToHex(nextHue, hsv.s || 0.75, hsv.v || 0.85),
+              });
+            }}
+            onPointerUp={commitPendingSlider}
+            onPointerCancel={commitPendingSlider}
+            onKeyUp={commitPendingSlider}
+            onBlur={commitPendingSlider}
+            className="studio-hue-slider absolute inset-0 w-full"
+          />
+        </div>
 
         {/* Hex + native swatch */}
         <div className="flex items-center gap-2">
@@ -328,7 +399,7 @@ export function ColorMaterialPopover() {
               type="color"
               aria-label="Color picker"
               value={/^#[0-9a-fA-F]{6}$/.test(material.color) ? material.color : '#1e293b'}
-              onChange={(e) => applyMaterialPatch({ color: e.target.value })}
+              onChange={(e) => applyDiscreteMaterialPatch({ color: e.target.value })}
               className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
             />
           </label>
@@ -341,7 +412,7 @@ export function ColorMaterialPopover() {
               setHexDraft(value);
               const normalized = value.startsWith('#') ? value : `#${value}`;
               if (/^#[0-9a-fA-F]{6}$/.test(normalized)) {
-                applyMaterialPatch({ color: normalized.toLowerCase() });
+                applyDiscreteMaterialPatch({ color: normalized.toLowerCase() });
               }
             }}
             onBlur={() => setHexDraft(material.color)}
@@ -349,8 +420,8 @@ export function ColorMaterialPopover() {
           />
         </div>
 
-        {/* Curated palette swatches */}
-        <div className="grid grid-cols-7 gap-1.5 pt-0.5">
+        {/* Curated palette swatches (>= 40x40px touch targets) */}
+        <div className="grid grid-cols-6 gap-1.5 pt-0.5">
           {STUDIO_SWATCHES.map((swatch) => {
             const active = material.color.toLowerCase() === swatch.toLowerCase();
             return (
@@ -358,8 +429,8 @@ export function ColorMaterialPopover() {
                 key={swatch}
                 type="button"
                 aria-label={`Color ${swatch}`}
-                onClick={() => applyMaterialPatch({ color: swatch })}
-                className={`h-8 w-full rounded-lg border transition-transform hover:scale-105 ${
+                onClick={() => applyDiscreteMaterialPatch({ color: swatch })}
+                className={`h-10 w-full min-w-10 rounded-lg border transition-transform hover:scale-105 ${
                   active
                     ? 'scale-105 border-[var(--studio-active-bg)] ring-2 ring-[var(--studio-ring)]'
                     : 'border-[var(--studio-border)]'
@@ -383,7 +454,7 @@ export function ColorMaterialPopover() {
             <button
               key={mode.id}
               type="button"
-              onClick={() => applyMaterialPatch({ mode: mode.id })}
+              onClick={() => applyDiscreteMaterialPatch({ mode: mode.id })}
               aria-pressed={material.mode === mode.id}
               className={`studio-chip ${material.mode === mode.id ? 'studio-chip-active' : ''}`}
             >
@@ -405,7 +476,7 @@ export function ColorMaterialPopover() {
             <button
               key={pat.id}
               type="button"
-              onClick={() => applyMaterialPatch({ pattern: pat.id })}
+              onClick={() => applyDiscreteMaterialPatch({ pattern: pat.id })}
               aria-pressed={material.pattern === pat.id}
               className={`studio-chip flex-col gap-0.5 px-1.5 py-1.5 text-[10.5px] ${
                 material.pattern === pat.id ? 'studio-chip-active' : ''
@@ -417,9 +488,9 @@ export function ColorMaterialPopover() {
           ))}
         </div>
 
-        {/* Live Pattern Sliders */}
-        <div className={`flex flex-col gap-2.5 pt-1 ${hasPattern ? '' : 'opacity-50'}`}>
-          <div className="flex flex-col gap-1">
+        {/* Live Pattern Sliders (preview live, commit single undo entry on release) */}
+        <div className={`flex flex-col gap-1.5 pt-1 ${hasPattern ? '' : 'opacity-50'}`}>
+          <div className="flex flex-col">
             <div className="flex items-center justify-between text-[11px]">
               <label htmlFor={`${idPrefix}-intensity`} className="font-medium">
                 Intensity
@@ -437,13 +508,17 @@ export function ColorMaterialPopover() {
               disabled={!hasPattern}
               value={material.patternIntensity}
               onChange={(e) =>
-                applyMaterialPatch({ patternIntensity: Number(e.target.value) })
+                queueSliderPatch({ patternIntensity: Number(e.target.value) })
               }
+              onPointerUp={commitPendingSlider}
+              onPointerCancel={commitPendingSlider}
+              onKeyUp={commitPendingSlider}
+              onBlur={commitPendingSlider}
               className="studio-slider w-full"
             />
           </div>
 
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col">
             <div className="flex items-center justify-between text-[11px]">
               <label htmlFor={`${idPrefix}-angle`} className="font-medium">
                 Angle
@@ -459,15 +534,19 @@ export function ColorMaterialPopover() {
               disabled={!hasPattern}
               value={angleDeg}
               onChange={(e) =>
-                applyMaterialPatch({
+                queueSliderPatch({
                   patternAngle: (Number(e.target.value) * Math.PI) / 180,
                 })
               }
+              onPointerUp={commitPendingSlider}
+              onPointerCancel={commitPendingSlider}
+              onKeyUp={commitPendingSlider}
+              onBlur={commitPendingSlider}
               className="studio-slider w-full"
             />
           </div>
 
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col">
             <div className="flex items-center justify-between text-[11px]">
               <label htmlFor={`${idPrefix}-contrast`} className="font-medium">
                 Contrast
@@ -485,13 +564,17 @@ export function ColorMaterialPopover() {
               disabled={!hasPattern}
               value={material.patternContrast}
               onChange={(e) =>
-                applyMaterialPatch({ patternContrast: Number(e.target.value) })
+                queueSliderPatch({ patternContrast: Number(e.target.value) })
               }
+              onPointerUp={commitPendingSlider}
+              onPointerCancel={commitPendingSlider}
+              onKeyUp={commitPendingSlider}
+              onBlur={commitPendingSlider}
               className="studio-slider w-full"
             />
           </div>
 
-          <div className="flex flex-col gap-1">
+          <div className="flex flex-col">
             <div className="flex items-center justify-between text-[11px]">
               <label htmlFor={`${idPrefix}-scale`} className="font-medium">
                 Scale
@@ -509,8 +592,12 @@ export function ColorMaterialPopover() {
               disabled={!hasPattern}
               value={material.patternScale}
               onChange={(e) =>
-                applyMaterialPatch({ patternScale: Number(e.target.value) })
+                queueSliderPatch({ patternScale: Number(e.target.value) })
               }
+              onPointerUp={commitPendingSlider}
+              onPointerCancel={commitPendingSlider}
+              onKeyUp={commitPendingSlider}
+              onBlur={commitPendingSlider}
               className="studio-slider w-full"
             />
           </div>

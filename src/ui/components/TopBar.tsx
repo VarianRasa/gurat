@@ -111,9 +111,9 @@ export function TopBar({
   };
 
   return (
-    <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex items-start justify-between gap-3 p-3 sm:p-4">
+    <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-wrap items-start justify-between gap-2 p-3 sm:gap-3 sm:p-4">
       {/* Top-left floating document pill */}
-      <div className="studio-pill pointer-events-auto flex max-w-[calc(100vw-24px)] items-center gap-1 rounded-full px-1.5 py-1">
+      <div className="studio-pill pointer-events-auto flex max-w-full items-center gap-1 rounded-full px-1.5 py-1">
         <button
           type="button"
           onClick={onOpenGallery}
@@ -167,9 +167,9 @@ export function TopBar({
       {/* Top-right floating tool pill bar */}
       <nav
         aria-label="Primary tools"
-        className="pointer-events-auto relative flex flex-wrap items-center justify-end gap-2"
+        className="pointer-events-auto relative flex max-w-full flex-wrap items-center justify-end gap-2"
       >
-        <div className="studio-pill flex items-center gap-0.5 rounded-full px-1.5 py-1">
+        <div className="studio-pill flex max-w-full flex-wrap items-center gap-0.5 rounded-3xl px-1.5 py-1 sm:rounded-full">
           {/* Draw */}
           <button
             type="button"

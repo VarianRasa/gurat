@@ -87,7 +87,7 @@ function VerticalSlider({
   const pct = Math.max(0, Math.min(1, ratio)) * 100;
 
   return (
-    <div className="flex flex-col items-center gap-1">
+    <div className="flex shrink-0 flex-col items-center gap-1">
       <div
         ref={trackRef}
         role="slider"
@@ -203,7 +203,7 @@ export function BrushSidebar() {
       aria-label="Brush controls"
       className="pointer-events-none fixed left-3 top-1/2 z-20 -translate-y-1/2 sm:left-4"
     >
-      <div className="studio-pill pointer-events-auto flex w-[54px] flex-col items-center gap-1.5 rounded-[27px] px-1.5 py-2">
+      <div className="studio-pill studio-scrollbar pointer-events-auto flex max-h-[calc(100vh-140px)] w-[54px] flex-col items-center gap-1.5 overflow-y-auto rounded-[27px] px-1.5 py-2">
         {/* Brush Library trigger */}
         <button
           type="button"
@@ -211,12 +211,12 @@ export function BrushSidebar() {
           aria-label="Brush Library"
           aria-expanded={openPopover === 'brush'}
           title={`${activePreset.name} — Brush Library`}
-          className={`studio-btn ${openPopover === 'brush' ? 'studio-btn-active' : ''}`}
+          className={`studio-btn shrink-0 ${openPopover === 'brush' ? 'studio-btn-active' : ''}`}
         >
           <Brush className="h-[18px] w-[18px]" strokeWidth={1.7} />
         </button>
 
-        <div className="studio-divider-x w-6" aria-hidden="true" />
+        <div className="studio-divider-x w-6 shrink-0" aria-hidden="true" />
 
         {/* Vertical Size slider */}
         <VerticalSlider
@@ -243,7 +243,7 @@ export function BrushSidebar() {
           onChange={(nextRatio) => engine?.setBrushOpacity(nextRatio)}
         />
 
-        <div className="studio-divider-x w-6" aria-hidden="true" />
+        <div className="studio-divider-x w-6 shrink-0" aria-hidden="true" />
 
         {/* Pressure toggle */}
         <button
@@ -252,7 +252,7 @@ export function BrushSidebar() {
           aria-label="Pressure Sensitivity"
           aria-pressed={snapshot.pressureEnabled}
           title={`Pressure Sensitivity: ${snapshot.pressureEnabled ? 'On' : 'Off'}`}
-          className={`studio-btn ${snapshot.pressureEnabled ? 'studio-btn-active' : ''}`}
+          className={`studio-btn shrink-0 ${snapshot.pressureEnabled ? 'studio-btn-active' : ''}`}
         >
           <PenLine className="h-4 w-4" strokeWidth={1.7} />
         </button>
@@ -264,12 +264,12 @@ export function BrushSidebar() {
           aria-label="Stroke Stabilization"
           aria-pressed={isStabilized}
           title={`Stable Strokes: ${Math.round(snapshot.stabilization * 100)}%`}
-          className={`studio-btn relative ${isStabilized ? 'studio-btn-active' : ''}`}
+          className={`studio-btn relative shrink-0 ${isStabilized ? 'studio-btn-active' : ''}`}
         >
           <Activity className="h-4 w-4" strokeWidth={1.7} />
         </button>
 
-        <div className="studio-divider-x w-6" aria-hidden="true" />
+        <div className="studio-divider-x w-6 shrink-0" aria-hidden="true" />
 
         {/* Color & Material swatch trigger */}
         <button
@@ -278,7 +278,7 @@ export function BrushSidebar() {
           aria-label="Color & Material"
           aria-expanded={openPopover === 'color'}
           title={`Color & Material (${snapshot.material.mode})`}
-          className={`studio-btn ${openPopover === 'color' ? 'ring-2 ring-[var(--studio-active-bg)]' : ''}`}
+          className={`studio-btn shrink-0 ${openPopover === 'color' ? 'ring-2 ring-[var(--studio-active-bg)]' : ''}`}
         >
           <span
             className="studio-checkerboard relative h-6 w-6 overflow-hidden rounded-full border border-[var(--studio-border)]"
@@ -296,7 +296,7 @@ export function BrushSidebar() {
           </span>
         </button>
 
-        <div className="studio-divider-x w-6" aria-hidden="true" />
+        <div className="studio-divider-x w-6 shrink-0" aria-hidden="true" />
 
         {/* Undo / Redo */}
         <button
@@ -305,7 +305,7 @@ export function BrushSidebar() {
           onClick={() => engine?.undo()}
           aria-label="Undo"
           title="Undo (Ctrl+Z)"
-          className="studio-btn"
+          className="studio-btn shrink-0"
         >
           <Undo2 className="h-4 w-4" strokeWidth={1.7} />
         </button>
@@ -315,7 +315,7 @@ export function BrushSidebar() {
           onClick={() => engine?.redo()}
           aria-label="Redo"
           title="Redo (Ctrl+Shift+Z)"
-          className="studio-btn"
+          className="studio-btn shrink-0"
         >
           <Redo2 className="h-4 w-4" strokeWidth={1.7} />
         </button>
