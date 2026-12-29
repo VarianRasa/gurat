@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Crop,
   Eye,
@@ -130,10 +131,8 @@ export function CanvasesRail() {
     >
       {/* Expanded thumbnail rail */}
       <div
-        className={`studio-popover pointer-events-auto relative flex min-h-0 w-[148px] shrink-0 flex-col gap-2 rounded-[22px] p-2 ${
-          layersCanvas
-            ? 'max-h-[calc((100vh-var(--gurat-topbar-h,68px)-204px)*0.45)] sm:max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)]'
-            : 'max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)]'
+        className={`studio-popover pointer-events-auto relative max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] min-h-0 w-[148px] shrink-0 flex-col gap-2 rounded-[22px] p-2 ${
+          layersCanvas ? 'hidden sm:flex' : 'flex'
         }`}
       >
         {/* Header */}
@@ -269,9 +268,21 @@ export function CanvasesRail() {
         >
           {/* Canvas header */}
           <div className="flex items-center justify-between gap-1">
-            <div className="flex min-w-0 items-center gap-1.5 pl-0.5">
-              <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--studio-fg-muted)]" strokeWidth={1.75} />
-              <span className="truncate text-[12.5px] font-semibold tracking-tight">
+            <div className="flex min-w-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setLayersCanvasId(null)}
+                aria-label="Back to Canvases"
+                className="studio-btn h-10 shrink-0 gap-1 px-2 text-[11px] font-medium sm:hidden"
+              >
+                <ArrowLeft className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+                <span>Canvases</span>
+              </button>
+              <Layers
+                className="hidden h-3.5 w-3.5 shrink-0 text-[var(--studio-fg-muted)] sm:block"
+                strokeWidth={1.75}
+              />
+              <span className="truncate pl-0.5 text-[12.5px] font-semibold tracking-tight">
                 {layersCanvas.name}
               </span>
             </div>

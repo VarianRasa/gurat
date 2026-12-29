@@ -240,9 +240,15 @@ describe('Phase 2A Studio HUD components', () => {
     fireEvent.click(portalBtn);
     expect(engine.createPortalFrame).toHaveBeenCalledTimes(1);
 
-    // Select canvas card -> opens nested Layers strip
+    // Select canvas card -> opens nested Layers strip (hides rail on <sm with Back button)
     fireEvent.click(screen.getByRole('button', { name: /canvas 1/i }));
     expect(engine.setActiveCanvas).toHaveBeenCalledWith('canvas-1');
+
+    const railCard = screen.getByLabelText(/canvases rail/i).firstElementChild;
+    expect(railCard?.className).toContain('hidden sm:flex');
+    const backBtn = screen.getByRole('button', { name: /back to canvases/i });
+    expect(backBtn.className).toContain('h-10');
+    expect(backBtn.className).toContain('sm:hidden');
 
     // Nested Layers popover shows Ref toggle, Clip to Bounds, Transform, Delete, Opacity
     expect(screen.getByRole('button', { name: /clip to bounds/i })).toBeTruthy();
