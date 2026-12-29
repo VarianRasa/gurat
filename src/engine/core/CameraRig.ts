@@ -3,12 +3,20 @@ import type { CameraState, Vec3 } from './types';
 
 export type ViewPreset = 'home' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
 
+export const SENSOR_HEIGHT_MM = 24;
+
 const MIN_POLAR = 0.04;
 const MAX_POLAR = Math.PI - 0.04;
 const MIN_DISTANCE = 0.5;
 const MAX_DISTANCE = 200;
-const MIN_FOV = 15;
+const MIN_FOV = 10;
 const MAX_FOV = 110;
+const MIN_FOCAL_LENGTH_MM = 18;
+const MAX_FOCAL_LENGTH_MM = 120;
+const MIN_NEAR = 0.015;
+const MAX_NEAR = 0.1;
+const NEAR_DISTANCE_FACTOR = 0.008;
+const NEAR_EPS = 1e-4;
 const ORBIT_SENSITIVITY = 0.0065;
 const ZOOM_SENSITIVITY = 0.002;
 const DEFAULT_PAN_SCALE = 0.0018;
@@ -39,6 +47,23 @@ function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
+function computeNearPlane(distance: number): number {
+  return clamp(distance * NEAR_DISTANCE_FACTOR, MIN_NEAR, MAX_NEAR);
+}
+
+export function fovToFocalLengthMm(fovDeg: number): number {
+  const safeFov = clamp(finiteOr(fovDeg, HOME_FOV), 1, 179);
+  const fovRad = THREE.MathUtils.degToRad(safeFov);
+  return (SENSOR_HEIGHT_MM * 0.5) / Math.tan(fovRad * 0.5);
+}
+
+export function focalLengthMmToFov(focalLengthMm: number): number {
+  if (!Number.isFinite(focalLengthMm) || focalLengthMm <= 0) {
+    return HOME_FOV;
+  }
+  return 2 * Math.atan((SENSOR_HEIGHT_MM * 0.5) / focalLengthMm) * (180 / Math.PI);
+}
+
 function computeSphericalOffset(azimuth: number, polar: number, distance: number, target: THREE.Vector3): THREE.Vector3 {
   const sinPolar = Math.sin(polar);
   return target.set(
@@ -66,7 +91,7 @@ export class CameraRig {
 
   constructor(aspect = 16 / 9) {
     const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
-    this.camera = new THREE.PerspectiveCamera(HOME_FOV, safeAspect, 0.05, 500);
+    this.camera = new THREE.PerspectiveCamera(HOME_FOV, safeAspect, computeNearPlane(HOME_DISTANCE), 500);
     this.syncCamera();
   }
 
@@ -197,6 +222,21 @@ export class CameraRig {
     return this.desiredTarget.clone();
   }
 
+  getFocalLengthMm(): number {
+    return fovToFocalLengthMm(this.desiredFov);
+  }
+
+  setFocalLengthMm(mm: number): void {
+    if (!Number.isFinite(mm)) return;
+    const clampedMm = clamp(mm, MIN_FOCAL_LENGTH_MM, MAX_FOCAL_LENGTH_MM);
+    const nextFov = clamp(focalLengthMmToFov(clampedMm), MIN_FOV, MAX_FOV);
+    if (nextFov !== this.desiredFov) {
+      this.desiredFov = nextFov;
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
   getState(): CameraState {
     return {
       target: [this.desiredTarget.x, this.desiredTarget.y, this.desiredTarget.z],
@@ -236,6 +276,11 @@ export class CameraRig {
   }
 
   private syncCamera(): void {
+    const nextNear = computeNearPlane(this.currentDistance);
+    if (Math.abs(this.camera.near - nextNear) > NEAR_EPS) {
+      this.camera.near = nextNear;
+      this.camera.updateProjectionMatrix();
+    }
     computeSphericalOffset(this.currentAzimuth, this.currentPolar, this.currentDistance, _offset);
     this.camera.position.copy(this.currentTarget).add(_offset);
     this.camera.lookAt(this.currentTarget);
