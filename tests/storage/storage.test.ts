@@ -542,6 +542,85 @@ describe('ProjectStore', () => {
     expect(getProject).not.toHaveBeenCalled();
   });
 
+  it('does not trigger an unhandled promise rejection when flushAutoSave fails', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    const proc = (
+      globalThis as unknown as {
+        process: {
+          on(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+          off(event: 'unhandledRejection', listener: (reason: unknown) => void): void;
+        };
+      }
+    ).process;
+    proc.on('unhandledRejection', onUnhandled);
+    try {
+      const quotaError = new DOMException('Quota exceeded', 'QuotaExceededError');
+      vi.spyOn(store, 'saveProject').mockRejectedValueOnce(quotaError);
+      store.scheduleAutoSave(() => createDefaultProject('quota-1', 'Too Big'), () => null, 1500);
+
+      await expect(store.flushAutoSave()).rejects.toThrow('Quota exceeded');
+      // Give the runtime a microtask/macrotask turn to surface any stray rejection.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      proc.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('retries cleanly after a synchronous indexedDB.open() throw', async () => {
+    const openSpy = vi
+      .spyOn(indexedDB, 'open')
+      .mockImplementationOnce(() => {
+        throw new DOMException('Blocked by privacy settings', 'SecurityError');
+      });
+
+    await expect(store.listProjects()).rejects.toThrow('Blocked by privacy settings');
+    expect(openSpy).toHaveBeenCalledTimes(1);
+
+    openSpy.mockRestore();
+    const p = createDefaultProject('retry-1', 'Recovered');
+    await store.saveProject(p);
+    const loaded = await store.loadProject('retry-1');
+    expect(loaded?.name).toBe('Recovered');
+  });
+
+  it('skips queued flushAutoSave writes after close() so IndexedDB is not reopened', async () => {
+    let releaseFirstSave!: () => void;
+    let markFirstSaveStarted!: () => void;
+    const firstSaveStarted = new Promise<void>((resolve) => {
+      markFirstSaveStarted = resolve;
+    });
+    const firstSaveBlocked = new Promise<void>((resolve) => {
+      releaseFirstSave = resolve;
+    });
+    const saveSpy = vi
+      .spyOn(store, 'saveProject')
+      .mockImplementationOnce(() => {
+        markFirstSaveStarted();
+        return firstSaveBlocked;
+      });
+    const openSpy = vi.spyOn(indexedDB, 'open');
+
+    store.scheduleAutoSave(() => createDefaultProject('q-1', 'First'), () => null, 1500);
+    const flush1 = store.flushAutoSave();
+
+    store.scheduleAutoSave(() => createDefaultProject('q-2', 'Second'), () => null, 1500);
+    const flush2 = store.flushAutoSave();
+
+    // Wait until the first save is genuinely in flight, then close before queued q-2 runs.
+    await firstSaveStarted;
+    store.close();
+    releaseFirstSave();
+    await Promise.all([flush1, flush2]);
+
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(saveSpy).toHaveBeenCalledWith(expect.objectContaining({ id: 'q-1' }), null);
+    expect(openSpy).not.toHaveBeenCalled();
+  });
+
   it('supports File System Access API save/overwrite/saveAs/open and handles AbortError cleanly', async () => {
     const writes: string[] = [];
     const closeSpy = vi.fn(async () => {});

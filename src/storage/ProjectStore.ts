@@ -97,6 +97,7 @@ export class ProjectStore {
   private readonly dbName: string;
   private dbInstance: IDBDatabase | null = null;
   private dbPromise: Promise<IDBDatabase> | null = null;
+  private connectionGeneration = 0;
   private readonly fileHandles = new Map<string, FileSystemFileHandleLike>();
   private autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingSave: {
@@ -117,9 +118,15 @@ export class ProjectStore {
       return Promise.reject(new Error('IndexedDB is unavailable in this environment.'));
     }
 
-    const promise = new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open(this.dbName, DB_VERSION);
+    let request: IDBOpenDBRequest;
+    try {
+      request = indexedDB.open(this.dbName, DB_VERSION);
+    } catch (err) {
+      return Promise.reject(err);
+    }
 
+    const openGeneration = this.connectionGeneration;
+    const promise = new Promise<IDBDatabase>((resolve, reject) => {
       request.onupgradeneeded = () => {
         const db = request.result;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
@@ -130,7 +137,7 @@ export class ProjectStore {
       request.onsuccess = () => {
         const db = request.result;
         // If close() ran while open was pending, close immediately instead of caching.
-        if (this.dbPromise !== promise) {
+        if (this.connectionGeneration !== openGeneration || this.dbPromise !== promise) {
           db.close();
           reject(new Error('Database connection closed before opening completed.'));
           return;
@@ -360,15 +367,22 @@ export class ProjectStore {
     } catch (err) {
       return Promise.reject(err);
     }
+    const generation = this.connectionGeneration;
     const run = (this.inFlightSave ?? Promise.resolve())
       .catch(() => undefined)
-      .then(() => this.saveProject(project, thumb));
+      .then(() => {
+        if (this.connectionGeneration !== generation) {
+          return;
+        }
+        return this.saveProject(project, thumb);
+      });
     this.inFlightSave = run;
-    void run.finally(() => {
+    const clearInFlight = () => {
       if (this.inFlightSave === run) {
         this.inFlightSave = null;
       }
-    });
+    };
+    run.then(clearInFlight, clearInFlight);
     return run;
   }
 
@@ -507,6 +521,7 @@ export class ProjectStore {
   }
 
   close(): void {
+    this.connectionGeneration += 1;
     this.cancelPendingAutoSave();
     this.dbPromise = null;
     if (this.dbInstance) {
