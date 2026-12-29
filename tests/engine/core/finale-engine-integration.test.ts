@@ -713,4 +713,337 @@ describe('GuratEngine Finale Wave 2B + Phase 3 integration', () => {
     const redonePos = h.lights.getLight(light.id)!.position;
     expect(redonePos[0]).toBeCloseTo(afterPos[0], 4);
   });
+
+  it('guards concurrent recordVideo calls and restores state if prepareRecording throws', async () => {
+    const h = createRealHarness();
+    const prevCanvas = h.raw.renderer as { domElement: HTMLCanvasElement };
+    const fakeStream = { getTracks: () => [{ stop: vi.fn() }] } as unknown as MediaStream;
+    (prevCanvas.domElement as unknown as { captureStream: () => MediaStream }).captureStream =
+      vi.fn(() => fakeStream);
+
+    let activeRecorder: { finish: () => void } | null = null;
+    class DeferredMediaRecorder {
+      static isTypeSupported = () => true;
+      state: 'inactive' | 'recording' = 'inactive';
+      mimeType = 'video/webm';
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      onstop: (() => void) | null = null;
+      constructor() {
+        activeRecorder = {
+          finish: () => {
+            this.state = 'inactive';
+            this.ondataavailable?.({ data: new Blob(['ok'], { type: 'video/webm' }) });
+            this.onstop?.();
+          },
+        };
+      }
+      start() {
+        this.state = 'recording';
+      }
+      stop() {
+        this.state = 'inactive';
+        this.onstop?.();
+      }
+    }
+    vi.stubGlobal('MediaRecorder', DeferredMediaRecorder);
+
+    try {
+      const firstPromise = h.engine.recordVideo({ mode: 'turntable', fps: 10, durationSec: 0.2 });
+      expect(h.raw.videoRecordingActive).toBe(true);
+      await expect(
+        h.engine.recordVideo({ mode: 'turntable', fps: 10, durationSec: 0.2 }),
+      ).rejects.toThrow(/already in progress/i);
+      expect(h.raw.videoRecordingActive).toBe(true);
+      expect(h.overlaysRoot.visible).toBe(false);
+
+      activeRecorder!.finish();
+      const blob = await firstPromise;
+      expect(blob.size).toBeGreaterThan(0);
+      expect(h.raw.videoRecordingActive).toBe(false);
+      expect(h.overlaysRoot.visible).toBe(true);
+
+      // Early rejection before prepareRecording must also reset videoRecordingActive.
+      await expect(
+        h.engine.recordVideo({ mode: 'sequence', fps: 10, durationSec: 0.2 }),
+      ).rejects.toThrow(/at least 2/i);
+      expect(h.raw.videoRecordingActive).toBe(false);
+
+      // Error thrown inside prepareRecording before returning restoreState must restore overlays and flag.
+      const syncSpy = vi
+        .spyOn(h.raw as { syncArtworkRenderStates: (v: boolean) => void }, 'syncArtworkRenderStates')
+        .mockImplementationOnce(() => {
+          throw new Error('prepare boom');
+        });
+      await expect(
+        h.engine.recordVideo({ mode: 'turntable', fps: 10, durationSec: 0.2 }),
+      ).rejects.toThrow('prepare boom');
+      expect(syncSpy).toHaveBeenCalledWith(true);
+      expect(h.overlaysRoot.visible).toBe(true);
+      expect(h.raw.videoRecordingActive).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('exits recordVideo restore callback safely when engine is disposed mid-recording', async () => {
+    const h = createRealHarness();
+    const prevCanvas = h.raw.renderer as { domElement: HTMLCanvasElement };
+    const fakeStream = { getTracks: () => [{ stop: vi.fn() }] } as unknown as MediaStream;
+    (prevCanvas.domElement as unknown as { captureStream: () => MediaStream }).captureStream =
+      vi.fn(() => fakeStream);
+
+    let activeRecorder: { finish: () => void } | null = null;
+    class DeferredMediaRecorder {
+      static isTypeSupported = () => true;
+      state: 'inactive' | 'recording' = 'inactive';
+      mimeType = 'video/webm';
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      onstop: (() => void) | null = null;
+      constructor() {
+        activeRecorder = {
+          finish: () => {
+            this.state = 'inactive';
+            this.ondataavailable?.({ data: new Blob(['done'], { type: 'video/webm' }) });
+            this.onstop?.();
+          },
+        };
+      }
+      start() {
+        this.state = 'recording';
+      }
+      stop() {
+        this.state = 'inactive';
+        this.onstop?.();
+      }
+    }
+    vi.stubGlobal('MediaRecorder', DeferredMediaRecorder);
+
+    const applyHingesSpy = vi.spyOn(h.canvases, 'applyTransientHingeAngles');
+    const syncSpy = vi.spyOn(
+      h.raw as { syncArtworkRenderStates: (v: boolean) => void },
+      'syncArtworkRenderStates',
+    );
+    const overlaySpy = vi.spyOn(
+      h.raw as { updateSelectionOverlay: () => void },
+      'updateSelectionOverlay',
+    );
+    const setCameraSpy = vi.spyOn(h.cameraRig, 'setState');
+
+    try {
+      const promise = h.engine.recordVideo({ mode: 'turntable', fps: 10, durationSec: 0.2 });
+      expect(h.raw.videoRecordingActive).toBe(true);
+
+      h.engine.dispose();
+      applyHingesSpy.mockClear();
+      syncSpy.mockClear();
+      overlaySpy.mockClear();
+      setCameraSpy.mockClear();
+      h.postProcessing.render.mockClear();
+
+      activeRecorder!.finish();
+      const blob = await promise;
+      expect(blob.size).toBeGreaterThan(0);
+      expect(h.raw.videoRecordingActive).toBe(false);
+      expect(setCameraSpy).not.toHaveBeenCalled();
+      expect(applyHingesSpy).not.toHaveBeenCalled();
+      expect(syncSpy).not.toHaveBeenCalled();
+      expect(overlaySpy).not.toHaveBeenCalled();
+      expect(h.postProcessing.render).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('maintains mutually exclusive selection across addSceneLight and updateSceneLight undo/redo', () => {
+    const h = createRealHarness();
+    const canvas = h.canvases.createViewAlignedCanvas(h.camera, new THREE.Vector3(0, 0, 0));
+    h.raw.selectedCanvasId = canvas.id;
+    h.raw.selectedGuideId = null;
+    h.tools.clearSelection();
+
+    const added = h.engine.addSceneLight('point');
+    expect(h.raw.selectedLightId).toBe(added.id);
+    expect(h.raw.selectedCanvasId).toBeNull();
+    expect(h.raw.selectedGuideId).toBeNull();
+    expect(h.tools.getSelection()).toEqual([]);
+    expect(h.tools.getSelectedFillIds()).toEqual([]);
+
+    h.engine.undo();
+    expect(h.raw.selectedLightId).toBeNull();
+    expect(h.raw.selectedCanvasId).toBe(canvas.id);
+
+    h.engine.redo();
+    expect(h.raw.selectedLightId).toBe(added.id);
+    expect(h.raw.selectedCanvasId).toBeNull();
+
+    // Test stroke + fill selection restoration on addSceneLight undo/redo
+    h.engine.selectLight(null);
+    h.raw.selectedCanvasId = null;
+    const stroke = makeStroke('sel-s1', 0, 0);
+    const fill: FillPolygonData = {
+      id: 'sel-f1',
+      groupId: 'group-1',
+      guideId: null,
+      canvasId: null,
+      canvasLayerId: null,
+      planeOrigin: [0, 0, 0],
+      planeNormal: [0, 0, 1],
+      planeTangent: [1, 0, 0],
+      contour: [
+        [-1, -1],
+        [1, -1],
+        [1, 1],
+        [-1, 1],
+      ],
+      material: createDefaultMaterial(),
+    };
+    h.strokes.set(stroke.id, stroke);
+    h.fills.set(fill.id, fill);
+    h.tools.setSelection([stroke.id]);
+    h.tools.setSelectedFills([fill.id]);
+
+    const spot = h.engine.addSceneLight('spot');
+    expect(h.raw.selectedLightId).toBe(spot.id);
+    expect(h.tools.getSelection()).toEqual([]);
+    expect(h.tools.getSelectedFillIds()).toEqual([]);
+
+    h.engine.undo();
+    expect(h.raw.selectedLightId).toBeNull();
+    expect(h.tools.getSelection()).toEqual([stroke.id]);
+    expect(h.tools.getSelectedFillIds()).toEqual([fill.id]);
+
+    h.engine.redo();
+    expect(h.raw.selectedLightId).toBe(spot.id);
+    expect(h.tools.getSelection()).toEqual([]);
+    expect(h.tools.getSelectedFillIds()).toEqual([]);
+
+    // updateSceneLight undo/redo must clear any stray non-light selection when a light is selected.
+    h.engine.updateSceneLight(spot.id, { intensity: 9 });
+    h.raw.selectedCanvasId = canvas.id;
+    h.raw.selectedGuideId = 'stray-guide';
+    h.tools.setSelection([stroke.id]);
+
+    h.engine.undo();
+    expect(h.raw.selectedLightId).toBe(spot.id);
+    expect(h.raw.selectedCanvasId).toBeNull();
+    expect(h.raw.selectedGuideId).toBeNull();
+    expect(h.tools.getSelection()).toEqual([]);
+    expect(h.tools.getSelectedFillIds()).toEqual([]);
+  });
+
+  it('interrupts bookmark playback and clears transient hinges on manual hinge edits and empty bookmark update', () => {
+    const h = createRealHarness();
+    const canvas = h.canvases.createViewAlignedCanvas(h.camera, new THREE.Vector3(0, 0, 0));
+
+    const interruptSpy = vi.spyOn(h.bookmarks, 'interrupt');
+    const clearTransientSpy = vi.spyOn(h.bookmarks, 'clearTransientHingeAngles');
+    const applyTransientSpy = vi.spyOn(h.canvases, 'applyTransientHingeAngles');
+
+    h.raw.hadTransientBookmarkHinges = true;
+    h.engine.setCanvasHingePreset(canvas.id, 'left');
+    expect(interruptSpy).toHaveBeenCalledTimes(1);
+    expect(clearTransientSpy).toHaveBeenCalledTimes(1);
+    expect(applyTransientSpy).toHaveBeenCalledWith(null);
+    expect(h.raw.hadTransientBookmarkHinges).toBe(false);
+
+    interruptSpy.mockClear();
+    clearTransientSpy.mockClear();
+    applyTransientSpy.mockClear();
+
+    h.raw.hadTransientBookmarkHinges = true;
+    h.engine.setCanvasHingeAngle(canvas.id, Math.PI / 4);
+    expect(interruptSpy).toHaveBeenCalledTimes(1);
+    expect(clearTransientSpy).toHaveBeenCalledTimes(1);
+    expect(applyTransientSpy).toHaveBeenCalledWith(null);
+    expect(h.raw.hadTransientBookmarkHinges).toBe(false);
+
+    // updateBookmarkToCurrentView clears stale hingeAngles when no hinged canvases remain.
+    h.engine.captureBookmark('Hinged', false);
+    const bm = h.bookmarks.getBookmarks()[0];
+    expect(bm.hingeAngles?.[canvas.id]).toBeCloseTo(Math.PI / 4, 4);
+
+    h.canvases.deleteCanvas(canvas.id);
+    h.engine.updateBookmarkToCurrentView(bm.id);
+    expect(h.bookmarks.getBookmark(bm.id)?.hingeAngles).toBeUndefined();
+  });
+
+  it('raycasts floating world-space fill polygon meshes in resolveLiquifyCursorPoint and picks closest hit', () => {
+    const h = createRealHarness();
+    h.camera.position.set(0, 0, 5);
+    h.camera.lookAt(0, 0, 0);
+    h.camera.updateMatrixWorld(true);
+
+    const canvasEl = (h.raw.renderer as { domElement: HTMLCanvasElement }).domElement;
+    canvasEl.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 0,
+        width: 640,
+        height: 360,
+        right: 640,
+        bottom: 360,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const fill: FillPolygonData = {
+      id: 'fill-float',
+      groupId: 'group-1',
+      guideId: null,
+      canvasId: null,
+      canvasLayerId: null,
+      planeOrigin: [0, 0, 2],
+      planeNormal: [0, 0, 1],
+      planeTangent: [1, 0, 0],
+      contour: [
+        [-1, -1],
+        [1, -1],
+        [1, 1],
+        [-1, 1],
+      ],
+      material: createDefaultMaterial(),
+    };
+    const fillGeo = new THREE.PlaneGeometry(2, 2);
+    const fillMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+    const fillMesh = new THREE.Mesh(fillGeo, fillMat);
+    fillMesh.position.set(0, 0, 2);
+    (h.raw.fillsRoot as THREE.Group).add(fillMesh);
+    h.fills.set(fill.id, fill);
+    (h.raw.fillMeshes as Map<string, THREE.Mesh>).set(fill.id, fillMesh);
+
+    const resolveCursor = h.raw.resolveLiquifyCursorPoint as (
+      x: number,
+      y: number,
+      useLocked: boolean,
+    ) => [number, number, number] | null;
+
+    const fillOnlyHit = resolveCursor.call(h.engine, 320, 180, false);
+    expect(fillOnlyHit).not.toBeNull();
+    expect(fillOnlyHit![2]).toBeCloseTo(2, 3);
+
+    // Add a stroke closer than the fill (z = 3) -> stroke wins.
+    const stroke = makeStroke('liq-stroke', 0, 3);
+    const strokeGeo = new THREE.PlaneGeometry(2, 2);
+    const strokeMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+    const strokeMesh = new THREE.Mesh(strokeGeo, strokeMat);
+    strokeMesh.position.set(0, 0, 3);
+    strokeMesh.updateMatrixWorld(true);
+    (h.raw.strokesRoot as THREE.Group).add(strokeMesh);
+    h.strokes.set(stroke.id, stroke);
+    (h.raw.strokeMeshes as Map<string, THREE.Mesh>).set(stroke.id, strokeMesh);
+
+    const closerStrokeHit = resolveCursor.call(h.engine, 320, 180, false);
+    expect(closerStrokeHit).not.toBeNull();
+    expect(closerStrokeHit![2]).toBeCloseTo(3, 3);
+
+    // Move stroke behind the fill (z = 1) -> fill wins.
+    strokeMesh.position.set(0, 0, 1);
+    strokeMesh.updateMatrixWorld(true);
+    const closerFillHit = resolveCursor.call(h.engine, 320, 180, false);
+    expect(closerFillHit).not.toBeNull();
+    expect(closerFillHit![2]).toBeCloseTo(2, 3);
+  });
 });

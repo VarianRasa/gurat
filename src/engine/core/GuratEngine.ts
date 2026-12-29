@@ -138,6 +138,14 @@ export type GuratEngineEvents = {
   toast: { message: string };
 };
 
+interface SelectionSnapshot {
+  lightId: string | null;
+  canvasId: string | null;
+  guideId: string | null;
+  strokeIds: string[];
+  fillIds: string[];
+}
+
 const DEFAULT_BRUSH_ID = 'technical-pen';
 const DEFAULT_STABILIZATION = 0.25;
 const DEFAULT_LIQUIFY_MODE: LiquifyMode = 'push';
@@ -1497,13 +1505,20 @@ export class GuratEngine {
     this.cancelActiveJoystickTransform();
     const target = this.cameraRig.getTarget();
     const before = this.lights.serialize();
-    const prevSel = this.selectedLightId;
+    const prevSel = this.captureSelectionSnapshot();
     const created = this.lights.createLight(kind, [
       target.x,
       target.y + LIGHT_SPAWN_HEIGHT,
       target.z,
     ]);
     const after = this.lights.serialize();
+    const nextSel: SelectionSnapshot = {
+      lightId: created.id,
+      canvasId: null,
+      guideId: null,
+      strokeIds: [],
+      fillIds: [],
+    };
 
     this.tools.clearSelection();
     this.selectedGuideId = null;
@@ -1515,7 +1530,7 @@ export class GuratEngine {
       before,
       after,
       prevSel,
-      created.id,
+      nextSel,
     );
     return created;
   }
@@ -1525,19 +1540,29 @@ export class GuratEngine {
     const before = this.lights.serialize();
     if (!this.lights.updateLight(id, patch)) return;
     const after = this.lights.serialize();
-    this.recordLightCommand('Update Light', before, after, this.selectedLightId, this.selectedLightId);
+    const sel = this.captureSelectionSnapshot();
+    this.recordLightCommand('Update Light', before, after, sel, sel);
   }
 
   deleteSceneLight(id: string): void {
     if (!this.lights.getLight(id)) return;
     this.cancelActiveJoystickTransform();
     const before = this.lights.serialize();
-    const prevSel = this.selectedLightId;
+    const prevSel = this.captureSelectionSnapshot();
     if (!this.lights.deleteLight(id)) return;
     const after = this.lights.serialize();
-    const nextSel = this.selectedLightId === id ? null : this.selectedLightId;
-    this.selectedLightId = nextSel;
-    this.lights.setSelectedLightId(nextSel);
+    const nextSel: SelectionSnapshot =
+      this.selectedLightId === id
+        ? {
+            lightId: null,
+            canvasId: null,
+            guideId: null,
+            strokeIds: [],
+            fillIds: [],
+          }
+        : prevSel;
+    this.selectedLightId = nextSel.lightId;
+    this.lights.setSelectedLightId(nextSel.lightId);
     this.recordLightCommand('Delete Light', before, after, prevSel, nextSel);
   }
 
@@ -1708,7 +1733,9 @@ export class GuratEngine {
 
   setCanvasHingePreset(canvasId: string, edge: HingeEdgePreset): void {
     if (!this.canvases.getCanvas(canvasId)) return;
+    this.bookmarks.interrupt();
     this.bookmarks.clearTransientHingeAngles();
+    this.canvases.applyTransientHingeAngles(null);
     this.hadTransientBookmarkHinges = false;
     const before = this.canvases.serialize();
     if (!this.canvases.setCanvasHingePreset(canvasId, edge)) return;
@@ -1719,9 +1746,10 @@ export class GuratEngine {
   setCanvasHingeAngle(canvasId: string, angleRad: number): void {
     const existing = this.canvases.getCanvas(canvasId);
     if (!existing || !existing.hinge?.enabled || !Number.isFinite(angleRad)) return;
+    this.bookmarks.interrupt();
     this.bookmarks.clearTransientHingeAngles();
-    this.hadTransientBookmarkHinges = false;
     this.canvases.applyTransientHingeAngles(null);
+    this.hadTransientBookmarkHinges = false;
     const before = this.canvases.serialize();
     if (!this.canvases.setCanvasHingeAngle(canvasId, angleRad)) return;
     const after = this.canvases.serialize();
@@ -2188,6 +2216,8 @@ export class GuratEngine {
     const hingeAngles = this.canvases.getHingeAnglesSnapshot();
     if (Object.keys(hingeAngles).length > 0) {
       patch.hingeAngles = hingeAngles;
+    } else {
+      patch.hingeAngles = undefined;
     }
     this.bookmarks.updateBookmark(id, patch);
     this.emitSnapshot();
@@ -2832,9 +2862,12 @@ export class GuratEngine {
     if (this.disposed) {
       return Promise.reject(new Error('Engine is disposed.'));
     }
+    if (this.videoRecordingActive) {
+      return Promise.reject(new Error('A video recording is already in progress.'));
+    }
+    this.videoRecordingActive = true;
 
-    let prevVideoActive = false;
-    let prevCamera = this.cameraRig.getState();
+    let prevCamera: ReturnType<CameraRig['getState']> | null = null;
     let prevHadTransientEnv = false;
     let prevHadTransientHinges = false;
     let prevTransientEnv: Partial<EnvironmentConfig> | null = null;
@@ -2843,106 +2876,140 @@ export class GuratEngine {
     let savedSpeed: PlaybackSpeed = 1;
     let wasBookmarksFlying = false;
     let prevVisibilities: Array<{ obj: THREE.Object3D; visible: boolean }> = [];
+    let preparedState = false;
+    let preparedBookmarks = false;
+    let restored = false;
+    let restoreStateReturned = false;
 
-    return recordCanvasVideo(
-      {
-        canvas: this.renderer.domElement,
-        getBookmarkCount: () => this.bookmarks.getBookmarks().length,
-        prepareRecording: () => {
-          prevVideoActive = this.videoRecordingActive;
-          this.videoRecordingActive = true;
-          prevCamera = this.cameraRig.getState();
-          prevHadTransientEnv = this.hadTransientBookmarkEnv;
-          prevHadTransientHinges = this.hadTransientBookmarkHinges;
-          prevTransientEnv = this.bookmarks.getTransientEnvironment();
-          prevTransientHinges = this.bookmarks.getTransientHingeAngles();
-          const prevHinges = this.canvases.getHingeAnglesSnapshot();
-          savedBookmarks = this.bookmarks.serialize();
-          savedSpeed = this.bookmarks.getSpeed();
-          wasBookmarksFlying = this.bookmarks.isFlying();
+    const runRestore = () => {
+      if (restored) return;
+      restored = true;
+      this.videoRecordingActive = false;
+      if (this.disposed) return;
+      for (const entry of prevVisibilities) {
+        entry.obj.visible = entry.visible;
+      }
+      if (preparedState && prevCamera !== null) {
+        this.cameraRig.setState(prevCamera);
+      }
+      if (preparedBookmarks) {
+        if (opts.mode === 'sequence') {
+          this.bookmarks.hydrate(savedBookmarks);
+          this.bookmarks.setSpeed(savedSpeed);
+        } else if (wasBookmarksFlying) {
+          this.bookmarks.pause();
+        }
+      }
+      if (preparedState) {
+        this.hadTransientBookmarkEnv = prevHadTransientEnv;
+        this.hadTransientBookmarkHinges = prevHadTransientHinges;
+        this.applyEnvironmentToScene(prevTransientEnv, false);
+        this.canvases.applyTransientHingeAngles(prevTransientHinges);
+      }
+      this.syncArtworkRenderStates(false);
+      this.updateSelectionOverlay();
+      this.postProcessing.render(this.scene, this.cameraRig.camera);
+    };
 
-          const hideObjects: THREE.Object3D[] = [
-            this.guides.root,
-            this.gridHelper,
-            this.mirrorGroup,
-            this.overlaysRoot,
-            ...this.canvases.getOverlayObjects(),
-            ...this.lights.getOverlayObjects(),
-          ];
-          prevVisibilities = hideObjects.map((obj) => ({ obj, visible: obj.visible }));
-          for (const obj of hideObjects) {
-            obj.visible = false;
-          }
+    let recordingPromise: Promise<Blob>;
+    try {
+      recordingPromise = recordCanvasVideo(
+        {
+          canvas: this.renderer.domElement,
+          getBookmarkCount: () => this.bookmarks.getBookmarks().length,
+          prepareRecording: () => {
+            try {
+              prevCamera = this.cameraRig.getState();
+              prevHadTransientEnv = this.hadTransientBookmarkEnv;
+              prevHadTransientHinges = this.hadTransientBookmarkHinges;
+              prevTransientEnv = this.bookmarks.getTransientEnvironment();
+              prevTransientHinges = this.bookmarks.getTransientHingeAngles();
+              preparedState = true;
+              const prevHinges = this.canvases.getHingeAnglesSnapshot();
+              savedBookmarks = this.bookmarks.serialize();
+              savedSpeed = this.bookmarks.getSpeed();
+              wasBookmarksFlying = this.bookmarks.isFlying();
+              preparedBookmarks = true;
 
-          // Suppress Context Fade across all exported video frames.
-          this.syncArtworkRenderStates(true);
+              const hideObjects: THREE.Object3D[] = [
+                this.guides.root,
+                this.gridHelper,
+                this.mirrorGroup,
+                this.overlaysRoot,
+                ...this.canvases.getOverlayObjects(),
+                ...this.lights.getOverlayObjects(),
+              ];
+              prevVisibilities = hideObjects.map((obj) => ({ obj, visible: obj.visible }));
+              for (const obj of hideObjects) {
+                obj.visible = false;
+              }
 
-          if (opts.mode === 'sequence' && savedBookmarks.length >= 2) {
-            this.bookmarks.hydrate(savedBookmarks);
-            this.bookmarks.setSpeed(savedSpeed);
-            this.bookmarks.play(
-              savedBookmarks[0].camera,
-              this.stage.getEnvironment(),
-              savedBookmarks[0].hingeAngles ?? prevHinges,
-            );
-          }
+              // Suppress Context Fade across all exported video frames.
+              this.syncArtworkRenderStates(true);
 
-          return () => {
-            for (const entry of prevVisibilities) {
-              entry.obj.visible = entry.visible;
+              if (opts.mode === 'sequence' && savedBookmarks.length >= 2) {
+                this.bookmarks.hydrate(savedBookmarks);
+                this.bookmarks.setSpeed(savedSpeed);
+                this.bookmarks.play(
+                  savedBookmarks[0].camera,
+                  this.stage.getEnvironment(),
+                  savedBookmarks[0].hingeAngles ?? prevHinges,
+                );
+              }
+
+              restoreStateReturned = true;
+              return runRestore;
+            } catch (error) {
+              runRestore();
+              throw error;
             }
-            this.cameraRig.setState(prevCamera);
-            if (opts.mode === 'sequence') {
-              this.bookmarks.hydrate(savedBookmarks);
-              this.bookmarks.setSpeed(savedSpeed);
-            } else if (wasBookmarksFlying) {
-              this.bookmarks.pause();
+          },
+          stepFrame: (mode, dtSec, progress) => {
+            if (!prevCamera) return false;
+            if (mode === 'turntable') {
+              this.cameraRig.setState({
+                ...prevCamera,
+                target: cloneVec3(prevCamera.target),
+                azimuth: prevCamera.azimuth + progress * Math.PI * 2,
+              });
+              return progress < 1;
             }
-            this.hadTransientBookmarkEnv = prevHadTransientEnv;
-            this.hadTransientBookmarkHinges = prevHadTransientHinges;
-            this.applyEnvironmentToScene(prevTransientEnv, false);
-            this.canvases.applyTransientHingeAngles(prevTransientHinges);
-            this.syncArtworkRenderStates(false);
-            this.updateSelectionOverlay();
-            this.videoRecordingActive = prevVideoActive;
+
+            const frame = this.bookmarks.tick(dtSec);
+            if (!frame) return false;
+            this.cameraRig.setState(frame.camera);
+            if (frame.transientEnv !== null) {
+              this.hadTransientBookmarkEnv = true;
+              this.applyEnvironmentToScene(frame.transientEnv, true);
+            } else if (this.hadTransientBookmarkEnv) {
+              this.hadTransientBookmarkEnv = false;
+              this.applyEnvironmentToScene(null, true);
+            }
+            if (frame.transientHingeAngles !== null) {
+              this.hadTransientBookmarkHinges = true;
+              this.canvases.applyTransientHingeAngles(frame.transientHingeAngles);
+            } else if (this.hadTransientBookmarkHinges) {
+              this.hadTransientBookmarkHinges = false;
+              this.canvases.applyTransientHingeAngles(null);
+            }
+            return this.bookmarks.isFlying();
+          },
+          renderFrame: () => {
             this.postProcessing.render(this.scene, this.cameraRig.camera);
-          };
+          },
         },
-        stepFrame: (mode, dtSec, progress) => {
-          if (mode === 'turntable') {
-            this.cameraRig.setState({
-              ...prevCamera,
-              target: cloneVec3(prevCamera.target),
-              azimuth: prevCamera.azimuth + progress * Math.PI * 2,
-            });
-            return progress < 1;
-          }
+        opts,
+      );
+    } catch (error) {
+      this.videoRecordingActive = false;
+      return Promise.reject(error);
+    }
 
-          const frame = this.bookmarks.tick(dtSec);
-          if (!frame) return false;
-          this.cameraRig.setState(frame.camera);
-          if (frame.transientEnv !== null) {
-            this.hadTransientBookmarkEnv = true;
-            this.applyEnvironmentToScene(frame.transientEnv, true);
-          } else if (this.hadTransientBookmarkEnv) {
-            this.hadTransientBookmarkEnv = false;
-            this.applyEnvironmentToScene(null, true);
-          }
-          if (frame.transientHingeAngles !== null) {
-            this.hadTransientBookmarkHinges = true;
-            this.canvases.applyTransientHingeAngles(frame.transientHingeAngles);
-          } else if (this.hadTransientBookmarkHinges) {
-            this.hadTransientBookmarkHinges = false;
-            this.canvases.applyTransientHingeAngles(null);
-          }
-          return this.bookmarks.isFlying();
-        },
-        renderFrame: () => {
-          this.postProcessing.render(this.scene, this.cameraRig.camera);
-        },
-      },
-      opts,
-    );
+    return recordingPromise.finally(() => {
+      if (!restoreStateReturned) {
+        this.videoRecordingActive = false;
+      }
+    });
   }
 
   async exportGLB(): Promise<ArrayBuffer> {
@@ -5268,31 +5335,101 @@ export class GuratEngine {
     this.events.emit('mutated', undefined);
   }
 
+  private captureSelectionSnapshot(): SelectionSnapshot {
+    return {
+      lightId: this.selectedLightId,
+      canvasId: this.selectedCanvasId,
+      guideId: this.selectedGuideId,
+      strokeIds: this.tools.getSelection(),
+      fillIds: this.tools.getSelectedFillIds(),
+    };
+  }
+
+  private applySelectionSnapshot(sel: SelectionSnapshot): void {
+    const validLightId = sel.lightId && this.lights.getLight(sel.lightId) ? sel.lightId : null;
+    this.selectedLightId = validLightId;
+    this.lights.setSelectedLightId(validLightId);
+    if (validLightId !== null) {
+      this.selectedCanvasId = null;
+      this.selectedGuideId = null;
+      this.tools.clearSelection();
+    } else {
+      const validCanvasId =
+        sel.canvasId && this.canvases.getCanvas(sel.canvasId) ? sel.canvasId : null;
+      const validGuideId =
+        !validCanvasId && sel.guideId && this.guides.getGuide(sel.guideId)
+          ? sel.guideId
+          : null;
+      this.selectedCanvasId = validCanvasId;
+      this.selectedGuideId = validGuideId;
+      if (validCanvasId !== null || validGuideId !== null) {
+        this.tools.clearSelection();
+      } else {
+        this.tools.setSelection(sel.strokeIds);
+        this.tools.setSelectedFills(sel.fillIds);
+      }
+    }
+    this.updateSelectionOverlay();
+  }
+
   private recordLightCommand(
     label: string,
     before: SceneLightData[],
     after: SceneLightData[],
-    prevSelectedId: string | null,
-    nextSelectedId: string | null,
+    prevSelection: SelectionSnapshot,
+    nextSelection: SelectionSnapshot,
   ): void {
+    const prevCopy: SelectionSnapshot = {
+      ...prevSelection,
+      strokeIds: [...prevSelection.strokeIds],
+      fillIds: [...prevSelection.fillIds],
+    };
+    const nextCopy: SelectionSnapshot = {
+      ...nextSelection,
+      strokeIds: [...nextSelection.strokeIds],
+      fillIds: [...nextSelection.fillIds],
+    };
     this.history.pushExecuted({
       label,
       execute: () => {
         this.lights.hydrate(after);
-        this.selectedLightId = nextSelectedId && this.lights.getLight(nextSelectedId) ? nextSelectedId : null;
-        this.lights.setSelectedLightId(this.selectedLightId);
-        this.updateSelectionOverlay();
+        this.applySelectionSnapshot(nextCopy);
       },
       undo: () => {
         this.lights.hydrate(before);
-        this.selectedLightId = prevSelectedId && this.lights.getLight(prevSelectedId) ? prevSelectedId : null;
-        this.lights.setSelectedLightId(this.selectedLightId);
-        this.updateSelectionOverlay();
+        this.applySelectionSnapshot(prevCopy);
       },
     });
     this.updateSelectionOverlay();
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
+  }
+
+  private pickAccessibleFillMesh(ray: THREE.Ray): THREE.Intersection<THREE.Object3D> | null {
+    const targets: THREE.Mesh[] = [];
+    for (const [id, mesh] of this.fillMeshes) {
+      if (!mesh.visible) continue;
+      const fill = this.fills.get(id);
+      if (!fill) continue;
+      const eff = this.canvases.evaluateEffectiveRenderState({
+        groupId: fill.groupId,
+        canvasId: fill.canvasId ?? null,
+        canvasLayerId: fill.canvasLayerId ?? null,
+        stage: this.stage,
+        contextFadeEnabled: false,
+      });
+      if (!eff.editable) continue;
+      if (this.guides.isIsolateEnabled() && this.guides.getActiveGuideId() !== null) {
+        if (fill.guideId !== this.guides.getActiveGuideId()) continue;
+      }
+      mesh.updateWorldMatrix(true, false);
+      targets.push(mesh);
+    }
+    if (targets.length === 0) return null;
+
+    _raycaster.ray.copy(ray);
+    const hits = _raycaster.intersectObjects(targets, false);
+    return hits.length > 0 ? hits[0] : null;
   }
 
   private resolveLiquifyCursorPoint(clientX: number, clientY: number, useLockedPlane: boolean): Vec3 | null {
@@ -5306,8 +5443,15 @@ export class GuratEngine {
     }
 
     const strokeHit = this.pickAccessibleStrokeMesh(ray);
-    if (strokeHit) {
-      return [strokeHit.point.x, strokeHit.point.y, strokeHit.point.z];
+    const fillHit = this.pickAccessibleFillMesh(ray);
+    if (strokeHit || fillHit) {
+      const closest =
+        strokeHit && fillHit
+          ? fillHit.distance < strokeHit.distance
+            ? fillHit
+            : strokeHit
+          : strokeHit ?? fillHit!;
+      return [closest.point.x, closest.point.y, closest.point.z];
     }
 
     if (this.canvases.getActiveCanvasId() !== null) {
