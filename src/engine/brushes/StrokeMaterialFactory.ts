@@ -168,6 +168,26 @@ const GLOW_BOOST_GLSL = /* glsl */ `
 
 const TOON_HEADER_GLSL = /* glsl */ `
 uniform float uToonEnabled;
+
+vec3 guratAcesFilmic( vec3 color ) {
+	const mat3 ACESInputMat = mat3(
+		vec3( 0.59719, 0.07600, 0.02840 ),
+		vec3( 0.35458, 0.90834, 0.13383 ),
+		vec3( 0.04823, 0.01566, 0.83777 )
+	);
+	const mat3 ACESOutputMat = mat3(
+		vec3(  1.60475, -0.10208, -0.00327 ),
+		vec3( -0.53108,  1.10813, -0.07276 ),
+		vec3( -0.07367, -0.00605,  1.07602 )
+	);
+	color *= ( 1.0 / 0.6 );
+	color = ACESInputMat * color;
+	vec3 a = color * ( color + 0.0245786 ) - 0.000090537;
+	vec3 b = color * ( 0.983729 * color + 0.4329510 ) + 0.238081;
+	color = a / b;
+	color = ACESOutputMat * color;
+	return clamp( color, 0.0, 1.0 );
+}
 `;
 
 const TOON_APPLY_GLSL = /* glsl */ `
@@ -257,6 +277,7 @@ export class StrokeMaterialFactory {
           roughness: mode === 'cutout' ? 0.78 : 0.72,
           metalness: mode === 'cutout' ? 0.0 : 0.04,
           alphaTest: mode === 'cutout' ? CUTOUT_ALPHA_TEST : 0,
+          toneMapped: false,
         })
       : new THREE.MeshBasicMaterial({
           color: config.color,
@@ -313,10 +334,12 @@ varying vec2 vGuratUv;
         .replace('#include <color_fragment>', `#include <color_fragment>\n${PATTERN_APPLY_GLSL}`);
 
       if (isLit) {
-        shader.fragmentShader = shader.fragmentShader.replace(
-          '#include <lights_fragment_end>',
-          `#include <lights_fragment_end>\n${TOON_APPLY_GLSL}`,
-        );
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>\n${TOON_APPLY_GLSL}`)
+          .replace(
+            '#include <tonemapping_fragment>',
+            '#include <tonemapping_fragment>\n\tgl_FragColor.rgb = guratAcesFilmic( max( gl_FragColor.rgb, vec3( 0.0 ) ) );',
+          );
       }
 
       if (isGlow) {

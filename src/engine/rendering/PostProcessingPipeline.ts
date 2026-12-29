@@ -41,11 +41,39 @@ uniform sampler2D tDiffuse;
 uniform sampler2D tBloom;
 varying vec2 vUv;
 
+vec3 guratLinearToSrgb( vec3 v ) {
+	vec3 safe = max( v, vec3( 0.0 ) );
+	return mix( pow( safe, vec3( 0.41666 ) ) * 1.055 - vec3( 0.055 ), safe * 12.92, vec3( lessThanEqual( safe, vec3( 0.0031308 ) ) ) );
+}
+
+vec3 guratSrgbToLinear( vec3 v ) {
+	vec3 safe = max( v, vec3( 0.0 ) );
+	return mix( pow( safe * 0.9478672986 + vec3( 0.0521327014 ), vec3( 2.4 ) ), safe * 0.0773993808, vec3( lessThanEqual( safe, vec3( 0.04045 ) ) ) );
+}
+
 void main() {
-	vec4 base = texture2D( tDiffuse, vUv );
-	vec3 bloom = max( texture2D( tBloom, vUv ).rgb, vec3( 0.0 ) );
-	float bloomAlpha = clamp( max( bloom.r, max( bloom.g, bloom.b ) ), 0.0, 1.0 );
-	gl_FragColor = vec4( base.rgb + bloom, max( base.a, bloomAlpha ) );
+	vec4 baseSrgb = texture2D( tDiffuse, vUv );
+	vec3 bloomLinear = max( texture2D( tBloom, vUv ).rgb, vec3( 0.0 ) );
+	if ( dot( bloomLinear, vec3( 1.0 ) ) <= 1e-6 ) {
+		if ( baseSrgb.a >= 0.999 ) {
+			gl_FragColor = baseSrgb;
+		} else {
+			float outAlpha = clamp( baseSrgb.a, 0.0, 1.0 );
+			gl_FragColor = vec4( min( clamp( baseSrgb.rgb, 0.0, 1.0 ), vec3( outAlpha ) ), outAlpha );
+		}
+		return;
+	}
+	vec3 baseLinear = guratSrgbToLinear( baseSrgb.rgb );
+	vec3 combinedSrgb = clamp( guratLinearToSrgb( baseLinear + bloomLinear ), 0.0, 1.0 );
+	if ( baseSrgb.a >= 0.999 ) {
+		gl_FragColor = vec4( combinedSrgb, baseSrgb.a );
+	} else {
+		vec3 bloomSrgb = clamp( guratLinearToSrgb( bloomLinear ), 0.0, 1.0 );
+		float bloomAlpha = max( bloomSrgb.r, max( bloomSrgb.g, bloomSrgb.b ) );
+		float outAlpha = clamp( max( baseSrgb.a, bloomAlpha ), 0.0, 1.0 );
+		vec3 outRgb = min( combinedSrgb, vec3( outAlpha ) );
+		gl_FragColor = vec4( outRgb, outAlpha );
+	}
 }
 `,
 };
@@ -96,8 +124,8 @@ void main() {
 	float fiberY = guratValueNoise( vec2( px.x * 0.65, px.y * 0.14 ) ) - 0.5;
 	float tooth = guratValueNoise( px * 0.22 ) - 0.5;
 	float paper = fine * 0.35 + tooth * 0.35 + ( fiberX + fiberY ) * 0.15;
-	float delta = paper * clamp( uIntensity, 0.0, 1.0 ) * 0.22;
-	vec3 grained = max( base.rgb + delta * base.a, vec3( 0.0 ) );
+	float delta = paper * clamp( uIntensity, 0.0, 1.0 ) * 0.14;
+	vec3 grained = clamp( base.rgb + delta * base.a, vec3( 0.0 ), vec3( base.a ) );
 	gl_FragColor = vec4( grained, base.a );
 }
 `,
@@ -161,6 +189,7 @@ export class PostProcessingPipeline {
   private paperGrainPass: ShaderPass | null = null;
   private outputPass: OutputPass | null = null;
   private occluderMaterial: THREE.MeshBasicMaterial | null = null;
+  private readonly cutoutOccluders = new Map<THREE.Texture, Map<number, THREE.MeshBasicMaterial>>();
 
   constructor(renderer: THREE.WebGLRenderer, width?: number, height?: number, dpr?: number) {
     this.renderer = renderer;
@@ -271,9 +300,14 @@ export class PostProcessingPipeline {
     paperGrainPass.uniforms.uIntensity.value = this.config.paperGrainIntensity;
 
     const prevRenderTarget = this.renderer.getRenderTarget();
+    const prevToneMapping = this.renderer.toneMapping;
     try {
+      // Shaded/cutout materials apply ACESFilmic themselves so scene.background,
+      // shadeless, and glow stay color-exact with zero OutputPass tone-mapping shift.
+      this.renderer.toneMapping = THREE.NoToneMapping;
       composer.render();
     } finally {
+      this.renderer.toneMapping = prevToneMapping;
       this.renderer.setRenderTarget(prevRenderTarget);
     }
   }
@@ -290,6 +324,12 @@ export class PostProcessingPipeline {
     this.renderPass?.dispose();
     this.composer?.dispose();
     this.occluderMaterial?.dispose();
+    for (const byAlpha of this.cutoutOccluders.values()) {
+      for (const mat of byAlpha.values()) {
+        mat.dispose();
+      }
+    }
+    this.cutoutOccluders.clear();
 
     this.bloomPass = null;
     this.glowTarget = null;
@@ -325,10 +365,11 @@ export class PostProcessingPipeline {
 
     const outputPass = new OutputPass();
 
+    // Order: linear scene -> sRGB (NoToneMapping) -> premultiplied-safe bloom -> perceptual sRGB grain.
     composer.addPass(renderPass);
+    composer.addPass(outputPass);
     composer.addPass(bloomCompositePass);
     composer.addPass(paperGrainPass);
-    composer.addPass(outputPass);
 
     this.composer = composer;
     this.renderPass = renderPass;
@@ -366,11 +407,40 @@ export class PostProcessingPipeline {
     });
   }
 
+  private getOccluderForMaterial(material: THREE.Material): THREE.MeshBasicMaterial {
+    if (
+      'alphaTest' in material &&
+      typeof material.alphaTest === 'number' &&
+      material.alphaTest > 0 &&
+      'map' in material &&
+      material.map instanceof THREE.Texture
+    ) {
+      const map = material.map;
+      const alphaTest = material.alphaTest;
+      let byAlpha = this.cutoutOccluders.get(map);
+      if (!byAlpha) {
+        byAlpha = new Map<number, THREE.MeshBasicMaterial>();
+        this.cutoutOccluders.set(map, byAlpha);
+      }
+      let cached = byAlpha.get(alphaTest);
+      if (!cached) {
+        cached = new THREE.MeshBasicMaterial({
+          color: 0x000000,
+          map,
+          alphaTest,
+          side: THREE.DoubleSide,
+        });
+        byAlpha.set(alphaTest, cached);
+      }
+      return cached;
+    }
+    return this.occluderMaterial!;
+  }
+
   private renderGlowMask(scene: THREE.Scene, camera: THREE.Camera): void {
     const renderer = this.renderer;
     const glowTarget = this.glowTarget!;
     const bloomPass = this.bloomPass!;
-    const occluderMaterial = this.occluderMaterial!;
 
     const prevBackground = scene.background;
     renderer.getClearColor(this.prevClearColor);
@@ -393,11 +463,11 @@ export class PostProcessingPipeline {
           if (mat.some((entry) => isGlowMaterial(entry))) {
             savedMaterials.push({ mesh: obj, material: mat });
             obj.material = mat.map((entry) =>
-              isGlowMaterial(entry) ? entry : occluderMaterial,
+              isGlowMaterial(entry) ? entry : this.getOccluderForMaterial(entry),
             );
           } else if (mat.some((entry) => !isNonOccludingHelperMaterial(entry))) {
             savedMaterials.push({ mesh: obj, material: mat });
-            obj.material = occluderMaterial;
+            obj.material = mat.map((entry) => this.getOccluderForMaterial(entry));
           } else if (obj.visible) {
             savedVisibilities.push(obj);
             obj.visible = false;
@@ -414,7 +484,7 @@ export class PostProcessingPipeline {
         }
 
         savedMaterials.push({ mesh: obj, material: mat });
-        obj.material = occluderMaterial;
+        obj.material = this.getOccluderForMaterial(mat);
         return;
       }
 

@@ -100,6 +100,7 @@ function createMockRenderer(opts?: {
 
 interface PipelineInternals {
   composer: {
+    passes: unknown[];
     render: (...args: unknown[]) => void;
     dispose: () => void;
     setSize: (w: number, h: number) => void;
@@ -107,6 +108,7 @@ interface PipelineInternals {
     renderTarget1: THREE.WebGLRenderTarget;
     renderTarget2: THREE.WebGLRenderTarget;
   } | null;
+  renderPass: unknown;
   bloomPass: {
     threshold: number;
     strength: number;
@@ -129,9 +131,11 @@ interface PipelineInternals {
   } | null;
   outputPass: {
     enabled: boolean;
+    material: THREE.RawShaderMaterial;
     dispose: () => void;
   } | null;
   occluderMaterial: THREE.MeshBasicMaterial | null;
+  cutoutOccluders: Map<THREE.Texture, Map<number, THREE.MeshBasicMaterial>>;
 }
 
 describe('StrokeMaterialFactory toon shading & fills', () => {
@@ -192,8 +196,23 @@ describe('StrokeMaterialFactory toon shading & fills', () => {
       expect(shader.fragmentShader).toContain('smoothstep');
       expect(shader.fragmentShader).toContain('reflectedLight.directDiffuse');
       expect(shader.fragmentShader).toContain('RECIPROCAL_PI');
+      expect(shader.fragmentShader).toContain('guratAcesFilmic');
+      expect(mat.toneMapped).toBe(false);
       expect(shader.fragmentShader).not.toBe(THREE.ShaderLib.standard.fragmentShader);
       expect(countBraceBalance(shader.vertexShader)).toBe(0);
+      expect(countBraceBalance(shader.fragmentShader)).toBe(0);
+    }
+
+    // Shadeless and glow materials stay un-tonemapped (no ACESFilmic injection)
+    for (const unlitMat of [shadelessStroke, glowStroke]) {
+      expect(unlitMat.toneMapped).toBe(false);
+      const shader = {
+        uniforms: {},
+        vertexShader: THREE.ShaderLib.basic.vertexShader,
+        fragmentShader: THREE.ShaderLib.basic.fragmentShader,
+      } as THREE.WebGLProgramParametersWithUniforms;
+      unlitMat.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
+      expect(shader.fragmentShader).not.toContain('guratAcesFilmic');
       expect(countBraceBalance(shader.fragmentShader)).toBe(0);
     }
 
@@ -597,5 +616,116 @@ describe('PostProcessingPipeline (Review Focus #4)', () => {
     const rendersBefore = mocks.render.mock.calls.length;
     pipeline.render(scene, camera);
     expect(mocks.render.mock.calls.length).toBe(rendersBefore);
+  });
+
+  it('disables OutputPass ACES tone-mapping, restores renderer.toneMapping, and runs paperGrain after sRGB output', () => {
+    const { renderer, mocks } = createMockRenderer({ width: 640, height: 480, dpr: 1 });
+    expect(mocks.toneMapping).toBe(THREE.ACESFilmicToneMapping);
+
+    const pipeline = new PostProcessingPipeline(renderer, 640, 480, 1);
+    const internals = pipeline as unknown as PipelineInternals;
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#f5f5f7');
+    const camera = new THREE.PerspectiveCamera();
+
+    pipeline.setConfig({ bloomEnabled: true, paperGrainEnabled: true });
+    pipeline.render(scene, camera);
+
+    // OutputPass runs with SRGB_TRANSFER only (no ACES_FILMIC_TONE_MAPPING)
+    expect(internals.outputPass?.material.defines.SRGB_TRANSFER).toBe('');
+    expect(internals.outputPass?.material.defines.ACES_FILMIC_TONE_MAPPING).toBeUndefined();
+    // renderer.toneMapping is restored after composer.render()
+    expect(mocks.toneMapping).toBe(THREE.ACESFilmicToneMapping);
+
+    // Pass order: renderPass -> outputPass -> bloomCompositePass -> paperGrainPass
+    const passes = internals.composer?.passes ?? [];
+    expect(passes).toEqual([
+      internals.renderPass,
+      internals.outputPass,
+      internals.bloomCompositePass,
+      internals.paperGrainPass,
+    ]);
+
+    // Bloom composite shader preserves sRGB-consistent premultiplied alpha for transparent exports
+    const compositeFrag = internals.bloomCompositePass?.material.fragmentShader ?? '';
+    expect(countBraceBalance(compositeFrag)).toBe(0);
+    expect(compositeFrag).toContain('guratLinearToSrgb');
+    expect(compositeFrag).toContain('guratSrgbToLinear');
+    expect(compositeFrag).toContain('bloomSrgb');
+    expect(compositeFrag).toContain('min( combinedSrgb, vec3( outAlpha ) )');
+
+    // Paper grain shader clamps to [0, base.a] in perceptual sRGB space
+    const grainFrag = internals.paperGrainPass?.material.fragmentShader ?? '';
+    expect(countBraceBalance(grainFrag)).toBe(0);
+    expect(grainFrag).toContain('clamp( base.rgb + delta * base.a, vec3( 0.0 ), vec3( base.a ) )');
+
+    pipeline.dispose();
+  });
+
+  it('uses cached alpha-tested black occluders for cutout meshes during glow pass and disposes them', () => {
+    const leafTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    const cutoutMatA = new THREE.MeshStandardMaterial({
+      color: '#22c55e',
+      map: leafTex,
+      alphaTest: 0.45,
+      side: THREE.DoubleSide,
+    });
+    const cutoutMatB = new THREE.MeshStandardMaterial({
+      color: '#16a34a',
+      map: leafTex,
+      alphaTest: 0.45,
+      side: THREE.DoubleSide,
+    });
+    const solidMat = new THREE.MeshStandardMaterial({ color: '#ffffff' });
+
+    const cutoutMeshA = new THREE.Mesh(new THREE.PlaneGeometry(), cutoutMatA);
+    const cutoutMeshB = new THREE.Mesh(new THREE.PlaneGeometry(), cutoutMatB);
+    const solidMesh = new THREE.Mesh(new THREE.BoxGeometry(), solidMat);
+
+    const scene = new THREE.Scene();
+    scene.add(cutoutMeshA, cutoutMeshB, solidMesh);
+    const camera = new THREE.PerspectiveCamera();
+
+    let capturedCutoutA: THREE.Material | THREE.Material[] | null = null;
+    let capturedCutoutB: THREE.Material | THREE.Material[] | null = null;
+    let capturedSolid: THREE.Material | THREE.Material[] | null = null;
+    let captured = false;
+
+    const { renderer } = createMockRenderer({
+      onRender: (renderScene) => {
+        if (renderScene !== scene || captured) return;
+        captured = true;
+        capturedCutoutA = cutoutMeshA.material;
+        capturedCutoutB = cutoutMeshB.material;
+        capturedSolid = solidMesh.material;
+      },
+    });
+
+    const pipeline = new PostProcessingPipeline(renderer, 640, 480, 1);
+    pipeline.setConfig({ bloomEnabled: true });
+    pipeline.render(scene, camera);
+
+    const internals = pipeline as unknown as PipelineInternals;
+    expect(capturedCutoutA).toBeInstanceOf(THREE.MeshBasicMaterial);
+    expect(capturedCutoutA).toBe(capturedCutoutB); // cached per (map, alphaTest)
+    expect(capturedCutoutA).not.toBe(capturedSolid); // distinct from solid untextured occluder
+    const occluder = capturedCutoutA as unknown as THREE.MeshBasicMaterial;
+    expect(occluder.color.getHex()).toBe(0x000000);
+    expect(occluder.map).toBe(leafTex);
+    expect(occluder.alphaTest).toBe(0.45);
+    expect(occluder.side).toBe(THREE.DoubleSide);
+
+    // Originals restored
+    expect(cutoutMeshA.material).toBe(cutoutMatA);
+    expect(cutoutMeshB.material).toBe(cutoutMatB);
+    expect(solidMesh.material).toBe(solidMat);
+
+    // Cached cutout occluders disposed cleanly
+    const cachedOccluderSpy = vi.spyOn(occluder, 'dispose');
+    pipeline.dispose();
+    expect(cachedOccluderSpy).toHaveBeenCalledTimes(1);
+    expect(internals.cutoutOccluders.size).toBe(0);
+
+    leafTex.dispose();
   });
 });
