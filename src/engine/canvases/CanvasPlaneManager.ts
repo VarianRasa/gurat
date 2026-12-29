@@ -40,6 +40,9 @@ const MIN_CANVAS_DIM = 0.1;
 
 const LAYER_Z_STEP = 0.002;
 const FILL_Z_OFFSET = 0.0006;
+const OVERLAY_BODY_Z_OFFSET = -0.0014;
+const OVERLAY_GRID_Z_OFFSET = -0.0012;
+const OVERLAY_FRAME_Z_OFFSET = -0.001;
 const REF_OPACITY_OVERRIDE = 0.25;
 const CONTEXT_FADE_MULTIPLIER = 0.22;
 
@@ -876,6 +879,7 @@ export class CanvasPlaneManager {
     bodyMesh.name = `${data.id}-body`;
     bodyMesh.userData.isCanvasOverlay = true;
     bodyMesh.userData.canvasId = data.id;
+    bodyMesh.position.z = OVERLAY_BODY_Z_OFFSET;
     bodyMesh.renderOrder = 0;
 
     const gridGeometry = buildGridGeometry(data.width, data.height);
@@ -889,6 +893,7 @@ export class CanvasPlaneManager {
     gridMesh.name = `${data.id}-grid`;
     gridMesh.userData.isCanvasOverlay = true;
     gridMesh.userData.canvasId = data.id;
+    gridMesh.position.z = OVERLAY_GRID_Z_OFFSET;
     gridMesh.renderOrder = 1;
 
     const frameGeometry = buildFrameGeometry(data.width, data.height);
@@ -902,6 +907,7 @@ export class CanvasPlaneManager {
     frameMesh.name = `${data.id}-frame`;
     frameMesh.userData.isCanvasOverlay = true;
     frameMesh.userData.canvasId = data.id;
+    frameMesh.position.z = OVERLAY_FRAME_Z_OFFSET;
     frameMesh.renderOrder = 2;
 
     overlayGroup.add(bodyMesh, gridMesh, frameMesh);

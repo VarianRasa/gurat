@@ -124,6 +124,37 @@ describe('CanvasPlaneManager', () => {
     (artwork.material as THREE.Material).dispose();
   });
 
+  it('positions all canvas overlay meshes strictly behind Layer 0 fills to avoid overlap and z-fighting', () => {
+    const camera = makeFrontCamera();
+    const canvas = manager.createViewAlignedCanvas(camera, new THREE.Vector3(0, 0, 0));
+    const layer0FillZ = manager.getLayerZOffset(canvas.id, canvas.layers[0].id, true);
+
+    const overlayMeshes: Array<THREE.Mesh | THREE.LineSegments> = [];
+    for (const overlay of manager.getOverlayObjects()) {
+      overlay.traverse((child) => {
+        if (child instanceof THREE.Mesh || child instanceof THREE.LineSegments) {
+          overlayMeshes.push(child);
+        }
+      });
+    }
+
+    expect(overlayMeshes.map((mesh) => mesh.name).sort()).toEqual([
+      `${canvas.id}-body`,
+      `${canvas.id}-frame`,
+      `${canvas.id}-grid`,
+    ]);
+    for (const mesh of overlayMeshes) {
+      expect(mesh.position.z).toBeLessThan(layer0FillZ);
+    }
+
+    const body = overlayMeshes.find((mesh) => mesh.name === `${canvas.id}-body`)!;
+    const grid = overlayMeshes.find((mesh) => mesh.name === `${canvas.id}-grid`)!;
+    const frame = overlayMeshes.find((mesh) => mesh.name === `${canvas.id}-frame`)!;
+    expect(body.position.z).toBeLessThan(grid.position.z);
+    expect(grid.position.z).toBeLessThan(frame.position.z);
+    expect(frame.position.z).toBeLessThan(layer0FillZ);
+  });
+
   it('manages nested layer CRUD, prevents deleting the last layer, and computes deterministic z-offsets', () => {
     const camera = makeFrontCamera();
     const canvas = manager.createViewAlignedCanvas(camera, new THREE.Vector3(0, 0, 0));
