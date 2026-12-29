@@ -471,3 +471,215 @@ describe('Phase 2A SceneExporter & EngineSnapshot', () => {
     expect(snap.fillCount).toBe(0);
   });
 });
+
+describe('Phase 2A Review Round 1 regressions', () => {
+  it('transforms and duplicates canvas-owned strokes accurately on a translated, rotated, and scaled CanvasPlane (in-plane Z preserved & off-plane detached)', () => {
+    const { controller, canvases, strokes, history } = createPhase2Harness();
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+    camera.position.set(0, 0, 10);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+
+    // Wall canvas perpendicular to X (rotated 90deg around Y so local X->-Z, local Y->+Y, local Z->+X),
+    // translated to [2, 1, 0], and non-uniformly scaled [2, 0.5, 1].
+    const wall = canvases.createPerpendicularCanvas(camera, new THREE.Vector3(2, 1, 0), 'x');
+    canvases.transformCanvas(wall.id, [2, 1, 0], [0, Math.PI / 2, 0], [2, 0.5, 1]);
+
+    const s = makeStroke('wall-s', [0, 1], {
+      canvasId: wall.id,
+      canvasLayerId: wall.activeLayerId,
+      y: 0,
+      z: 0,
+    });
+    strokes.set(s.id, s);
+    controller.setSelection([s.id]);
+
+    // In-plane world move: dy = +1 -> local dy = +2 (scale Y = 0.5), dz = -2 -> local dx = +1 (scale X = 2).
+    expect(controller.applyTransformSelected('move', [0, 1, -2])).toBe(true);
+    const moved = strokes.get(s.id)!;
+    expect(moved.canvasId).toBe(wall.id);
+    expect(moved.points[0].position[0]).toBeCloseTo(1, 4);
+    expect(moved.points[0].position[1]).toBeCloseTo(2, 4);
+    expect(moved.points[0].position[2]).toBeCloseTo(0, 4);
+    expect(moved.points[1].position[0]).toBeCloseTo(2, 4);
+
+    // Undo back to origin.
+    expect(history.undo()).toBe(true);
+    expect(strokes.get(s.id)!.points[0].position[0]).toBeCloseTo(0, 4);
+    expect(strokes.get(s.id)!.points[0].position[1]).toBeCloseTo(0, 4);
+
+    // Duplicate with a world offset containing a normal (+X = 5) component drops local Z & respects scale.
+    const dupes = controller.duplicateSelected([5, 1, -2]);
+    expect(dupes).toHaveLength(1);
+    const dupe = strokes.get(dupes[0].id)!;
+    expect(dupe.canvasId).toBe(wall.id);
+    expect(dupe.points[0].position[0]).toBeCloseTo(1, 4);
+    expect(dupe.points[0].position[1]).toBeCloseTo(2, 4);
+    expect(dupe.points[0].position[2]).toBeCloseTo(0, 4);
+
+    // Off-plane world move along canvas normal (+X = +3) detaches cleanly to world space.
+    controller.setSelection([s.id]);
+    expect(controller.applyTransformSelected('move', [3, 0, 0])).toBe(true);
+    const detached = strokes.get(s.id)!;
+    expect(detached.canvasId).toBeNull();
+    expect(detached.canvasLayerId).toBeNull();
+    expect(detached.points[0].position[0]).toBeCloseTo(5, 4);
+    expect(detached.points[0].position[1]).toBeCloseTo(1, 4);
+    expect(detached.points[0].position[2]).toBeCloseTo(0, 4);
+  });
+
+  it('does not falsely pair unrelated 4-vertex fills on the same canvas during mirrored transforms', () => {
+    const { controller, canvases, fills } = createPhase2Harness();
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+    camera.position.set(0, 0, 10);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+
+    const canvas = canvases.createViewAlignedCanvas(camera, new THREE.Vector3(0, 0, 0));
+    controller.setMirror({ enabled: true, axis: 'x', position: [0, 0, 0], rotation: [0, 0, 0] });
+
+    // Both fills share planeOrigin [0, 0, 0], planeNormal [0, 0, 1], groupId, and 4 vertices,
+    // but are NOT mirror images of each other across x = 0.
+    const left = makeFill('f-left', {
+      canvasId: canvas.id,
+      canvasLayerId: canvas.activeLayerId,
+      planeOrigin: [0, 0, 0],
+      contour: [
+        [-3, 0],
+        [-2, 0],
+        [-2, 1],
+        [-3, 1],
+      ],
+    });
+    const unrelatedRight = makeFill('f-unrelated', {
+      canvasId: canvas.id,
+      canvasLayerId: canvas.activeLayerId,
+      planeOrigin: [0, 0, 0],
+      contour: [
+        [1, 3],
+        [4, 3],
+        [4, 5],
+        [1, 5],
+      ],
+    });
+    fills.set(left.id, left);
+    fills.set(unrelatedRight.id, unrelatedRight);
+
+    controller.setSelectedFills([left.id]);
+    expect(controller.applyTransformSelected('move', [0, 2, 0])).toBe(true);
+
+    // Unrelated fill must remain completely untouched.
+    expect(fills.get(unrelatedRight.id)!.planeOrigin).toEqual([0, 0, 0]);
+    expect(fills.get(unrelatedRight.id)!.contour).toEqual([
+      [1, 3],
+      [4, 3],
+      [4, 5],
+      [1, 5],
+    ]);
+
+    // True mirror twin (with reversed cyclic vertex ordering) MUST still pair and transform symmetrically.
+    const trueTwin = makeFill('f-twin', {
+      canvasId: canvas.id,
+      canvasLayerId: canvas.activeLayerId,
+      planeOrigin: [0, 0, 0],
+      contour: [
+        [3, 3],
+        [3, 2],
+        [2, 2],
+        [2, 3],
+      ],
+    });
+    fills.set(trueTwin.id, trueTwin);
+    controller.setSelectedFills([left.id]);
+    expect(controller.applyTransformSelected('move', [0, 1, 0])).toBe(true);
+    expect(fills.get(left.id)!.planeOrigin[1]).toBeCloseTo(3, 4);
+    expect(fills.get(trueTwin.id)!.planeOrigin[1]).toBeCloseTo(1, 4);
+  });
+
+  it('compares selectStrokeAtWorldPoint in true world space across scaled canvases and world strokes', () => {
+    const { controller, canvases, strokes } = createPhase2Harness();
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+    camera.position.set(0, 0, 10);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+
+    // Small canvas (scale 0.25): local x=0.8 maps to world x=0.20 (0.20 units from origin).
+    const smallCanvas = canvases.createViewAlignedCanvas(camera, new THREE.Vector3(0, 0, 0));
+    canvases.transformCanvas(smallCanvas.id, [0, 0, 0], [0, 0, 0], [0.25, 0.25, 1]);
+    strokes.set(
+      'small-s',
+      makeStroke('small-s', [0.8, 0.8], {
+        canvasId: smallCanvas.id,
+        canvasLayerId: smallCanvas.activeLayerId,
+      }),
+    );
+
+    // Large canvas (scale 3): local x=0.05 maps to world x=0.15 (closer in world space, even though
+    // local x=0.05 vs world x=0.10 below).
+    const largeCanvas = canvases.createViewAlignedCanvas(camera, new THREE.Vector3(0, 0, 0));
+    canvases.transformCanvas(largeCanvas.id, [0, 0, 0], [0, 0, 0], [3, 3, 1]);
+    strokes.set(
+      'large-s',
+      makeStroke('large-s', [0.05, 0.05], {
+        canvasId: largeCanvas.id,
+        canvasLayerId: largeCanvas.activeLayerId,
+      }),
+    );
+
+    // World stroke at x=0.18 (closer than small-s at 0.20, farther than large-s at 0.15).
+    strokes.set('world-s', makeStroke('world-s', [0.18, 0.18]));
+
+    expect(controller.selectStrokeAtWorldPoint([0, 0, 0], 1)).toBe('large-s');
+
+    // Move large-s outside radius; world-s (0.18) must beat small-s (0.20) in world space.
+    strokes.delete('large-s');
+    expect(controller.selectStrokeAtWorldPoint([0, 0, 0], 1)).toBe('world-s');
+
+    // Move small-s to local x=0.4 -> world x=0.10; now small-s must beat world-s (0.18).
+    strokes.set(
+      'small-s',
+      makeStroke('small-s', [0.4, 0.4], {
+        canvasId: smallCanvas.id,
+        canvasLayerId: smallCanvas.activeLayerId,
+      }),
+    );
+    expect(controller.selectStrokeAtWorldPoint([0, 0, 0], 1)).toBe('small-s');
+  });
+
+  it('scales canvas-local fill offsets properly and ignores normal offset components in spawnOffsetCopies', () => {
+    const { controller, canvases, fills } = createPhase2Harness();
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+    camera.position.set(0, 0, 10);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+
+    const scaled = canvases.createViewAlignedCanvas(camera, new THREE.Vector3(0, 0, 0));
+    canvases.transformCanvas(scaled.id, [0, 0, 0], [0, 0, 0], [2, 0.5, 1]);
+
+    const fill = makeFill('scaled-fill', {
+      canvasId: scaled.id,
+      canvasLayerId: scaled.activeLayerId,
+      planeOrigin: [0, 0, -0.0006],
+      contour: [
+        [0, 0],
+        [1, 0],
+        [1, 1],
+        [0, 1],
+      ],
+    });
+    fills.set(fill.id, fill);
+    controller.setSelectedFills([fill.id]);
+
+    // World offset [1, 1, 10]: normal Z=10 must NOT inflate in-plane X/Y shift.
+    // With scale [2, 0.5, 1], local delta must be [0.5, 2.0] and Z stays -0.0006.
+    controller.duplicateSelected([1, 1, 10]);
+    const dupeId = controller.getSelectedFillIds()[0];
+    expect(dupeId).toBeDefined();
+    expect(dupeId).not.toBe(fill.id);
+    const dupe = fills.get(dupeId)!;
+    expect(dupe.canvasId).toBe(scaled.id);
+    expect(dupe.planeOrigin[0]).toBeCloseTo(0.5, 4);
+    expect(dupe.planeOrigin[1]).toBeCloseTo(2.0, 4);
+    expect(dupe.planeOrigin[2]).toBeCloseTo(-0.0006, 5);
+  });
+});

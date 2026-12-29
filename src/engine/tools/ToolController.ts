@@ -148,10 +148,40 @@ function cloneFill(fill: FillPolygonData): FillPolygonData {
   };
 }
 
-function translateStroke(stroke: StrokeData, offset: Vec3, newId: string, groupId: string): StrokeData {
+function worldDeltaToCanvasLocalXY(offset: Vec3, invMatrix: THREE.Matrix4): [number, number] {
+  // Apply linear 3x3 part of invMatrix without renormalizing so canvas scale is preserved,
+  // and drop local Z so in-plane duplicates stay cleanly on the canvas layer.
+  const e = invMatrix.elements;
+  return [
+    e[0] * offset[0] + e[4] * offset[1] + e[8] * offset[2],
+    e[1] * offset[0] + e[5] * offset[1] + e[9] * offset[2],
+  ];
+}
+
+function translateStroke(
+  stroke: StrokeData,
+  offset: Vec3,
+  newId: string,
+  groupId: string,
+  canvases?: CanvasPlaneManager,
+): StrokeData {
   const cloned = cloneStroke(stroke);
   cloned.id = newId;
   cloned.groupId = groupId;
+  if (cloned.canvasId && canvases) {
+    const matrix = getCanvasMatrix(canvases, cloned.canvasId);
+    if (matrix) {
+      _invMatrix.copy(matrix).invert();
+      const [lx, ly] = worldDeltaToCanvasLocalXY(offset, _invMatrix);
+      for (const pt of cloned.points) {
+        pt.position[0] += lx;
+        pt.position[1] += ly;
+      }
+      return cloned;
+    }
+    cloned.canvasId = null;
+    cloned.canvasLayerId = null;
+  }
   for (const pt of cloned.points) {
     pt.position[0] += offset[0];
     pt.position[1] += offset[1];
@@ -247,12 +277,88 @@ function fillGeometryEquals(a: FillPolygonData, b: FillPolygonData): boolean {
   return true;
 }
 
-function fillsMirrorMatch(a: FillPolygonData, b: FillPolygonData): boolean {
+function ringMatchesWorld(
+  ringA: readonly Vec3[],
+  ringB: readonly Vec3[],
+  epsSq: number,
+): boolean {
+  const n = ringA.length;
+  if (n !== ringB.length) return false;
+  if (n === 0) return true;
+
+  for (let start = 0; start < n; start++) {
+    let fwd = true;
+    let rev = true;
+    for (let i = 0; i < n; i++) {
+      const a = ringA[i];
+      if (fwd && distSqVec3(a, ringB[(start + i) % n]) > epsSq) {
+        fwd = false;
+      }
+      if (rev && distSqVec3(a, ringB[(start - i + n) % n]) > epsSq) {
+        rev = false;
+      }
+      if (!fwd && !rev) break;
+    }
+    if (fwd || rev) return true;
+  }
+  return false;
+}
+
+function fillsMirrorMatch(
+  a: FillPolygonData,
+  b: FillPolygonData,
+  canvases?: CanvasPlaneManager,
+): boolean {
   if (a.groupId !== b.groupId || a.contour.length !== b.contour.length) return false;
-  return (
-    distSqVec3(a.planeOrigin, b.planeOrigin) <= MIRROR_MATCH_EPS_SQ &&
-    distSqVec3(a.planeNormal, b.planeNormal) <= MIRROR_MATCH_EPS_SQ
+  const holesA = a.holes ?? [];
+  const holesB = b.holes ?? [];
+  if (holesA.length !== holesB.length) return false;
+
+  const matrixA = getCanvasMatrix(canvases, a.canvasId);
+  const matrixB = getCanvasMatrix(canvases, b.canvasId);
+  const basisA = computePlaneBasis(a.planeNormal, a.planeTangent);
+  const basisB = computePlaneBasis(b.planeNormal, b.planeTangent);
+
+  const worldContourA = fillRingToWorld3D(
+    a.contour,
+    a.planeOrigin,
+    basisA.tangent,
+    basisA.bitangent,
+    matrixA,
   );
+  const worldContourB = fillRingToWorld3D(
+    b.contour,
+    b.planeOrigin,
+    basisB.tangent,
+    basisB.bitangent,
+    matrixB,
+  );
+  if (!ringMatchesWorld(worldContourA, worldContourB, MIRROR_MATCH_EPS_SQ)) {
+    return false;
+  }
+
+  if (holesA.length === 0) return true;
+
+  const worldHolesA = holesA.map((h) =>
+    fillRingToWorld3D(h, a.planeOrigin, basisA.tangent, basisA.bitangent, matrixA),
+  );
+  const worldHolesB = holesB.map((h) =>
+    fillRingToWorld3D(h, b.planeOrigin, basisB.tangent, basisB.bitangent, matrixB),
+  );
+  const matched = new Array<boolean>(worldHolesB.length).fill(false);
+  for (const ha of worldHolesA) {
+    let found = false;
+    for (let j = 0; j < worldHolesB.length; j++) {
+      if (matched[j]) continue;
+      if (ringMatchesWorld(ha, worldHolesB[j], MIRROR_MATCH_EPS_SQ)) {
+        matched[j] = true;
+        found = true;
+        break;
+      }
+    }
+    if (!found) return false;
+  }
+  return true;
 }
 
 function createMirroredFill(
@@ -666,6 +772,29 @@ function applyRawTransformToPoint(
   };
 }
 
+function strokeWorldDistanceSq(
+  stroke: StrokeData,
+  worldPoint: Vec3,
+  matrix: THREE.Matrix4,
+): number {
+  const pts = stroke.points;
+  if (pts.length === 0) return Infinity;
+  if (pts.length === 1) {
+    return distSqVec3(transformPointByMatrix(pts[0].position, matrix), worldPoint);
+  }
+  let best = Infinity;
+  let prev = transformPointByMatrix(pts[0].position, matrix);
+  for (let i = 1; i < pts.length; i++) {
+    const curr = transformPointByMatrix(pts[i].position, matrix);
+    const dSq = pointToSegmentDistanceSq(worldPoint, prev, curr);
+    if (dSq < best) {
+      best = dSq;
+    }
+    prev = curr;
+  }
+  return best;
+}
+
 function transformStrokeFromBaseline(
   baseline: StrokeData,
   mode: TransformMode,
@@ -673,32 +802,70 @@ function transformStrokeFromBaseline(
   pivot: Vec3,
   isMirrored: boolean,
   mirrorBasis: MirrorBasis | null,
+  canvases?: CanvasPlaneManager,
 ): StrokeData {
   const rotQuat =
     mode === 'rotate'
       ? new THREE.Quaternion().setFromEuler(new THREE.Euler(delta[0], delta[1], delta[2], 'XYZ'))
       : null;
 
+  const sourceMatrix = getCanvasMatrix(canvases, baseline.canvasId);
   const out = cloneStroke(baseline);
+
+  const worldPositions: Vec3[] = [];
+  const worldNormals: Vec3[] = [];
   for (const pt of out.points) {
+    const srcPos = sourceMatrix ? transformPointByMatrix(pt.position, sourceMatrix) : pt.position;
+    const srcNorm = sourceMatrix ? transformNormalByMatrix(pt.normal, sourceMatrix) : pt.normal;
+
     if (!isMirrored || !mirrorBasis) {
-      const next = applyRawTransformToPoint(pt.position, pt.normal, mode, delta, pivot, rotQuat);
-      pt.position = next.position;
-      pt.normal = next.normal;
+      const next = applyRawTransformToPoint(srcPos, srcNorm, mode, delta, pivot, rotQuat);
+      worldPositions.push(next.position);
+      worldNormals.push(next.normal);
     } else {
       // Exact Householder conjugation R(T(R(p))) works for any plane axis, offset, or rotation.
-      const reflPos = reflectPointWithBasis(pt.position, mirrorBasis.origin, mirrorBasis.normal);
-      const reflNorm = reflectNormalWithBasis(pt.normal, mirrorBasis.normal);
+      const reflPos = reflectPointWithBasis(srcPos, mirrorBasis.origin, mirrorBasis.normal);
+      const reflNorm = reflectNormalWithBasis(srcNorm, mirrorBasis.normal);
       const next = applyRawTransformToPoint(reflPos, reflNorm, mode, delta, pivot, rotQuat);
-      pt.position = reflectPointWithBasis(next.position, mirrorBasis.origin, mirrorBasis.normal);
-      pt.normal = reflectNormalWithBasis(next.normal, mirrorBasis.normal);
+      worldPositions.push(reflectPointWithBasis(next.position, mirrorBasis.origin, mirrorBasis.normal));
+      worldNormals.push(reflectNormalWithBasis(next.normal, mirrorBasis.normal));
     }
+  }
+
+  if (baseline.canvasId && sourceMatrix) {
+    _invMatrix.copy(sourceMatrix).invert();
+    const localPositions = worldPositions.map((wp) => transformPointByMatrix(wp, _invMatrix));
+    const stayOnCanvas = localPositions.every(
+      (lp, i) => Math.abs(lp[2] - baseline.points[i].position[2]) <= COPLANAR_EPS,
+    );
+    if (stayOnCanvas) {
+      _invNormalMatrix.getNormalMatrix(_invMatrix);
+      for (let i = 0; i < out.points.length; i++) {
+        out.points[i].position = localPositions[i];
+        const wn = worldNormals[i];
+        _tmpVec.set(wn[0], wn[1], wn[2]).applyMatrix3(_invNormalMatrix);
+        if (_tmpVec.lengthSq() > MIN_VEC_LEN_SQ) _tmpVec.normalize();
+        out.points[i].normal = [_tmpVec.x, _tmpVec.y, _tmpVec.z];
+      }
+      return out;
+    }
+    out.canvasId = null;
+    out.canvasLayerId = null;
+  }
+
+  for (let i = 0; i < out.points.length; i++) {
+    out.points[i].position = worldPositions[i];
+    out.points[i].normal = worldNormals[i];
   }
   return out;
 }
 
 function hasGeometryChanged(before: StrokeData, after: StrokeData): boolean {
-  if (before.points.length !== after.points.length) {
+  if (
+    before.canvasId !== after.canvasId ||
+    before.canvasLayerId !== after.canvasLayerId ||
+    before.points.length !== after.points.length
+  ) {
     return true;
   }
   for (let i = 0; i < before.points.length; i++) {
@@ -718,12 +885,20 @@ function hasGeometryChanged(before: StrokeData, after: StrokeData): boolean {
   return false;
 }
 
-function strokesGeometryMatch(a: StrokeData, b: StrokeData): boolean {
+function strokesGeometryMatch(
+  a: StrokeData,
+  b: StrokeData,
+  canvases?: CanvasPlaneManager,
+): boolean {
   if (a.brushId !== b.brushId || a.groupId !== b.groupId || a.points.length !== b.points.length) {
     return false;
   }
+  const matrixA = getCanvasMatrix(canvases, a.canvasId);
+  const matrixB = getCanvasMatrix(canvases, b.canvasId);
   for (let i = 0; i < a.points.length; i++) {
-    if (distSqVec3(a.points[i].position, b.points[i].position) > MIRROR_MATCH_EPS_SQ) {
+    const pa = matrixA ? transformPointByMatrix(a.points[i].position, matrixA) : a.points[i].position;
+    const pb = matrixB ? transformPointByMatrix(b.points[i].position, matrixB) : b.points[i].position;
+    if (distSqVec3(pa, pb) > MIRROR_MATCH_EPS_SQ) {
       return false;
     }
   }
@@ -901,19 +1076,15 @@ export class ToolController {
 
     for (const stroke of this.host.getStrokes().values()) {
       if (!this.isStrokeAccessible(stroke)) continue;
-      let queryPoint = point;
-      let scaledRadiusSq = rSq;
+      let dSq: number;
       if (stroke.canvasId && this.host.canvases) {
         const matrix = getCanvasMatrix(this.host.canvases, stroke.canvasId);
-        const local = this.host.canvases.worldToCanvasLocal(stroke.canvasId, point);
-        if (!matrix || !local) continue;
-        queryPoint = local;
-        const localScale = getCanvasWorldToLocalScale(matrix);
-        const lr = radius / localScale;
-        scaledRadiusSq = lr * lr;
+        if (!matrix) continue;
+        dSq = strokeWorldDistanceSq(stroke, point, matrix);
+      } else {
+        dSq = strokeDistanceSq(stroke, point);
       }
-      const dSq = strokeDistanceSq(stroke, queryPoint);
-      if (dSq <= scaledRadiusSq && dSq <= bestDistSq) {
+      if (dSq <= bestDistSq) {
         bestDistSq = dSq;
         bestId = stroke.id;
       }
@@ -1591,11 +1762,11 @@ export class ToolController {
       const takenIds = new Set(selected.map((s) => s.id));
       const allStrokes = Array.from(this.host.getStrokes().values());
       for (const source of selected) {
-        const probe = createMirroredStroke(source, mirrorSnapshot, '__mirror-probe__');
+        const probe = this.createMirroredStrokeRespectingCanvas(source, '__mirror-probe__');
         for (const candidate of allStrokes) {
           if (takenIds.has(candidate.id)) continue;
           if (!this.isStrokeAccessible(candidate)) continue;
-          if (strokesGeometryMatch(probe, candidate)) {
+          if (strokesGeometryMatch(probe, candidate, this.host.canvases)) {
             takenIds.add(candidate.id);
             entries.push({
               before: cloneStroke(candidate),
@@ -1615,7 +1786,7 @@ export class ToolController {
         for (const candidate of allFills) {
           if (takenFillIds.has(candidate.id)) continue;
           if (!this.isFillAccessible(candidate)) continue;
-          if (fillsMirrorMatch(probe, candidate)) {
+          if (fillsMirrorMatch(probe, candidate, this.host.canvases)) {
             takenFillIds.add(candidate.id);
             fillEntries.push({
               before: cloneFill(candidate),
@@ -1657,6 +1828,7 @@ export class ToolController {
         effectivePivot,
         entry.isMirrored,
         session.mirrorBasis,
+        this.host.canvases,
       );
       this.host.replaceStroke(next);
     }
@@ -1792,7 +1964,7 @@ export class ToolController {
       const targetGroupId = this.host.stage.isGroupEditable(source.groupId)
         ? source.groupId
         : activeGroupId;
-      return translateStroke(source, offset, newId, targetGroupId);
+      return translateStroke(source, offset, newId, targetGroupId, this.host.canvases);
     });
 
     const createdFills: FillPolygonData[] = fillSources.map((source) => {
@@ -1807,11 +1979,10 @@ export class ToolController {
         const matrix = getCanvasMatrix(this.host.canvases, cloned.canvasId);
         if (matrix) {
           _invMatrix.copy(matrix).invert();
-          const localDelta = transformDirectionByMatrix(offset, _invMatrix);
-          const len = Math.hypot(offset[0], offset[1], offset[2]);
+          const [lx, ly] = worldDeltaToCanvasLocalXY(offset, _invMatrix);
           cloned.planeOrigin = [
-            cloned.planeOrigin[0] + localDelta[0] * len,
-            cloned.planeOrigin[1] + localDelta[1] * len,
+            cloned.planeOrigin[0] + lx,
+            cloned.planeOrigin[1] + ly,
             cloned.planeOrigin[2],
           ];
         } else {

@@ -415,6 +415,7 @@ export class GuratEngine {
   private isDrawingGuide = false;
   private selectedGuideId: string | null = null;
   private selectedCanvasId: string | null = null;
+  private hadTransientBookmarkEnv = false;
   private transformMode: TransformMode = 'move';
   private showGizmo = false;
   private stylusDetected = false;
@@ -972,17 +973,24 @@ export class GuratEngine {
   duplicateGuide(id: string): void {
     if (!this.guides.getGuide(id)) return;
     const before = this.guides.serialize();
+    const prevCanvasId = this.canvases.getActiveCanvasId();
     const copy = this.guides.duplicateGuide(id);
     if (!copy) return;
     const after = this.guides.serialize();
 
+    // Active Drawing Surface Rule: duplicating/activating a 3D Guide deactivates any active Canvas Plane.
+    this.canvases.setActiveCanvas(null);
+    this.selectedCanvasId = null;
     this.selectedGuideId = copy.id;
     this.tools.clearSelection();
     this.history.pushExecuted({
       label: 'Duplicate Guide',
       execute: () => {
+        this.canvases.setActiveCanvas(null);
+        this.selectedCanvasId = null;
         this.restoreGuideSnapshot(after);
         this.selectedGuideId = copy.id;
+        this.syncArtworkRenderStates(false);
         this.updateSelectionOverlay();
       },
       undo: () => {
@@ -990,9 +998,12 @@ export class GuratEngine {
         if (this.selectedGuideId === copy.id) {
           this.selectedGuideId = null;
         }
+        this.canvases.setActiveCanvas(prevCanvasId);
+        this.syncArtworkRenderStates(false);
         this.updateSelectionOverlay();
       },
     });
+    this.syncArtworkRenderStates(false);
     this.updateSelectionOverlay();
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
@@ -1268,6 +1279,10 @@ export class GuratEngine {
         for (const s of removedStrokes) this.addStrokeInternal(cloneStroke(s));
         for (const f of removedFills) this.addFillInternal(cloneFill(f));
         this.selectedCanvasId = prevSelectedCanvas;
+        if (this.selectedCanvasId !== null) {
+          this.guides.setActiveGuide(null);
+          this.selectedGuideId = null;
+        }
         this.tools.setSelection(prevStrokeSel);
         this.tools.setSelectedFills(prevFillSel);
         this.syncArtworkRenderStates(false);
@@ -1498,6 +1513,7 @@ export class GuratEngine {
 
   setContextFade(enabled: boolean): void {
     this.bookmarks.clearTransientEnvironment();
+    this.hadTransientBookmarkEnv = false;
     this.stage.updateEnvironment({ contextFadeEnabled: enabled });
     this.syncArtworkRenderStates(false);
     this.emitSnapshot();
@@ -1558,6 +1574,7 @@ export class GuratEngine {
 
   stopBookmarks(): void {
     this.bookmarks.stop();
+    this.hadTransientBookmarkEnv = false;
     this.applyEnvironmentToScene();
     this.emitSnapshot();
   }
@@ -1806,6 +1823,7 @@ export class GuratEngine {
 
   updateEnvironment(patch: Partial<EnvironmentConfig>): void {
     this.bookmarks.clearTransientEnvironment();
+    this.hadTransientBookmarkEnv = false;
     this.stage.updateEnvironment(patch);
     this.applyEnvironmentToScene();
     this.emitSnapshot();
@@ -1814,6 +1832,7 @@ export class GuratEngine {
 
   applyEnvironmentPreset(presetId: string): void {
     this.bookmarks.clearTransientEnvironment();
+    this.hadTransientBookmarkEnv = false;
     this.stage.applyPreset(presetId);
     this.applyEnvironmentToScene();
     this.emitSnapshot();
@@ -2232,6 +2251,7 @@ export class GuratEngine {
       this.guides.setActiveGuide(null);
     }
     this.bookmarks.hydrate(project.bookmarks ?? []);
+    this.hadTransientBookmarkEnv = false;
     this.cameraRig.setState(project.camera);
     this.tools.setMirror(project.mirror);
 
@@ -3071,6 +3091,9 @@ export class GuratEngine {
         contextFadeEnabled: false,
       });
       if (!eff.editable) continue;
+      if (this.guides.isIsolateEnabled() && this.guides.getActiveGuideId() !== null) {
+        if (fill.guideId !== this.guides.getActiveGuideId()) continue;
+      }
       const group = fill.canvasId ? this.canvases.getCanvasGroup(fill.canvasId) : undefined;
       if (group) group.updateMatrixWorld(true);
       const hit = raycastFillPolygon(ray, fill, group?.matrixWorld);
@@ -4132,6 +4155,11 @@ export class GuratEngine {
 
   private restoreCanvasSnapshot(snapshot: ReturnType<CanvasPlaneManager['serialize']>): void {
     this.canvases.hydrate(snapshot);
+    // Active Drawing Surface Rule: restoring an active Canvas Plane deactivates any active 3D Guide.
+    if (this.canvases.getActiveCanvasId() !== null) {
+      this.guides.setActiveGuide(null);
+      this.selectedGuideId = null;
+    }
     this.reparentAllCanvasArtwork();
   }
 
@@ -4262,8 +4290,12 @@ export class GuratEngine {
       const frame = this.bookmarks.tick(dtSec);
       if (frame) {
         this.cameraRig.setState(frame.camera);
-        if (frame.transientEnv) {
+        if (frame.transientEnv !== null) {
+          this.hadTransientBookmarkEnv = true;
           this.applyEnvironmentToScene(frame.transientEnv);
+        } else if (this.hadTransientBookmarkEnv) {
+          this.hadTransientBookmarkEnv = false;
+          this.applyEnvironmentToScene(null);
         }
         if (wasFlying && !this.bookmarks.isFlying()) {
           this.emitSnapshot();
