@@ -560,6 +560,32 @@ describe('App assembly, persistence & shortcuts', () => {
     fireEvent.keyDown(window, { key: 'Backspace' });
     expect(eng.deleteSelected).toHaveBeenCalledTimes(1);
 
+    // Fill-only selection deletes on Backspace/Delete
+    act(() => {
+      activeMockEngine!.emitSnapshot({
+        selectedStrokeIds: [],
+        selectedFillIds: ['fill-1'],
+        selectedGuideId: null,
+        selectedCanvasId: null,
+      });
+    });
+    fireEvent.keyDown(window, { key: 'Backspace' });
+    fireEvent.keyDown(window, { key: 'Delete' });
+    expect(eng.deleteSelected).toHaveBeenCalledTimes(3);
+
+    // Canvas-only selection deletes on Delete/Backspace
+    act(() => {
+      activeMockEngine!.emitSnapshot({
+        selectedStrokeIds: [],
+        selectedFillIds: [],
+        selectedGuideId: null,
+        selectedCanvasId: 'canvas-1',
+      });
+    });
+    fireEvent.keyDown(window, { key: 'Delete' });
+    fireEvent.keyDown(window, { key: 'Backspace' });
+    expect(eng.deleteSelected).toHaveBeenCalledTimes(5);
+
     // Shortcuts must be ignored while focused in an <input>
     const input = document.createElement('input');
     document.body.appendChild(input);

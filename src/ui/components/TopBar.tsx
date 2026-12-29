@@ -387,7 +387,9 @@ export function TopBar({
                   type="button"
                   role="menuitem"
                   disabled={
-                    snapshot.selectedStrokeIds.length === 0 && snapshot.selectedGuideId === null
+                    snapshot.selectedStrokeIds.length === 0 &&
+                    snapshot.selectedFillIds.length === 0 &&
+                    snapshot.selectedGuideId === null
                   }
                   onClick={() => {
                     engine?.duplicateSelected();

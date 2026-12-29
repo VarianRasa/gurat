@@ -621,7 +621,10 @@ export class CanvasPlaneManager {
     };
   }
 
-  pickCanvasAtRay(ray: THREE.Ray): string | null {
+  pickCanvasAtRay(
+    ray: THREE.Ray,
+    filterHit?: (canvasId: string, localPoint2D: [number, number]) => boolean,
+  ): string | null {
     if (!normalizeWorldRay(ray)) {
       return null;
     }
@@ -637,17 +640,18 @@ export class CanvasPlaneManager {
       _localRay.copy(_worldRay).applyMatrix4(_invMatrix);
       if (!_localRay.intersectPlane(_localPlane, _localHit)) continue;
 
+      const lx = _localHit.x;
+      const ly = _localHit.y;
       const halfW = entry.data.width / 2;
       const halfH = entry.data.height / 2;
-      if (
-        _localHit.x < -halfW ||
-        _localHit.x > halfW ||
-        _localHit.y < -halfH ||
-        _localHit.y > halfH
-      ) {
+      if (lx < -halfW || lx > halfW || ly < -halfH || ly > halfH) {
+        continue;
+      }
+      if (filterHit && !filterHit(entry.data.id, [lx, ly])) {
         continue;
       }
 
+      _localHit.set(lx, ly, 0);
       _worldHit.copy(_localHit).applyMatrix4(entry.group.matrixWorld);
       const dist = _worldHit.distanceTo(_worldRay.origin);
       if (dist < closestDist) {

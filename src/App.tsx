@@ -674,7 +674,12 @@ export default function App() {
         if (e.repeat) return;
         engine.setMirror({ enabled: !snap.mirror.enabled });
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (snap.selectedStrokeIds.length > 0 || snap.selectedGuideId !== null) {
+        if (
+          snap.selectedStrokeIds.length > 0 ||
+          snap.selectedFillIds.length > 0 ||
+          snap.selectedGuideId !== null ||
+          snap.selectedCanvasId !== null
+        ) {
           e.preventDefault();
           engine.deleteSelected();
         }

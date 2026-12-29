@@ -167,6 +167,7 @@ export function CanvasesRail() {
                   key={canvas.id}
                   type="button"
                   onClick={() => {
+                    if (openPopover === 'new-canvas') setOpenPopover('none');
                     engine?.setActiveCanvas(canvas.id);
                     setLayersCanvasId(isLayersOpen ? null : canvas.id);
                   }}

@@ -19,6 +19,7 @@ import {
   buildFillGeometry,
   computePlaneBasis,
   createPortalFrameArtwork,
+  isPointInFillPolygon,
   projectWorldPointsToPlane2D,
   raycastFillPolygon,
 } from '../fills/FillGeometryBuilder';
@@ -1346,8 +1347,10 @@ export class GuratEngine {
     const canvas = this.canvases.getCanvas(canvasId);
     const layer = canvas?.layers.find((l) => l.id === layerId);
     if (!layer || !Number.isFinite(opacity)) return;
+    const clamped = clamp(opacity, 0, 1);
+    if (Math.abs(layer.opacity - clamped) < 1e-6) return;
     const before = this.canvases.serialize();
-    this.canvases.setLayerOpacity(canvasId, layerId, opacity);
+    this.canvases.setLayerOpacity(canvasId, layerId, clamped);
     const after = this.canvases.serialize();
     this.recordCanvasCommand('Change Canvas Layer Opacity', before, after);
   }
@@ -1363,9 +1366,17 @@ export class GuratEngine {
   }
 
   reorderCanvasLayer(canvasId: string, layerId: string, targetIndex: number): void {
-    if (!this.canvases.getCanvas(canvasId)) return;
+    const canvas = this.canvases.getCanvas(canvasId);
+    if (!canvas || !Number.isFinite(targetIndex)) return;
+    const currentIndex = canvas.layers.findIndex((l) => l.id === layerId);
+    if (currentIndex === -1) return;
+    const clampedIndex = Math.max(
+      0,
+      Math.min(canvas.layers.length - 1, Math.trunc(targetIndex)),
+    );
+    if (clampedIndex === currentIndex) return;
     const before = this.canvases.serialize();
-    this.canvases.reorderLayer(canvasId, layerId, targetIndex);
+    this.canvases.reorderLayer(canvasId, layerId, clampedIndex);
     const after = this.canvases.serialize();
     this.recordCanvasCommand('Reorder Canvas Layer', before, after);
   }
@@ -1494,8 +1505,10 @@ export class GuratEngine {
   setGroupOpacity(id: string, opacity: number): void {
     const existing = this.stage.getGroup(id);
     if (!existing || !Number.isFinite(opacity)) return;
+    const clamped = clamp(opacity, 0, 1);
+    if (Math.abs(existing.opacity - clamped) < 1e-6) return;
     const before = this.stage.serialize();
-    this.stage.setGroupOpacity(id, opacity);
+    this.stage.setGroupOpacity(id, clamped);
     const after = this.stage.serialize();
     this.syncStrokeVisibility();
     this.recordStageCommand('Change Group Opacity', before, after);
@@ -1512,8 +1525,6 @@ export class GuratEngine {
   }
 
   setContextFade(enabled: boolean): void {
-    this.bookmarks.clearTransientEnvironment();
-    this.hadTransientBookmarkEnv = false;
     this.stage.updateEnvironment({ contextFadeEnabled: enabled });
     this.syncArtworkRenderStates(false);
     this.emitSnapshot();
@@ -3176,7 +3187,26 @@ export class GuratEngine {
       }
     }
 
-    const hitCanvasId = this.canvases.pickCanvasAtRay(ray);
+    const hitCanvasId = this.canvases.pickCanvasAtRay(ray, (canvasId, localPoint2D) => {
+      const canvas = this.canvases.getCanvas(canvasId);
+      if (!canvas?.isPortalFrame) return true;
+      for (const fill of this.fills.values()) {
+        if (fill.canvasId !== canvasId || !fill.holes || fill.holes.length === 0) continue;
+        const basis = computePlaneBasis(fill.planeNormal, fill.planeTangent);
+        const dx = localPoint2D[0] - fill.planeOrigin[0];
+        const dy = localPoint2D[1] - fill.planeOrigin[1];
+        const dz = -fill.planeOrigin[2];
+        const u = dx * basis.tangent.x + dy * basis.tangent.y + dz * basis.tangent.z;
+        const v = dx * basis.bitangent.x + dy * basis.bitangent.y + dz * basis.bitangent.z;
+        if (
+          isPointInFillPolygon([u, v], fill.contour) &&
+          !isPointInFillPolygon([u, v], fill.contour, fill.holes)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
     if (hitCanvasId !== null) {
       this.selectCanvasForTransform(hitCanvasId);
       return;

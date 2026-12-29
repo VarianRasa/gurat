@@ -270,8 +270,9 @@ describe('Phase 2A Studio HUD components', () => {
     expect(engine.setCanvasLayerOpacity).toHaveBeenCalledWith('canvas-1', 'layer-1', 0.45);
   });
 
-  it('CanvasesRail New Canvas menu creates View, Parallel, and Wall planes and auto-dismisses on strokeStart', () => {
-    const { engine, events } = createPhase2MockEngine();
+  it('CanvasesRail New Canvas menu creates View, Parallel, and Wall planes, closes on canvas card click, and auto-dismisses on strokeStart', () => {
+    const canvas = makeCanvas();
+    const { engine, events } = createPhase2MockEngine({ canvases: [canvas] });
     detach = useGuratStore.getState().attachEngine(engine);
 
     render(<CanvasesRail />);
@@ -281,6 +282,12 @@ describe('Phase 2A Studio HUD components', () => {
     expect(useGuratStore.getState().openPopover).toBe('new-canvas');
     fireEvent.click(screen.getByRole('menuitem', { name: /wall 90/i }));
     expect(engine.createCanvasPlane).toHaveBeenCalledWith('wall-x');
+    expect(useGuratStore.getState().openPopover).toBe('none');
+
+    // Reopen and confirm selecting a canvas card closes the popover
+    fireEvent.click(screen.getByRole('button', { name: /new canvas/i }));
+    expect(useGuratStore.getState().openPopover).toBe('new-canvas');
+    fireEvent.click(screen.getByRole('button', { name: /canvas 1/i }));
     expect(useGuratStore.getState().openPopover).toBe('none');
 
     // Reopen and confirm strokeStart dismisses popover
@@ -431,8 +438,14 @@ describe('Phase 2A Studio HUD components', () => {
     expect(engine.deleteBookmark).toHaveBeenCalledWith('bm-2');
   });
 
-  it('TopBar wires Fill tool, Context Fade toggle, and embeds FocalLengthPill', () => {
-    const { engine } = createPhase2MockEngine({ focalLengthMm: 35, contextFadeEnabled: false });
+  it('TopBar wires Fill tool, Context Fade toggle, Clipboard Duplicate for fill-only selection, and embeds FocalLengthPill', () => {
+    const { engine } = createPhase2MockEngine({
+      focalLengthMm: 35,
+      contextFadeEnabled: false,
+      selectedStrokeIds: [],
+      selectedFillIds: ['fill-1'],
+      selectedGuideId: null,
+    });
     detach = useGuratStore.getState().attachEngine(engine);
 
     render(
@@ -450,6 +463,12 @@ describe('Phase 2A Studio HUD components', () => {
     expect(engine.setContextFade).toHaveBeenCalledWith(true);
 
     expect(screen.getByRole('button', { name: /focal length 35mm/i })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /clipboard/i }));
+    const duplicateItem = screen.getByRole('menuitem', { name: /duplicate/i });
+    expect((duplicateItem as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(duplicateItem);
+    expect(engine.duplicateSelected).toHaveBeenCalledTimes(1);
   });
 
   it('BottomContextDock adds Canvas Plane & Portal Frame actions and activates Transform Joystick for canvas or fill selection', () => {
@@ -565,6 +584,43 @@ describe('Phase 2A Studio HUD components', () => {
     expect(engine.setMaterialConfig).toHaveBeenCalledWith({
       color: '#1e2430',
       opacity: 1,
+    });
+  });
+
+  it('ColorMaterialPopover restyles selected fills when no strokes are selected', () => {
+    const { engine } = createPhase2MockEngine({
+      selectedStrokeIds: [],
+      selectedFillIds: ['fill-1'],
+    });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    act(() => {
+      useGuratStore.getState().setOpenPopover('color');
+    });
+    render(<ColorMaterialPopover />);
+
+    expect(screen.getByText(/updating 1 selected/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /color #2563eb/i }));
+    expect(engine.restyleSelected).toHaveBeenCalledWith({
+      materialPatch: { color: '#2563eb' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^glow$/i }));
+    expect(engine.restyleSelected).toHaveBeenCalledWith({
+      materialPatch: { mode: 'glow' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /^dot$/i }));
+    expect(engine.restyleSelected).toHaveBeenCalledWith({
+      materialPatch: { pattern: 'dot' },
+    });
+
+    const intensitySlider = screen.getByLabelText(/intensity/i);
+    fireEvent.change(intensitySlider, { target: { value: '0.75' } });
+    fireEvent.pointerUp(intensitySlider);
+    expect(engine.restyleSelected).toHaveBeenCalledWith({
+      materialPatch: { patternIntensity: 0.75 },
     });
   });
 });

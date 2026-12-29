@@ -160,8 +160,10 @@ export function ColorMaterialPopover() {
   const svPointerIdRef = useRef<number | null>(null);
   const pendingSvColorRef = useRef<string | null>(null);
   const pendingSliderPatchRef = useRef<Partial<StrokeMaterialConfig> | null>(null);
+  const selectionCount =
+    snapshot.selectedStrokeIds.length + snapshot.selectedFillIds.length;
   const engineRef = useRef(engine);
-  const selectionCountRef = useRef(snapshot.selectedStrokeIds.length);
+  const selectionCountRef = useRef(selectionCount);
 
   const [hexDraft, setHexDraft] = useState(snapshot.material.color);
   const [hue, setHue] = useState(() => hexToHsv(snapshot.material.color).h);
@@ -171,8 +173,8 @@ export function ColorMaterialPopover() {
   }, [engine]);
 
   useEffect(() => {
-    selectionCountRef.current = snapshot.selectedStrokeIds.length;
-  }, [snapshot.selectedStrokeIds.length]);
+    selectionCountRef.current = selectionCount;
+  }, [selectionCount]);
 
   useEffect(() => {
     if (openPopover !== 'color') {
@@ -226,7 +228,6 @@ export function ColorMaterialPopover() {
   if (openPopover !== 'color') return null;
 
   const { material } = snapshot;
-  const selectionCount = snapshot.selectedStrokeIds.length;
   const hsv = hexToHsv(material.color);
   const activeHue = hsv.s > 0.02 ? hsv.h : hue;
   const hasPattern = material.pattern !== 'none';

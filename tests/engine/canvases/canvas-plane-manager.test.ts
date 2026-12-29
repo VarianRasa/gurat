@@ -281,6 +281,23 @@ describe('CanvasPlaneManager', () => {
     expect(manager.pickCanvasAtRay(missRay)).toBeNull();
   });
 
+  it('passes through a foreground Portal Frame cutout hole via filterHit to pick a deeper canvas', () => {
+    const camera = makeFrontCamera();
+    const back = manager.createViewAlignedCanvas(camera, new THREE.Vector3(0, 0, -3), 'Back', [4, 4]);
+    const portal = manager.createPortalFrameCanvas(camera, new THREE.Vector3(0, 0, -1.5), 1.5); // z = 0
+
+    const rejectHole = (canvasId: string, localPoint2D: [number, number]) => {
+      if (canvasId !== portal.id) return true;
+      return Math.abs(localPoint2D[0]) > 1 || Math.abs(localPoint2D[1]) > 1;
+    };
+
+    const throughWindowRay = new THREE.Ray(new THREE.Vector3(0, 0, 5), new THREE.Vector3(0, 0, -1));
+    expect(manager.pickCanvasAtRay(throughWindowRay, rejectHole)).toBe(back.id);
+
+    const onFrameBorderRay = new THREE.Ray(new THREE.Vector3(1.4, 0, 5), new THREE.Vector3(0, 0, -1));
+    expect(manager.pickCanvasAtRay(onFrameBorderRay, rejectHole)).toBe(portal.id);
+  });
+
   it('applies non-destructive Ref ghost override and restores exact prior opacity & locked state (Review Focus #1)', () => {
     const camera = makeFrontCamera();
     const g1 = stage.getGroups()[0];
