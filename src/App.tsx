@@ -8,7 +8,9 @@ import { TopBar } from './ui/components/TopBar';
 import { BrushSidebar } from './ui/components/BrushSidebar';
 import { BrushLibraryPopover } from './ui/components/BrushLibraryPopover';
 import { ColorMaterialPopover } from './ui/components/ColorMaterialPopover';
+import { CanvasesRail } from './ui/components/CanvasesRail';
 import { BottomContextDock } from './ui/components/BottomContextDock';
+import { BookmarksBar } from './ui/components/BookmarksBar';
 import { StageDrawer } from './ui/components/StageDrawer';
 import { CameraCubeWidget } from './ui/components/CameraCubeWidget';
 import { ProjectGalleryModal } from './ui/components/ProjectGalleryModal';
@@ -92,6 +94,7 @@ export default function App() {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
+  const setLayersCanvasId = useGuratStore((s) => s.setLayersCanvasId);
 
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -589,6 +592,7 @@ export default function App() {
           return;
         }
         setOpenPopover('none');
+        setLayersCanvasId(null);
         if (engine.getSnapshot().isDrawingGuide) {
           engine.startDrawGuideMode(false);
         }
@@ -658,6 +662,11 @@ export default function App() {
         engine.setTool('vacuum');
       } else if (key === 's') {
         engine.setTool('select');
+      } else if (key === 'f') {
+        engine.setTool('fill');
+      } else if (key === 'c') {
+        if (e.repeat) return;
+        engine.setContextFade(!snap.contextFadeEnabled);
       } else if (key === 'g') {
         if (e.repeat) return;
         engine.startDrawGuideMode(!snap.isDrawingGuide);
@@ -674,7 +683,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [engine, exportOpen, galleryOpen, handleQuickSave, setOpenPopover]);
+  }, [engine, exportOpen, galleryOpen, handleQuickSave, setLayersCanvasId, setOpenPopover]);
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[var(--studio-canvas)] text-[var(--studio-fg)]">
@@ -694,7 +703,9 @@ export default function App() {
       <BrushSidebar />
       <BrushLibraryPopover />
       <ColorMaterialPopover />
+      <CanvasesRail />
       <BottomContextDock />
+      <BookmarksBar />
       <StageDrawer />
       <CameraCubeWidget />
 

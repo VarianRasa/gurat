@@ -54,10 +54,25 @@ function createMockEngine(initial?: Partial<EngineSnapshot>): MockEngineHandle {
         strokeCount: next.strokes.length,
         activeGroupId: next.activeGroupId,
         activeGuideId: next.activeGuideId,
+        activeCanvasId: next.activeCanvasId,
         mirror: next.mirror,
         environment: next.environment,
+        contextFadeEnabled: next.environment.contextFadeEnabled,
         groups: next.groups,
         guides: next.guides,
+        canvases: next.canvases,
+        fillCount: next.fills.length,
+        bookmarks: next.bookmarks,
+      });
+    }),
+    setContextFade: vi.fn((contextFadeEnabled: boolean) => {
+      project = {
+        ...project,
+        environment: { ...project.environment, contextFadeEnabled },
+      };
+      emitSnapshot({
+        contextFadeEnabled,
+        environment: { ...snapshot.environment, contextFadeEnabled },
       });
     }),
     serializeProject: vi.fn(() => ({
@@ -403,6 +418,9 @@ describe('App assembly, persistence & shortcuts', () => {
       stageOpen: false,
       stageTab: 'groups',
       theme: 'light',
+      canvasesRailOpen: false,
+      bookmarksOpen: false,
+      layersCanvasId: null,
     });
     await clearDb();
   });
@@ -488,6 +506,29 @@ describe('App assembly, persistence & shortcuts', () => {
     fireEvent.keyDown(window, { key: 's' });
     expect(eng.setTool).toHaveBeenLastCalledWith('select');
 
+    fireEvent.keyDown(window, { key: 'f' });
+    expect(eng.setTool).toHaveBeenLastCalledWith('fill');
+
+    fireEvent.keyDown(window, { key: 'c' });
+    expect(eng.setContextFade).toHaveBeenCalledTimes(1);
+    expect(eng.setContextFade).toHaveBeenLastCalledWith(true);
+
+    // Held-key repeat on C must not flip Context Fade back off
+    fireEvent.keyDown(window, { key: 'c', repeat: true });
+    expect(eng.setContextFade).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(window, { key: 'c' });
+    expect(eng.setContextFade).toHaveBeenCalledTimes(2);
+    expect(eng.setContextFade).toHaveBeenLastCalledWith(false);
+
+    // Ctrl+F / Ctrl+C must not trigger Fill or Context Fade
+    (eng.setTool as ReturnType<typeof vi.fn>).mockClear();
+    (eng.setContextFade as ReturnType<typeof vi.fn>).mockClear();
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    fireEvent.keyDown(window, { key: 'c', ctrlKey: true });
+    expect(eng.setTool).not.toHaveBeenCalled();
+    expect(eng.setContextFade).not.toHaveBeenCalled();
+
     fireEvent.keyDown(window, { key: 'g' });
     expect(eng.startDrawGuideMode).toHaveBeenLastCalledWith(true);
 
@@ -523,16 +564,139 @@ describe('App assembly, persistence & shortcuts', () => {
     const input = document.createElement('input');
     document.body.appendChild(input);
     (eng.setTool as ReturnType<typeof vi.fn>).mockClear();
+    (eng.setContextFade as ReturnType<typeof vi.fn>).mockClear();
     (eng.undo as ReturnType<typeof vi.fn>).mockClear();
     fireEvent.keyDown(input, { key: 'b' });
+    fireEvent.keyDown(input, { key: 'f' });
+    fireEvent.keyDown(input, { key: 'c' });
     fireEvent.keyDown(input, { key: 'z', ctrlKey: true });
     expect(eng.setTool).not.toHaveBeenCalled();
+    expect(eng.setContextFade).not.toHaveBeenCalled();
     expect(eng.undo).not.toHaveBeenCalled();
 
-    // Escape still dismisses popovers/selection even from input
+    // Escape still dismisses popovers, layersCanvasId, and selection even from input
+    act(() => {
+      useGuratStore.setState({ openPopover: 'new-canvas', layersCanvasId: 'canvas-1' });
+    });
     fireEvent.keyDown(input, { key: 'Escape' });
+    expect(useGuratStore.getState().openPopover).toBe('none');
+    expect(useGuratStore.getState().layersCanvasId).toBeNull();
     expect(eng.clearSelection).toHaveBeenCalled();
     input.remove();
+
+    // Escape from window also clears layersCanvasId and lens popover
+    act(() => {
+      useGuratStore.setState({ openPopover: 'lens', layersCanvasId: 'canvas-2' });
+    });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useGuratStore.getState().openPopover).toBe('none');
+    expect(useGuratStore.getState().layersCanvasId).toBeNull();
+  });
+
+  it('renders collapsed Canvases and Bookmarks controls on startup', async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(activeMockEngine).not.toBeNull();
+    });
+
+    const canvasesBtn = screen.getByRole('button', { name: /^canvases$/i });
+    const bookmarksBtn = screen.getByRole('button', { name: /^bookmarks$/i });
+    expect(canvasesBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(bookmarksBtn.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('restores a legacy schemaVersion 1 IndexedDB project while preserving camera.fov === 45', async () => {
+    const legacyV1 = {
+      schemaVersion: 1,
+      app: 'gurat',
+      id: 'legacy-v1-1',
+      name: 'Legacy V1 Sketch',
+      updatedAt: 5_000,
+      activeGroupId: 'grp-1',
+      activeGuideId: null,
+      defaultPlaneMode: 'ground',
+      guideLock: false,
+      isolateGuide: false,
+      camera: {
+        target: [0, 0.5, 0],
+        azimuth: 0.4,
+        polar: 1.1,
+        distance: 6,
+        fov: 45,
+      },
+      environment: {
+        presetId: 'studio-light',
+        backgroundColor: '#f3f2ef',
+        showGrid: true,
+        gridOpacity: 0.4,
+        lightAzimuth: 35,
+        lightElevation: 55,
+        shadowsEnabled: true,
+      },
+      mirror: {
+        enabled: false,
+        axis: 'x',
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+      },
+      groups: [
+        {
+          id: 'grp-1',
+          name: 'Layer 1',
+          color: '#3b82f6',
+          visible: true,
+          locked: false,
+          parentId: null,
+        },
+      ],
+      guides: [],
+      strokes: [],
+    };
+
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.open('gurat-db', 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('projects')) {
+          db.createObjectStore('projects', { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction('projects', 'readwrite');
+        tx.objectStore('projects').put({
+          id: legacyV1.id,
+          name: legacyV1.name,
+          updatedAt: legacyV1.updatedAt,
+          thumbnailDataUrl: null,
+          serializedProject: JSON.stringify(legacyV1),
+        });
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          db.close();
+          reject(tx.error);
+        };
+      };
+      req.onerror = () => reject(req.error);
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Legacy V1 Sketch')).toBeTruthy();
+    });
+
+    const hydrated = activeMockEngine!.getHydratedProjects().find((p) => p.id === 'legacy-v1-1');
+    expect(hydrated).toBeDefined();
+    expect(hydrated?.schemaVersion).toBe(2);
+    expect(hydrated?.camera.fov).toBe(45);
+    expect(hydrated?.canvases).toEqual([]);
+    expect(hydrated?.fills).toEqual([]);
+    expect(hydrated?.bookmarks).toEqual([]);
+    expect(screen.getByText('Saved')).toBeTruthy();
   });
 
   it('keeps active canvas intact when importing a corrupt .gurat file', async () => {
