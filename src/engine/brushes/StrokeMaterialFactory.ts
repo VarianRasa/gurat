@@ -22,10 +22,13 @@ export interface GuratMaterialUniforms {
   uPatternAngle: { value: number };
   uPatternContrast: { value: number };
   uPatternScale: { value: number };
+  uToonEnabled?: { value: number };
 }
 
 const CUTOUT_ALPHA_TEST = 0.45;
 const MIN_PATTERN_SCALE = 0.05;
+const REF_TINT_COLOR = new THREE.Color('#6b9bd2');
+const REF_TINT_MIX = 0.5;
 
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -163,6 +166,28 @@ const GLOW_BOOST_GLSL = /* glsl */ `
 	outgoingLight *= mix( 1.08, 1.55, guratGlowFacing );
 `;
 
+const TOON_HEADER_GLSL = /* glsl */ `
+uniform float uToonEnabled;
+`;
+
+const TOON_APPLY_GLSL = /* glsl */ `
+	if ( uToonEnabled > 0.5 ) {
+		float guratBaseLuma = max( dot( diffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) * RECIPROCAL_PI, 1e-4 );
+		float guratDirectLuma = dot( reflectedLight.directDiffuse, vec3( 0.2126, 0.7152, 0.0722 ) );
+		float guratLitLevel = guratDirectLuma / guratBaseLuma;
+		float guratToonStep = 0.20;
+		guratToonStep = mix( guratToonStep, 0.58, smoothstep( 0.16, 0.22, guratLitLevel ) );
+		guratToonStep = mix( guratToonStep, 1.00, smoothstep( 0.54, 0.60, guratLitLevel ) );
+		float guratBandBlend = smoothstep( 0.005, 0.03, guratLitLevel );
+		float guratSafeDirect = max( guratDirectLuma, 1e-4 );
+		float guratToonScale = mix( 1.0, ( guratToonStep * guratBaseLuma ) / guratSafeDirect, guratBandBlend );
+		reflectedLight.directDiffuse *= guratToonScale;
+		reflectedLight.indirectDiffuse *= 0.85;
+		float guratSpecPeak = max( reflectedLight.directSpecular.r, max( reflectedLight.directSpecular.g, reflectedLight.directSpecular.b ) );
+		reflectedLight.directSpecular *= smoothstep( 0.28, 0.36, guratSpecPeak );
+	}
+`;
+
 const OPAQUE_GRAIN_TEXTURES: ReadonlySet<GrainTextureId> = new Set<GrainTextureId>([
   'solid',
   'gouache',
@@ -195,13 +220,23 @@ function applySurfaceState(
 export class StrokeMaterialFactory {
   private readonly textures: BrushTextureFactory;
   private readonly materials = new Set<THREE.Material>();
+  private readonly toonEnabledUniform = { value: 0 };
 
   constructor(textures: BrushTextureFactory) {
     this.textures = textures;
   }
 
+  setToonEnabled(enabled: boolean): void {
+    this.toonEnabledUniform.value = enabled ? 1 : 0;
+  }
+
+  isToonEnabled(): boolean {
+    return this.toonEnabledUniform.value >= 0.5;
+  }
+
   createMaterial(config: StrokeMaterialConfig, grainId: GrainTextureId): THREE.Material {
     const mode = config.mode;
+    const isLit = mode === 'shaded' || mode === 'cutout';
     const isGlow = mode === 'glow';
     const texture = this.textures.getTexture(grainId);
 
@@ -211,31 +246,32 @@ export class StrokeMaterialFactory {
       uPatternAngle: { value: finiteOr(config.patternAngle, 0) },
       uPatternContrast: { value: clamp01(config.patternContrast) },
       uPatternScale: { value: clampPatternScale(config.patternScale) },
+      ...(isLit ? { uToonEnabled: this.toonEnabledUniform } : {}),
     };
 
-    const material: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial =
-      mode === 'shaded' || mode === 'cutout'
-        ? new THREE.MeshStandardMaterial({
-            color: config.color,
-            map: texture,
-            side: THREE.DoubleSide,
-            roughness: mode === 'cutout' ? 0.78 : 0.72,
-            metalness: mode === 'cutout' ? 0.0 : 0.04,
-            alphaTest: mode === 'cutout' ? CUTOUT_ALPHA_TEST : 0,
-          })
-        : new THREE.MeshBasicMaterial({
-            color: config.color,
-            map: texture,
-            side: THREE.DoubleSide,
-            alphaTest: 0,
-            toneMapped: false,
-          });
+    const material: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial = isLit
+      ? new THREE.MeshStandardMaterial({
+          color: config.color,
+          map: texture,
+          side: THREE.DoubleSide,
+          roughness: mode === 'cutout' ? 0.78 : 0.72,
+          metalness: mode === 'cutout' ? 0.0 : 0.04,
+          alphaTest: mode === 'cutout' ? CUTOUT_ALPHA_TEST : 0,
+        })
+      : new THREE.MeshBasicMaterial({
+          color: config.color,
+          map: texture,
+          side: THREE.DoubleSide,
+          alphaTest: 0,
+          toneMapped: false,
+        });
 
     applySurfaceState(material, mode, config.opacity, grainId);
 
     material.userData.guratMode = mode;
     material.userData.guratGrainId = grainId;
     material.userData.guratUniforms = uniforms;
+    material.userData.guratBaseColor = new THREE.Color(config.color);
     material.customProgramCacheKey = () => `gurat-stroke-${mode}`;
 
     material.onBeforeCompile = (shader) => {
@@ -244,6 +280,9 @@ export class StrokeMaterialFactory {
       shader.uniforms.uPatternAngle = uniforms.uPatternAngle;
       shader.uniforms.uPatternContrast = uniforms.uPatternContrast;
       shader.uniforms.uPatternScale = uniforms.uPatternScale;
+      if (isLit) {
+        shader.uniforms.uToonEnabled = this.toonEnabledUniform;
+      }
 
       const vertexHeader = isGlow
         ? `
@@ -268,9 +307,17 @@ varying vec2 vGuratUv;
         .replace('#include <common>', `#include <common>\n${vertexHeader}`)
         .replace('#include <project_vertex>', `#include <project_vertex>\n${vertexAssign}`);
 
+      const fragHeader = `${buildPatternHeaderGlsl(isGlow)}${isLit ? TOON_HEADER_GLSL : ''}`;
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', `#include <common>\n${buildPatternHeaderGlsl(isGlow)}`)
+        .replace('#include <common>', `#include <common>\n${fragHeader}`)
         .replace('#include <color_fragment>', `#include <color_fragment>\n${PATTERN_APPLY_GLSL}`);
+
+      if (isLit) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <lights_fragment_end>',
+          `#include <lights_fragment_end>\n${TOON_APPLY_GLSL}`,
+        );
+      }
 
       if (isGlow) {
         shader.fragmentShader = shader.fragmentShader.replace(
@@ -284,10 +331,23 @@ varying vec2 vGuratUv;
     return material;
   }
 
+  createFillMaterial(config: StrokeMaterialConfig): THREE.Material {
+    const material = this.createMaterial(config, 'solid');
+    material.polygonOffset = true;
+    material.polygonOffsetFactor = 1;
+    material.polygonOffsetUnits = 1;
+    return material;
+  }
+
   updateMaterial(material: THREE.Material, config: StrokeMaterialConfig): void {
     const stdOrBasic = material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
     if ('color' in stdOrBasic && stdOrBasic.color instanceof THREE.Color) {
       stdOrBasic.color.set(config.color);
+      if (material.userData.guratBaseColor instanceof THREE.Color) {
+        material.userData.guratBaseColor.set(config.color);
+      } else {
+        material.userData.guratBaseColor = new THREE.Color(config.color);
+      }
     }
 
     const mode = (material.userData.guratMode as MaterialMode | undefined) ?? config.mode;
@@ -302,6 +362,31 @@ varying vec2 vGuratUv;
       uniforms.uPatternContrast.value = clamp01(config.patternContrast);
       uniforms.uPatternScale.value = clampPatternScale(config.patternScale);
     }
+  }
+
+  applyRenderModifiers(
+    material: THREE.Material,
+    baseOpacity: number,
+    opacityMultiplier: number,
+    refTinted: boolean,
+  ): void {
+    const stdOrBasic = material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
+    if ('color' in stdOrBasic && stdOrBasic.color instanceof THREE.Color) {
+      if (!(material.userData.guratBaseColor instanceof THREE.Color)) {
+        material.userData.guratBaseColor = stdOrBasic.color.clone();
+      }
+      const baseColor = material.userData.guratBaseColor as THREE.Color;
+      stdOrBasic.color.copy(baseColor);
+      if (refTinted) {
+        stdOrBasic.color.lerp(REF_TINT_COLOR, REF_TINT_MIX);
+      }
+    }
+
+    const mode = (material.userData.guratMode as MaterialMode | undefined) ?? 'shaded';
+    const grainId = (material.userData.guratGrainId as GrainTextureId | undefined) ?? 'solid';
+    const safeBaseOpacity = clamp01(Number.isFinite(baseOpacity) ? baseOpacity : 1);
+    const safeMultiplier = clamp01(Number.isFinite(opacityMultiplier) ? opacityMultiplier : 1);
+    applySurfaceState(stdOrBasic, mode, safeBaseOpacity * safeMultiplier, grainId);
   }
 
   releaseMaterial(material: THREE.Material): void {
