@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Copy,
@@ -62,9 +62,11 @@ export function ProjectGalleryModal({
 }: ProjectGalleryModalProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
+  const renameHandledRef = useRef(false);
 
   useEffect(() => {
     if (!open) {
+      renameHandledRef.current = false;
       setEditingId(null);
       setDraftName('');
     }
@@ -74,11 +76,14 @@ export function ProjectGalleryModal({
 
   const startRename = (project: ProjectSummary) => {
     if (!onRenameProject) return;
+    renameHandledRef.current = false;
     setEditingId(project.id);
     setDraftName(project.name);
   };
 
   const commitRename = (project: ProjectSummary) => {
+    if (renameHandledRef.current) return;
+    renameHandledRef.current = true;
     const trimmed = draftName.trim();
     setEditingId(null);
     if (trimmed.length > 0 && trimmed !== project.name) {
@@ -87,6 +92,8 @@ export function ProjectGalleryModal({
   };
 
   const cancelRename = () => {
+    if (renameHandledRef.current) return;
+    renameHandledRef.current = true;
     setEditingId(null);
     setDraftName('');
   };

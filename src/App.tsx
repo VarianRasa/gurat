@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { GuratEngine } from './engine/core/GuratEngine';
 import { createDefaultProject } from './engine/core/types';
 import { ProjectStore, type ProjectSummary } from './storage/ProjectStore';
 import { useGuratStore } from './ui/store/useGuratStore';
@@ -100,15 +101,8 @@ export default function App() {
 
   const projectStoreRef = useRef<ProjectStore | null>(null);
   const hydratedRef = useRef(false);
-  const statusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveGenRef = useRef(0);
   const storageAvailableRef = useRef(true);
-
-  const clearStatusTimer = useCallback(() => {
-    if (statusTimerRef.current !== null) {
-      clearTimeout(statusTimerRef.current);
-      statusTimerRef.current = null;
-    }
-  }, []);
 
   const refreshProjects = useCallback(async (store?: ProjectStore | null) => {
     const activeStore = store ?? projectStoreRef.current;
@@ -122,20 +116,45 @@ export default function App() {
     }
   }, []);
 
-  const flushAutoSaveNow = useCallback(
-    async (store?: ProjectStore | null) => {
-      const activeStore = store ?? projectStoreRef.current;
-      clearStatusTimer();
-      if (!activeStore || !storageAvailableRef.current) return;
-      try {
-        await activeStore.flushAutoSave();
+  const scheduleEngineAutoSave = useCallback(
+    (store: ProjectStore, activeEngine: GuratEngine, isCancelled?: () => boolean) => {
+      const gen = ++saveGenRef.current;
+      setSaveStatus('Unsaved…');
+      store.scheduleAutoSave(
+        () => activeEngine.serializeProject(),
+        () => activeEngine.captureThumbnail(),
+        AUTOSAVE_DEBOUNCE_MS,
+        (result) => {
+          if (isCancelled?.() || saveGenRef.current !== gen) return;
+          if (result.ok) {
+            setSaveStatus('Saved');
+            void refreshProjects(store);
+          } else {
+            setSaveStatus('Save failed');
+          }
+        },
+      );
+    },
+    [refreshProjects],
+  );
+
+  const flushAutoSaveNow = useCallback(async (store?: ProjectStore | null): Promise<boolean> => {
+    const activeStore = store ?? projectStoreRef.current;
+    if (!activeStore || !storageAvailableRef.current) return true;
+    const gen = saveGenRef.current;
+    try {
+      await activeStore.flushAutoSave();
+      if (saveGenRef.current === gen) {
         setSaveStatus('Saved');
-      } catch {
+      }
+      return true;
+    } catch {
+      if (saveGenRef.current === gen) {
         setSaveStatus('Save failed');
       }
-    },
-    [clearStatusTimer],
-  );
+      return false;
+    }
+  }, []);
 
   // Restore latest local project, attach debounced auto-save, and flush on hide/pagehide.
   useEffect(() => {
@@ -191,29 +210,7 @@ export default function App() {
 
     const unsubMutated = engine.events.on('mutated', () => {
       if (cancelled || !hydratedRef.current || !storageAvailableRef.current) return;
-      setSaveStatus('Unsaved…');
-      store.scheduleAutoSave(
-        () => engine.serializeProject(),
-        () => engine.captureThumbnail(),
-        AUTOSAVE_DEBOUNCE_MS,
-      );
-      clearStatusTimer();
-      statusTimerRef.current = setTimeout(() => {
-        statusTimerRef.current = null;
-        void store
-          .flushAutoSave()
-          .then(() => {
-            if (!cancelled) {
-              setSaveStatus('Saved');
-              void refreshProjects(store);
-            }
-          })
-          .catch(() => {
-            if (!cancelled) {
-              setSaveStatus('Save failed');
-            }
-          });
-      }, AUTOSAVE_DEBOUNCE_MS);
+      scheduleEngineAutoSave(store, engine, () => cancelled);
     });
 
     const onVisibilityChange = () => {
@@ -232,8 +229,7 @@ export default function App() {
     return () => {
       cancelled = true;
       hydratedRef.current = false;
-      const hadPending = statusTimerRef.current !== null;
-      clearStatusTimer();
+      const hadPending = store.hasPendingAutoSave();
       unsubMutated();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('pagehide', onPageHide);
@@ -252,7 +248,7 @@ export default function App() {
         }
       }
     };
-  }, [engine, clearStatusTimer, flushAutoSaveNow, refreshProjects]);
+  }, [engine, flushAutoSaveNow, scheduleEngineAutoSave]);
 
   const handleOpenGallery = useCallback(async () => {
     setImportError(null);
@@ -264,7 +260,11 @@ export default function App() {
   const handleNewSketch = useCallback(async () => {
     if (!engine) return;
     const store = projectStoreRef.current;
-    await flushAutoSaveNow(store);
+    const flushed = await flushAutoSaveNow(store);
+    if (!flushed) {
+      setImportError('Could not save your current sketch before creating a new one.');
+      return;
+    }
 
     const fresh = createDefaultProject(createProjectId(), 'Untitled Sketch');
     engine.hydrateProject(fresh);
@@ -292,7 +292,11 @@ export default function App() {
       const store = projectStoreRef.current;
       if (!store || !storageAvailableRef.current) return;
 
-      await flushAutoSaveNow(store);
+      const flushed = await flushAutoSaveNow(store);
+      if (!flushed) {
+        setImportError('Could not save your current sketch before switching projects.');
+        return;
+      }
       try {
         const loaded = await store.loadProject(id);
         if (!loaded) {
@@ -319,15 +323,22 @@ export default function App() {
       const store = projectStoreRef.current;
 
       if (id === engine.getSnapshot().projectId) {
-        clearStatusTimer();
+        await store?.awaitInFlight();
+        const hadPending = store?.hasPendingAutoSave() ?? false;
+        const gen = ++saveGenRef.current;
         store?.cancelPendingAutoSave();
         engine.setProjectMeta(id, name);
         if (store && storageAvailableRef.current) {
           try {
             await store.saveProject(engine.serializeProject(), engine.captureThumbnail());
+            if (saveGenRef.current === gen) {
+              setSaveStatus('Saved');
+            }
             await refreshProjects(store);
-            setSaveStatus('Saved');
           } catch {
+            if (hadPending) {
+              scheduleEngineAutoSave(store, engine);
+            }
             setSaveStatus('Save failed');
           }
         }
@@ -347,7 +358,7 @@ export default function App() {
         setImportError(err instanceof Error ? err.message : 'Failed to rename project.');
       }
     },
-    [engine, clearStatusTimer, refreshProjects],
+    [engine, refreshProjects, scheduleEngineAutoSave],
   );
 
   const handleDuplicateProject = useCallback(
@@ -357,7 +368,11 @@ export default function App() {
       if (!store || !storageAvailableRef.current) return;
 
       if (id === engine.getSnapshot().projectId) {
-        await flushAutoSaveNow(store);
+        const flushed = await flushAutoSaveNow(store);
+        if (!flushed) {
+          setImportError('Could not save your current sketch before duplicating it.');
+          return;
+        }
       }
       try {
         const copy = await store.duplicateProject(id);
@@ -380,12 +395,26 @@ export default function App() {
       if (!store || !storageAvailableRef.current) return;
 
       const deletingActive = id === engine.getSnapshot().projectId;
+      let hadPending = false;
       if (deletingActive) {
-        clearStatusTimer();
+        await store.awaitInFlight();
+        hadPending = store.hasPendingAutoSave();
         store.cancelPendingAutoSave();
       }
       try {
         await store.deleteProject(id);
+      } catch (err) {
+        if (deletingActive && hadPending) {
+          scheduleEngineAutoSave(store, engine);
+        }
+        setImportError(err instanceof Error ? err.message : 'Failed to delete project.');
+        return;
+      }
+
+      if (deletingActive) {
+        saveGenRef.current += 1;
+      }
+      try {
         const remaining = await store.listProjects();
         if (deletingActive) {
           let fallback = null;
@@ -407,10 +436,10 @@ export default function App() {
         }
         await refreshProjects(store);
       } catch (err) {
-        setImportError(err instanceof Error ? err.message : 'Failed to delete project.');
+        setImportError(err instanceof Error ? err.message : 'Failed to refresh projects after deletion.');
       }
     },
-    [engine, clearStatusTimer, refreshProjects],
+    [engine, refreshProjects, scheduleEngineAutoSave],
   );
 
   const handleImportFile = useCallback(async () => {
@@ -427,13 +456,39 @@ export default function App() {
         return;
       }
 
-      await flushAutoSaveNow(store);
+      const flushed = await flushAutoSaveNow(store);
+      if (!flushed) {
+        setImportError('Could not save your current sketch before importing.');
+        return;
+      }
+
       const imported = { ...result.project, updatedAt: Date.now() };
+      if (storageAvailableRef.current) {
+        try {
+          await store.saveProject(imported, null);
+        } catch (err) {
+          setSaveStatus('Save failed');
+          setImportError(
+            err instanceof Error
+              ? `Failed to save imported project: ${err.message}`
+              : 'Failed to save imported project.',
+          );
+          return;
+        }
+      }
+
       engine.hydrateProject(imported);
       if (storageAvailableRef.current) {
-        await store.saveProject(imported, engine.captureThumbnail());
-        await refreshProjects(store);
-        setSaveStatus('Saved');
+        try {
+          const thumb = engine.captureThumbnail();
+          if (thumb) {
+            await store.saveProject(imported, thumb);
+          }
+          await refreshProjects(store);
+          setSaveStatus('Saved');
+        } catch {
+          setSaveStatus('Save failed');
+        }
       }
       setImportError(null);
       setGalleryOpen(false);

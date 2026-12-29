@@ -5,6 +5,8 @@ import {
   type DeserializeResult,
 } from './GuratSerializer';
 
+export type AutoSaveSettledResult = { ok: true } | { ok: false; error: unknown };
+
 export interface ProjectSummary {
   id: string;
   name: string;
@@ -297,6 +299,7 @@ export class ProjectStore {
 
   async deleteProject(id: string): Promise<void> {
     this.fileHandles.delete(id);
+    await this.awaitInFlight();
     const db = await this.getDb();
     return new Promise<void>((resolve, reject) => {
       let tx: IDBTransaction;
@@ -334,6 +337,7 @@ export class ProjectStore {
     getProject: () => GuratProject,
     getThumb: () => string | null,
     delayMs = 1500,
+    onSettled?: (result: AutoSaveSettledResult) => void,
   ): void {
     if (this.autoSaveTimer !== null) {
       clearTimeout(this.autoSaveTimer);
@@ -342,10 +346,19 @@ export class ProjectStore {
     this.pendingSave = { getProject, getThumb };
     this.autoSaveTimer = setTimeout(() => {
       this.autoSaveTimer = null;
-      this.flushAutoSave().catch(() => {
-        // Timer-initiated auto-save has no caller awaiting the promise.
-      });
+      this.flushAutoSave().then(
+        () => onSettled?.({ ok: true }),
+        (error: unknown) => onSettled?.({ ok: false, error }),
+      );
     }, Math.max(0, delayMs));
+  }
+
+  hasPendingAutoSave(): boolean {
+    return this.pendingSave !== null || this.inFlightSave !== null;
+  }
+
+  awaitInFlight(): Promise<void> {
+    return (this.inFlightSave ?? Promise.resolve()).catch(() => undefined);
   }
 
   flushAutoSave(): Promise<void> {

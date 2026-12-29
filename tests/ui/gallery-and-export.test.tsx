@@ -265,16 +265,21 @@ describe('ProjectGalleryModal', () => {
     fireEvent.click(screen.getByRole('button', { name: /delete chair concept/i }));
     expect(onDeleteProject).toHaveBeenCalledWith('proj-2');
 
-    // Inline rename commit + Escape cancel without closing modal
+    // Inline rename Escape cancel must NOT commit on subsequent blur, and Enter must commit only once
     fireEvent.click(screen.getByRole('button', { name: /rename morning study/i }));
     const renameInput = screen.getByDisplayValue('Morning Study');
+    fireEvent.change(renameInput, { target: { value: 'Cancelled Name' } });
     fireEvent.keyDown(renameInput, { key: 'Escape' });
+    fireEvent.blur(renameInput);
     expect(onClose).not.toHaveBeenCalled();
+    expect(onRenameProject).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: /rename morning study/i }));
     const renameInput2 = screen.getByDisplayValue('Morning Study');
     fireEvent.change(renameInput2, { target: { value: 'Evening Study' } });
     fireEvent.keyDown(renameInput2, { key: 'Enter' });
+    fireEvent.blur(renameInput2);
+    expect(onRenameProject).toHaveBeenCalledTimes(1);
     expect(onRenameProject).toHaveBeenCalledWith('proj-1', 'Evening Study');
 
     // Close button
@@ -553,5 +558,60 @@ describe('App assembly, persistence & shortcuts', () => {
     expect(activeMockEngine!.getHydratedProjects().length).toBe(hydrateCountBefore);
 
     openSpy.mockRestore();
+  });
+
+  it('keeps active canvas intact and reports error if persisting an imported project fails', async () => {
+    const validImported = createDefaultProject('imported-99', 'Imported Vase');
+    const openSpy = vi
+      .spyOn(ProjectStore.prototype, 'openProjectFromDisk')
+      .mockResolvedValue({ ok: true, project: validImported });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(activeMockEngine).not.toBeNull();
+      expect(activeMockEngine!.getHydratedProjects().length).toBeGreaterThanOrEqual(1);
+    });
+    const hydrateCountBefore = activeMockEngine!.getHydratedProjects().length;
+
+    const saveSpy = vi
+      .spyOn(ProjectStore.prototype, 'saveProject')
+      .mockRejectedValue(new Error('QuotaExceededError'));
+
+    fireEvent.click(screen.getByRole('button', { name: /open project gallery/i }));
+    fireEvent.click(screen.getByRole('button', { name: /import \.gurat/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('QuotaExceededError');
+    });
+    expect(activeMockEngine!.getHydratedProjects().length).toBe(hydrateCountBefore);
+
+    saveSpy.mockRestore();
+    openSpy.mockRestore();
+  });
+
+  it('reports Save failed when debounced auto-save rejects without masking it as Saved', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<App />);
+    await waitFor(() => {
+      expect(activeMockEngine).not.toBeNull();
+      expect(activeMockEngine!.getHydratedProjects().length).toBeGreaterThanOrEqual(1);
+    });
+
+    const saveSpy = vi
+      .spyOn(ProjectStore.prototype, 'saveProject')
+      .mockRejectedValue(new Error('Disk full'));
+
+    act(() => {
+      activeMockEngine!.events.emit('mutated', undefined);
+    });
+    expect(screen.getByText('Unsaved…')).toBeTruthy();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+
+    expect(screen.getByText('Save failed')).toBeTruthy();
+    expect(screen.queryByText('Saved')).toBeNull();
+    saveSpy.mockRestore();
   });
 });
