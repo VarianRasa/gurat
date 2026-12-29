@@ -208,6 +208,21 @@ export class StageManager {
     }
   }
 
+  setGroupOpacity(id: string, opacity: number): void {
+    const group = this.groups.find((item) => item.id === id);
+    if (group && Number.isFinite(opacity)) {
+      group.opacity = clampOpacity(opacity, group.opacity);
+    }
+  }
+
+  toggleGroupReference(id: string): void {
+    const group = this.groups.find((item) => item.id === id);
+    if (group) {
+      // Non-destructive override: preserve underlying opacity and locked state.
+      group.isReference = !group.isReference;
+    }
+  }
+
   getSoloGroupId(): string | null {
     return this.soloGroupId;
   }
@@ -290,7 +305,7 @@ export class StageManager {
 
   isGroupEditable(id: string): boolean {
     const group = this.groups.find((item) => item.id === id);
-    if (!group || group.locked) {
+    if (!group || group.locked || group.isReference) {
       return false;
     }
     return this.isGroupVisible(id);
