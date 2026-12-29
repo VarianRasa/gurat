@@ -12,6 +12,15 @@ import {
   buildPrimitiveGuideGeometry,
   createGuideOverlayMaterial,
 } from './GuideGeometry';
+import {
+  buildBentGuideGeometry,
+  buildLoftGuideGeometry,
+  buildRevolveGuideGeometry,
+} from './LoftGuideBuilder';
+import {
+  SAFE_REFERENCE_IMAGE_DATA_URL,
+  buildImportedMeshGeometry,
+} from './ReferenceLoader';
 
 export interface GuideHit {
   position: Vec3;
@@ -32,8 +41,10 @@ interface GuideEntry {
   data: GuideData;
   mesh: THREE.Mesh | null;
   geometry: THREE.BufferGeometry | null;
-  material: THREE.ShaderMaterial | null;
+  material: THREE.ShaderMaterial | THREE.MeshBasicMaterial | null;
+  texture: THREE.Texture | null;
   bvh: MeshBVH | null;
+  disposed: boolean;
 }
 
 const ACTIVE_GUIDE_COLOR = '#3b82f6';
@@ -42,6 +53,9 @@ const ACTIVE_GUIDE_OPACITY = 0.28;
 const INACTIVE_GUIDE_OPACITY = 0.12;
 const DEFAULT_PROXIMITY_EPSILON = 0.08;
 const DEFAULT_EXTRUDE_DEPTH_SPAN = 6;
+const DEFAULT_REF_HEIGHT = 3;
+const DEFAULT_REF_OPACITY = 0.75;
+const MIN_REF_OPACITY = 0.05;
 const MIN_DET = 1e-12;
 const MIN_VEC_LEN_SQ = 1e-10;
 const GUIDE_ID_PATTERN = /^guide-(\d+)$/;
@@ -100,7 +114,33 @@ function cloneGuideData(data: GuideData): GuideData {
       ? { extrudedCurve: data.extrudedCurve.map((pt) => [...pt] as Vec3) }
       : {}),
     ...(data.extrudedViewDir ? { extrudedViewDir: [...data.extrudedViewDir] as Vec3 } : {}),
+    ...(data.loftCurves
+      ? { loftCurves: data.loftCurves.map((curve) => curve.map((pt) => [...pt] as Vec3)) }
+      : {}),
+    ...(data.revolveProfile
+      ? { revolveProfile: data.revolveProfile.map((pt) => [...pt] as Vec3) }
+      : {}),
+    ...(data.importedPositions ? { importedPositions: [...data.importedPositions] } : {}),
+    ...(data.importedIndices ? { importedIndices: [...data.importedIndices] } : {}),
   };
+}
+
+function createFallbackRefTexture(): THREE.DataTexture {
+  const pixel = new Uint8Array([255, 255, 255, 255]);
+  const tex = new THREE.DataTexture(pixel, 1, 1, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function hasValidMeshGeometry(geometry: THREE.BufferGeometry): boolean {
+  const posAttr = geometry.getAttribute('position');
+  if (!posAttr || posAttr.count < 3) return false;
+  const indexAttr = geometry.getIndex();
+  if (indexAttr) {
+    return indexAttr.count >= 3;
+  }
+  return true;
 }
 
 function capitalize(text: string): string {
@@ -234,6 +274,192 @@ export class GuideManager {
       rotation: [0, 0, 0],
       scale: [1, 1, 1],
       primitiveKind: kind,
+    };
+    this.registerEntry(data);
+    this.setActiveGuide(data.id);
+    return cloneGuideData(data);
+  }
+
+  createLoftGuide(curves: Vec3[][], tension = 0.5, name?: string): GuideData | null {
+    if (curves.length < 2) return null;
+    const clampedTension = Number.isFinite(tension) ? Math.max(0, Math.min(1, tension)) : 0.5;
+    const testGeo = buildLoftGuideGeometry(curves, clampedTension);
+    if (!hasValidMeshGeometry(testGeo)) {
+      testGeo.dispose();
+      return null;
+    }
+    testGeo.dispose();
+
+    const seq = this.allocateGuideSeq();
+    const id = `guide-${seq}`;
+    const trimmed = name?.trim();
+    const data: GuideData = {
+      id,
+      name: trimmed && trimmed.length > 0 ? trimmed : `Loft ${seq}`,
+      type: 'loft',
+      visible: true,
+      position: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      loftCurves: curves.map((curve) => curve.map((pt) => [...pt] as Vec3)),
+      loftTension: clampedTension,
+    };
+    this.registerEntry(data);
+    this.setActiveGuide(data.id);
+    return cloneGuideData(data);
+  }
+
+  setLoftTension(id: string, tension: number): boolean {
+    const entry = this.entries.get(id);
+    if (!entry || entry.data.type !== 'loft' || !entry.data.loftCurves || !entry.mesh) {
+      return false;
+    }
+    if (!Number.isFinite(tension)) return false;
+    const clamped = Math.max(0, Math.min(1, tension));
+    const nextGeo = buildLoftGuideGeometry(entry.data.loftCurves, clamped);
+    if (!hasValidMeshGeometry(nextGeo)) {
+      nextGeo.dispose();
+      return false;
+    }
+    this.replaceEntryGeometry(entry, nextGeo);
+    entry.data.loftTension = clamped;
+    return true;
+  }
+
+  bendGuide(id: string, bendAngle: number, bendAxis: 'x' | 'y' = 'x'): boolean {
+    const entry = this.entries.get(id);
+    if (!entry || !entry.mesh || !Number.isFinite(bendAngle)) {
+      return false;
+    }
+    const { type, primitiveKind } = entry.data;
+    const isBendable =
+      type === 'extruded' || type === 'bent' || (type === 'primitive' && primitiveKind === 'plane');
+    if (!isBendable) {
+      return false;
+    }
+
+    const clampedAngle = Math.max(-Math.PI, Math.min(Math.PI, bendAngle));
+    const baseGeo = this.buildUnbentBaseGeometry(entry.data);
+    if (!baseGeo) return false;
+    const nextGeo = buildBentGuideGeometry(baseGeo, clampedAngle, bendAxis);
+    baseGeo.dispose();
+    if (!hasValidMeshGeometry(nextGeo)) {
+      nextGeo.dispose();
+      return false;
+    }
+
+    entry.data.type = 'bent';
+    entry.data.bendAngle = clampedAngle;
+    entry.data.bendAxis = bendAxis;
+    this.replaceEntryGeometry(entry, nextGeo);
+    return true;
+  }
+
+  createRevolveGuide(profile: Vec3[], name?: string, segments = 32): GuideData | null {
+    if (profile.length < 2) return null;
+    const segCount = Math.max(3, Math.min(128, Math.round(Number.isFinite(segments) ? segments : 32)));
+    const testGeo = buildRevolveGuideGeometry(profile, segCount);
+    if (!hasValidMeshGeometry(testGeo)) {
+      testGeo.dispose();
+      return null;
+    }
+    testGeo.dispose();
+
+    const seq = this.allocateGuideSeq();
+    const id = `guide-${seq}`;
+    const trimmed = name?.trim();
+    const data: GuideData = {
+      id,
+      name: trimmed && trimmed.length > 0 ? trimmed : `Revolve ${seq}`,
+      type: 'loft',
+      visible: true,
+      position: [0, 0, 0],
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      revolveProfile: profile.map((pt) => [...pt] as Vec3),
+      revolveSegments: segCount,
+    };
+    this.registerEntry(data);
+    this.setActiveGuide(data.id);
+    return cloneGuideData(data);
+  }
+
+  createReferenceImageGuide(
+    dataUrl: string,
+    aspect: number,
+    position: Vec3 = [0, 0, 0],
+    name?: string,
+    opacity = DEFAULT_REF_OPACITY,
+  ): GuideData {
+    if (typeof dataUrl !== 'string' || !SAFE_REFERENCE_IMAGE_DATA_URL.test(dataUrl)) {
+      throw new Error(
+        'Invalid reference image data URL. Use a base64 PNG, JPG, or WebP data URL.',
+      );
+    }
+    const seq = this.allocateGuideSeq();
+    const id = `guide-${seq}`;
+    const trimmed = name?.trim();
+    const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1;
+    const safeOpacity = Number.isFinite(opacity)
+      ? Math.max(MIN_REF_OPACITY, Math.min(1, opacity))
+      : DEFAULT_REF_OPACITY;
+    const data: GuideData = {
+      id,
+      name: trimmed && trimmed.length > 0 ? trimmed : `Reference ${seq}`,
+      type: 'reference-image',
+      visible: true,
+      position: sanitizeVec3Tuple(position, [0, 0, 0]),
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      referenceImageDataUrl: dataUrl,
+      referenceAspect: safeAspect,
+      referenceOpacity: safeOpacity,
+    };
+    this.registerEntry(data);
+    this.setActiveGuide(data.id);
+    return cloneGuideData(data);
+  }
+
+  setReferenceOpacity(id: string, opacity: number): boolean {
+    const entry = this.entries.get(id);
+    if (!entry || entry.data.type !== 'reference-image' || !Number.isFinite(opacity)) {
+      return false;
+    }
+    const clamped = Math.max(MIN_REF_OPACITY, Math.min(1, opacity));
+    entry.data.referenceOpacity = clamped;
+    if (entry.material instanceof THREE.MeshBasicMaterial) {
+      entry.material.opacity = clamped;
+      entry.material.needsUpdate = true;
+    }
+    return true;
+  }
+
+  createImportedMeshGuide(
+    positions: number[],
+    indices: number[] | undefined,
+    position: Vec3 = [0, 0, 0],
+    name?: string,
+  ): GuideData | null {
+    const testGeo = buildImportedMeshGeometry(positions, indices);
+    if (!hasValidMeshGeometry(testGeo)) {
+      testGeo.dispose();
+      return null;
+    }
+    testGeo.dispose();
+
+    const seq = this.allocateGuideSeq();
+    const id = `guide-${seq}`;
+    const trimmed = name?.trim();
+    const data: GuideData = {
+      id,
+      name: trimmed && trimmed.length > 0 ? trimmed : `Mesh ${seq}`,
+      type: 'imported-mesh',
+      visible: true,
+      position: sanitizeVec3Tuple(position, [0, 0, 0]),
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      importedPositions: [...positions],
+      ...(indices && indices.length >= 3 ? { importedIndices: [...indices] } : {}),
     };
     this.registerEntry(data);
     this.setActiveGuide(data.id);
@@ -546,15 +772,16 @@ export class GuideManager {
 
   private registerEntry(data: GuideData): void {
     const geometry = this.buildGeometryForGuide(data);
-    if (!geometry) {
-      // Reserve Phase 2 GuideTypes ('loft' | 'bent' | 'imported-mesh' | 'reference-image')
-      // as data-only entries so future .gurat files round-trip safely.
+    if (!geometry || !hasValidMeshGeometry(geometry)) {
+      geometry?.dispose();
       this.entries.set(data.id, {
         data,
         mesh: null,
         geometry: null,
         material: null,
+        texture: null,
         bvh: null,
+        disposed: false,
       });
       return;
     }
@@ -563,7 +790,25 @@ export class GuideManager {
     geometry.boundsTree = bvh;
 
     const isActive = this.activeGuideId === data.id;
-    const material = createGuideOverlayMaterial(isActive);
+    let material: THREE.ShaderMaterial | THREE.MeshBasicMaterial;
+    let texture: THREE.Texture | null = null;
+
+    if (data.type === 'reference-image') {
+      texture = createFallbackRefTexture();
+      const opacity = Number.isFinite(data.referenceOpacity)
+        ? Math.max(MIN_REF_OPACITY, Math.min(1, data.referenceOpacity!))
+        : DEFAULT_REF_OPACITY;
+      material = new THREE.MeshBasicMaterial({
+        map: texture,
+        transparent: true,
+        opacity,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+    } else {
+      material = createGuideOverlayMaterial(isActive);
+    }
+
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = data.id;
     mesh.userData.guideId = data.id;
@@ -575,14 +820,70 @@ export class GuideManager {
     mesh.scale.set(...data.scale);
     mesh.updateMatrixWorld(true);
 
-    this.root.add(mesh);
-    this.entries.set(data.id, {
+    const entry: GuideEntry = {
       data,
       mesh,
       geometry,
       material,
+      texture,
       bvh,
-    });
+      disposed: false,
+    };
+
+    this.root.add(mesh);
+    this.entries.set(data.id, entry);
+
+    if (data.type === 'reference-image' && data.referenceImageDataUrl) {
+      this.attachReferenceImageTexture(entry, data.referenceImageDataUrl);
+    }
+  }
+
+  private attachReferenceImageTexture(entry: GuideEntry, dataUrl: string): void {
+    if (typeof Image === 'undefined' || !SAFE_REFERENCE_IMAGE_DATA_URL.test(dataUrl)) return;
+    let swapped = false;
+    const img = new Image();
+    const applyLoadedImage = () => {
+      if (swapped || entry.disposed || this.entries.get(entry.data.id) !== entry) {
+        return;
+      }
+      if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+        return;
+      }
+      swapped = true;
+      const loadedTex = new THREE.Texture(img);
+      loadedTex.colorSpace = THREE.SRGBColorSpace;
+      loadedTex.needsUpdate = true;
+      if (entry.texture) {
+        entry.texture.dispose();
+      }
+      entry.texture = loadedTex;
+      if (entry.material instanceof THREE.MeshBasicMaterial) {
+        entry.material.map = loadedTex;
+        entry.material.needsUpdate = true;
+      }
+    };
+    img.onload = applyLoadedImage;
+    img.onerror = () => {
+      // Keep neutral fallback DataTexture if decoding fails.
+    };
+    img.src = dataUrl;
+    if (img.complete && img.naturalWidth > 0) {
+      applyLoadedImage();
+    }
+  }
+
+  private buildUnbentBaseGeometry(data: GuideData): THREE.BufferGeometry | null {
+    if (data.extrudedCurve) {
+      return buildExtrudedGuideGeometry(
+        data.extrudedCurve,
+        data.extrudedViewDir ?? [0, 0, 1],
+        data.extrudedDepthSpan ?? DEFAULT_EXTRUDE_DEPTH_SPAN,
+      );
+    }
+    if (data.type === 'primitive' || data.type === 'bent') {
+      return buildPrimitiveGuideGeometry(data.primitiveKind ?? 'plane');
+    }
+    return null;
   }
 
   private buildGeometryForGuide(data: GuideData): THREE.BufferGeometry | null {
@@ -596,20 +897,69 @@ export class GuideManager {
     if (data.type === 'primitive') {
       return buildPrimitiveGuideGeometry(data.primitiveKind ?? 'plane');
     }
+    if (data.type === 'loft') {
+      if (data.revolveProfile && data.revolveProfile.length >= 2) {
+        return buildRevolveGuideGeometry(data.revolveProfile, data.revolveSegments ?? 32);
+      }
+      if (data.loftCurves && data.loftCurves.length >= 2) {
+        return buildLoftGuideGeometry(data.loftCurves, data.loftTension ?? 0.5);
+      }
+      return null;
+    }
+    if (data.type === 'bent') {
+      const base = this.buildUnbentBaseGeometry(data);
+      if (!base) return null;
+      const bent = buildBentGuideGeometry(base, data.bendAngle ?? 0, data.bendAxis ?? 'x');
+      base.dispose();
+      return bent;
+    }
+    if (data.type === 'reference-image') {
+      const aspect =
+        Number.isFinite(data.referenceAspect) && data.referenceAspect! > 0
+          ? data.referenceAspect!
+          : 1;
+      const geo = new THREE.PlaneGeometry(DEFAULT_REF_HEIGHT * aspect, DEFAULT_REF_HEIGHT, 4, 4);
+      geo.computeBoundingBox();
+      geo.computeBoundingSphere();
+      return geo;
+    }
+    if (data.type === 'imported-mesh') {
+      if (!data.importedPositions || data.importedPositions.length < 9) {
+        return null;
+      }
+      return buildImportedMeshGeometry(data.importedPositions, data.importedIndices);
+    }
     return null;
+  }
+
+  private replaceEntryGeometry(entry: GuideEntry, nextGeo: THREE.BufferGeometry): void {
+    const nextBvh = new MeshBVH(nextGeo);
+    nextGeo.boundsTree = nextBvh;
+    const prevGeo = entry.geometry;
+    entry.geometry = nextGeo;
+    entry.bvh = nextBvh;
+    if (entry.mesh) {
+      entry.mesh.geometry = nextGeo;
+    }
+    if (prevGeo) {
+      prevGeo.boundsTree = undefined;
+      prevGeo.dispose();
+    }
   }
 
   private refreshActiveMaterials(): void {
     for (const entry of this.entries.values()) {
       if (!entry.material || !entry.mesh) continue;
       const isActive = entry.data.id === this.activeGuideId;
-      entry.material.uniforms.uActive.value = isActive ? 1 : 0;
-      (entry.material.uniforms.uColor.value as THREE.Color).set(
-        isActive ? ACTIVE_GUIDE_COLOR : INACTIVE_GUIDE_COLOR,
-      );
-      entry.material.uniforms.uOpacity.value = isActive
-        ? ACTIVE_GUIDE_OPACITY
-        : INACTIVE_GUIDE_OPACITY;
+      if (entry.material instanceof THREE.ShaderMaterial) {
+        entry.material.uniforms.uActive.value = isActive ? 1 : 0;
+        (entry.material.uniforms.uColor.value as THREE.Color).set(
+          isActive ? ACTIVE_GUIDE_COLOR : INACTIVE_GUIDE_COLOR,
+        );
+        entry.material.uniforms.uOpacity.value = isActive
+          ? ACTIVE_GUIDE_OPACITY
+          : INACTIVE_GUIDE_OPACITY;
+      }
       entry.mesh.renderOrder = isActive ? 2 : 1;
     }
   }
@@ -794,6 +1144,7 @@ export class GuideManager {
   }
 
   private disposeEntry(entry: GuideEntry): void {
+    entry.disposed = true;
     if (entry.mesh) {
       this.root.remove(entry.mesh);
     }
@@ -803,6 +1154,10 @@ export class GuideManager {
     }
     if (entry.material) {
       entry.material.dispose();
+    }
+    if (entry.texture) {
+      entry.texture.dispose();
+      entry.texture = null;
     }
     entry.bvh = null;
   }

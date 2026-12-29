@@ -80,6 +80,8 @@ describe('GuratSerializer', () => {
       dofEnabled: true,
       dofFocus: 8.765432,
       dofAperture: 0.003456,
+      pixelateEnabled: true,
+      pixelateSize: 6,
     };
     project.mirror = {
       enabled: true,
@@ -111,7 +113,7 @@ describe('GuratSerializer', () => {
     expect(project.strokes[0].points[0].position[0]).toBe(1.234567);
 
     const parsedJson = JSON.parse(raw) as GuratProject;
-    expect(parsedJson.schemaVersion).toBe(2);
+    expect(parsedJson.schemaVersion).toBe(3);
     expect(parsedJson.app).toBe('gurat');
     expect(parsedJson.updatedAt).toBe(1735480000123);
     expect(Object.is(parsedJson.strokes[0].points[0].position[1], 0)).toBe(true);
@@ -124,6 +126,8 @@ describe('GuratSerializer', () => {
     expect(parsedJson.environment.paperGrainIntensity).toBe(0.2346);
     expect(parsedJson.environment.dofFocus).toBe(8.7654);
     expect(parsedJson.environment.dofAperture).toBe(0.0035);
+    expect(parsedJson.environment.pixelateEnabled).toBe(true);
+    expect(parsedJson.environment.pixelateSize).toBe(6);
 
     const result = deserializeGuratProject(raw);
     expect(result.ok).toBe(true);
@@ -131,7 +135,7 @@ describe('GuratSerializer', () => {
     expect(result.project).toEqual(parsedJson);
   });
 
-  it('auto-upgrades a genuine schemaVersion 1 payload to schemaVersion 2 while preserving exact camera.fov (45)', () => {
+  it('auto-upgrades a genuine schemaVersion 1 payload to schemaVersion 3 while preserving exact camera.fov (45)', () => {
     const v1Payload = JSON.stringify({
       schemaVersion: 1,
       app: 'gurat',
@@ -203,8 +207,10 @@ describe('GuratSerializer', () => {
     if (!result.ok) return;
 
     const p = result.project;
-    expect(p.schemaVersion).toBe(2);
+    expect(p.schemaVersion).toBe(3);
     expect(p.camera.fov).toBe(45);
+    expect(p.environment.pixelateEnabled).toBe(false);
+    expect(p.environment.pixelateSize).toBe(4);
     expect(p.activeCanvasId).toBeNull();
     expect(p.canvases).toEqual([]);
     expect(p.fills).toEqual([]);
@@ -223,7 +229,41 @@ describe('GuratSerializer', () => {
     expect(p.strokes).toHaveLength(1);
   });
 
-  it('round-trips a rich schemaVersion 2 project with canvases, hinge, fills with holes, bookmarks, lights, and canvas-owned strokes', () => {
+  it('auto-upgrades a schemaVersion 2 payload to schemaVersion 3 with default pixelate fields', () => {
+    const base = createDefaultProject('proj-v2-upgrade', 'Legacy v2');
+    const v2Raw = JSON.stringify({
+      ...base,
+      schemaVersion: 2,
+      environment: {
+        presetId: base.environment.presetId,
+        backgroundColor: base.environment.backgroundColor,
+        showGrid: base.environment.showGrid,
+        gridOpacity: base.environment.gridOpacity,
+        lightAzimuth: base.environment.lightAzimuth,
+        lightElevation: base.environment.lightElevation,
+        shadowsEnabled: base.environment.shadowsEnabled,
+        sunMode: base.environment.sunMode,
+        toonShading: base.environment.toonShading,
+        bloomEnabled: base.environment.bloomEnabled,
+        bloomStrength: base.environment.bloomStrength,
+        paperGrainEnabled: base.environment.paperGrainEnabled,
+        paperGrainIntensity: base.environment.paperGrainIntensity,
+        contextFadeEnabled: base.environment.contextFadeEnabled,
+        dofEnabled: base.environment.dofEnabled,
+        dofFocus: base.environment.dofFocus,
+        dofAperture: base.environment.dofAperture,
+      },
+    });
+    const res = deserializeGuratProject(v2Raw);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.project.schemaVersion).toBe(3);
+    expect(res.project.camera.fov).toBeCloseTo(37.8493, 4);
+    expect(res.project.environment.pixelateEnabled).toBe(false);
+    expect(res.project.environment.pixelateSize).toBe(4);
+  });
+
+  it('round-trips a rich schemaVersion 3 project with canvases, hinge, fills with holes, bookmarks, lights, advanced guides, and pixelate settings', () => {
     const project = createDefaultProject('proj-v2-rich', 'Shadow Box Radio');
     project.updatedAt = 1735500000123;
     project.activeCanvasId = 'canvas-1';
@@ -343,6 +383,80 @@ describe('GuratSerializer', () => {
         castGroundPool: true,
       },
     ];
+    project.environment.pixelateEnabled = true;
+    project.environment.pixelateSize = 8;
+    project.guides.push(
+      {
+        id: 'guide-loft-1',
+        name: 'Wing Loft',
+        type: 'loft',
+        visible: true,
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        loftCurves: [
+          [
+            [-1.23456, 0, 0],
+            [1.23456, 0, 0],
+          ],
+          [
+            [-1, 1.11111, 0.55555],
+            [1, 1.11111, 0.55555],
+          ],
+        ],
+        loftTension: 0.76543,
+      },
+      {
+        id: 'guide-bent-1',
+        name: 'Curved Wall',
+        type: 'bent',
+        visible: true,
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        primitiveKind: 'plane',
+        bendAngle: 1.570796,
+        bendAxis: 'x',
+      },
+      {
+        id: 'guide-revolve-1',
+        name: 'Vase',
+        type: 'loft',
+        visible: true,
+        position: [1, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        revolveProfile: [
+          [0.51234, -1, 0],
+          [0.87654, 0, 0],
+          [0.43219, 1, 0],
+        ],
+        revolveSegments: 28,
+      },
+      {
+        id: 'guide-ref-1',
+        name: 'Blueprint',
+        type: 'reference-image',
+        visible: true,
+        position: [0, 1, -2],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        referenceImageDataUrl: 'data:image/png;base64,abc123',
+        referenceAspect: 1.777777,
+        referenceOpacity: 0.654321,
+      },
+      {
+        id: 'guide-mesh-1',
+        name: 'Crate Mesh',
+        type: 'imported-mesh',
+        visible: true,
+        position: [0, 0, 0],
+        rotation: [0, 0, 0],
+        scale: [1, 1, 1],
+        importedPositions: [-1.12345, -1, 0, 1.12345, -1, 0, 0, 1.23456, 0],
+        importedIndices: [0, 1, 2],
+      },
+    );
     project.strokes.push(
       makeSampleStroke({
         id: 'stroke-canvas',
@@ -359,7 +473,20 @@ describe('GuratSerializer', () => {
     expect(project.lights[0].intensity).toBe(2.34567);
 
     const parsedJson = JSON.parse(raw) as GuratProject;
-    expect(parsedJson.schemaVersion).toBe(2);
+    expect(parsedJson.schemaVersion).toBe(3);
+    expect(parsedJson.environment.pixelateEnabled).toBe(true);
+    expect(parsedJson.environment.pixelateSize).toBe(8);
+    expect(parsedJson.guides.find((g) => g.id === 'guide-loft-1')?.loftTension).toBe(0.7654);
+    expect(parsedJson.guides.find((g) => g.id === 'guide-loft-1')?.loftCurves?.[0][0][0]).toBe(-1.2346);
+    expect(parsedJson.guides.find((g) => g.id === 'guide-bent-1')?.bendAngle).toBe(1.5708);
+    expect(parsedJson.guides.find((g) => g.id === 'guide-bent-1')?.bendAxis).toBe('x');
+    expect(parsedJson.guides.find((g) => g.id === 'guide-revolve-1')?.revolveSegments).toBe(28);
+    expect(parsedJson.guides.find((g) => g.id === 'guide-revolve-1')?.revolveProfile?.[1][0]).toBe(0.8765);
+    expect(parsedJson.guides.find((g) => g.id === 'guide-ref-1')?.referenceAspect).toBe(1.7778);
+    expect(parsedJson.guides.find((g) => g.id === 'guide-ref-1')?.referenceOpacity).toBe(0.6543);
+    expect(parsedJson.guides.find((g) => g.id === 'guide-ref-1')?.referenceImageDataUrl).toBe('data:image/png;base64,abc123');
+    expect(parsedJson.guides.find((g) => g.id === 'guide-mesh-1')?.importedPositions?.[0]).toBe(-1.1234);
+    expect(parsedJson.guides.find((g) => g.id === 'guide-mesh-1')?.importedIndices).toEqual([0, 1, 2]);
     expect(parsedJson.groups[0].opacity).toBe(0.8765);
     expect(parsedJson.canvases[0].position).toEqual([0.1235, 1.2346, -2.3457]);
     expect(parsedJson.canvases[0].hinge?.angle).toBe(1.0472);
@@ -492,7 +619,7 @@ describe('GuratSerializer', () => {
     expect(p.defaultPlaneMode).toBe('ground');
     expect(p.guideLock).toBe(false);
     expect(p.isolateGuide).toBe(false);
-    expect(p.schemaVersion).toBe(2);
+    expect(p.schemaVersion).toBe(3);
     expect(p.camera.fov).toBe(45);
     expect(p.environment.presetId).toBe('paper-white');
     expect(p.environment.sunMode).toBe('sun');
@@ -723,6 +850,57 @@ describe('GuratSerializer', () => {
       if (!result.ok) {
         expect(typeof result.error, `expected string error for: ${label}`).toBe('string');
         expect(result.error.length, `expected non-empty error for: ${label}`).toBeGreaterThan(0);
+      }
+    }
+  });
+
+  it('strips unsafe bookmarks[].thumbnailDataUrl values while preserving valid base64 PNG/JPG/WebP URLs', () => {
+    const unsafeUrls = [
+      'https://evil.example/thumb.png',
+      'http://evil.example/thumb.jpg',
+      'data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+',
+      'javascript:alert(1)',
+      '',
+    ];
+
+    for (const url of unsafeUrls) {
+      const project = createDefaultProject('bm-sec', 'Bookmark Security');
+      project.bookmarks = [
+        {
+          id: 'bm-1',
+          name: 'Shot 1',
+          camera: { ...project.camera, target: [...project.camera.target] },
+          thumbnailDataUrl: url,
+          transitionMs: 1000,
+        },
+      ];
+      const result = deserializeGuratProject(JSON.stringify(project));
+      expect(result.ok, `expected load with stripped thumbnail for ${url}`).toBe(true);
+      if (result.ok) {
+        expect(result.project.bookmarks[0].thumbnailDataUrl).toBeNull();
+      }
+    }
+
+    const safeUrls = [
+      'data:image/png;base64,iVBORw0KGgo=',
+      'data:image/jpeg;base64,/9j/4AAQ',
+      'data:image/webp;base64,UklGRh4A',
+    ];
+    for (const url of safeUrls) {
+      const project = createDefaultProject('bm-safe', 'Bookmark Safe');
+      project.bookmarks = [
+        {
+          id: 'bm-1',
+          name: 'Shot 1',
+          camera: { ...project.camera, target: [...project.camera.target] },
+          thumbnailDataUrl: url,
+          transitionMs: 1000,
+        },
+      ];
+      const result = deserializeGuratProject(JSON.stringify(project));
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.project.bookmarks[0].thumbnailDataUrl).toBe(url);
       }
     }
   });

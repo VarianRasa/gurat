@@ -16,7 +16,19 @@ export type OpenPopover =
   | 'lens'
   | 'new-canvas';
 
-export type StageTab = 'groups' | 'environment';
+export type StageTab = 'groups' | 'resources' | 'environment';
+
+export type TransformPadMode = 'joystick' | 'dpad' | 'dial';
+
+const TOAST_DURATION_MS = 2400;
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearToastTimer(): void {
+  if (toastTimer !== null) {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+}
 
 export interface GuratStoreState {
   engine: GuratEngine | null;
@@ -28,6 +40,8 @@ export interface GuratStoreState {
   canvasesRailOpen: boolean;
   bookmarksOpen: boolean;
   layersCanvasId: string | null;
+  toastMessage: string | null;
+  transformPadMode: TransformPadMode;
   attachEngine(engine: GuratEngine): () => void;
   setOpenPopover(p: OpenPopover): void;
   togglePopover(p: Exclude<OpenPopover, 'none'>): void;
@@ -38,6 +52,9 @@ export interface GuratStoreState {
   setBookmarksOpen(open: boolean): void;
   toggleBookmarks(): void;
   setLayersCanvasId(id: string | null): void;
+  showToast(msg: string): void;
+  clearToast(): void;
+  setTransformPadMode(mode: TransformPadMode): void;
   toggleTheme(): void;
   setTheme(t: ThemeMode): void;
 }
@@ -46,6 +63,10 @@ function applyThemeToDocument(theme: ThemeMode): void {
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.theme = theme;
   }
+}
+
+function isNarrowViewport(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth < 768;
 }
 
 export const useGuratStore = create<GuratStoreState>((set, get) => ({
@@ -58,6 +79,8 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   canvasesRailOpen: false,
   bookmarksOpen: false,
   layersCanvasId: null,
+  toastMessage: null,
+  transformPadMode: 'joystick',
 
   attachEngine(engine) {
     applyThemeToDocument(get().theme);
@@ -82,11 +105,18 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
       }
     });
 
+    const unsubToast = engine.events.on('toast', ({ message }) => {
+      if (get().engine !== engine) return;
+      get().showToast(message);
+    });
+
     return () => {
       unsubSnapshot();
       unsubStrokeStart();
+      unsubToast();
       if (get().engine === engine) {
-        set({ engine: null });
+        clearToastTimer();
+        set({ engine: null, toastMessage: null });
       }
     };
   },
@@ -104,6 +134,15 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   },
 
   setStageOpen(stageOpen) {
+    if (stageOpen && isNarrowViewport()) {
+      set((state) => ({
+        stageOpen: true,
+        canvasesRailOpen: false,
+        layersCanvasId: null,
+        ...(state.openPopover === 'new-canvas' ? { openPopover: 'none' as const } : {}),
+      }));
+      return;
+    }
     set({ stageOpen });
   },
 
@@ -112,8 +151,10 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   },
 
   setCanvasesRailOpen(canvasesRailOpen) {
+    const closeStage = canvasesRailOpen && isNarrowViewport();
     set((state) => ({
       canvasesRailOpen,
+      ...(closeStage ? { stageOpen: false } : {}),
       ...(canvasesRailOpen
         ? {}
         : {
@@ -138,6 +179,26 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
 
   setLayersCanvasId(layersCanvasId) {
     set({ layersCanvasId });
+  },
+
+  showToast(msg) {
+    const trimmed = msg.trim();
+    if (!trimmed) return;
+    clearToastTimer();
+    set({ toastMessage: trimmed });
+    toastTimer = setTimeout(() => {
+      toastTimer = null;
+      set({ toastMessage: null });
+    }, TOAST_DURATION_MS);
+  },
+
+  clearToast() {
+    clearToastTimer();
+    set({ toastMessage: null });
+  },
+
+  setTransformPadMode(transformPadMode) {
+    set({ transformPadMode });
   },
 
   toggleTheme() {

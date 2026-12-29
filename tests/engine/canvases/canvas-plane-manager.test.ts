@@ -58,8 +58,12 @@ describe('CanvasPlaneManager', () => {
     const groupZ = manager.getCanvasGroup(wallZ.id)!;
     groupX.updateMatrixWorld(true);
     groupZ.updateMatrixWorld(true);
-    const normalX = new THREE.Vector3(0, 0, 1).applyQuaternion(groupX.quaternion).normalize();
-    const normalZ = new THREE.Vector3(0, 0, 1).applyQuaternion(groupZ.quaternion).normalize();
+    const quatX = new THREE.Quaternion();
+    const quatZ = new THREE.Quaternion();
+    groupX.getWorldQuaternion(quatX);
+    groupZ.getWorldQuaternion(quatZ);
+    const normalX = new THREE.Vector3(0, 0, 1).applyQuaternion(quatX).normalize();
+    const normalZ = new THREE.Vector3(0, 0, 1).applyQuaternion(quatZ).normalize();
     expect(Math.abs(normalX.y)).toBeCloseTo(0, 4);
     expect(Math.abs(normalZ.y)).toBeCloseTo(0, 4);
     expect(Math.abs(normalX.dot(normalZ))).toBeCloseTo(0, 4);

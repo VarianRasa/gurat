@@ -1,9 +1,14 @@
 import { useState } from 'react';
-import { Box, Download, Image, Save, X } from 'lucide-react';
+import { AlertCircle, Box, Clapperboard, Download, Image, RotateCw, Save, Video, X } from 'lucide-react';
+import type { VideoExportMode } from '../../engine/export/VideoExporter';
 
 export interface ExportModalProps {
   open: boolean;
   projectName?: string;
+  bookmarkCount?: number;
+  isRecordingVideo?: boolean;
+  videoProgress?: number | null;
+  exportError?: string | null;
   onClose(): void;
   onExportImage(opts: {
     format: 'png' | 'jpeg';
@@ -12,32 +17,44 @@ export interface ExportModalProps {
   }): void;
   onExportGLB(): void;
   onSaveGurat(): void;
+  onExportVideo?(opts: { mode: VideoExportMode; durationSec: 3 | 5 | 8 }): void;
+  onCancelVideo?(): void;
 }
 
 const SCALES: Array<1 | 2 | 4> = [1, 2, 4];
+const DURATIONS: Array<3 | 5 | 8> = [3, 5, 8];
 
 export function ExportModal({
   open,
   projectName,
+  bookmarkCount = 0,
+  isRecordingVideo = false,
+  videoProgress = null,
+  exportError = null,
   onClose,
   onExportImage,
   onExportGLB,
   onSaveGurat,
+  onExportVideo,
+  onCancelVideo,
 }: ExportModalProps) {
   const [format, setFormat] = useState<'png' | 'jpeg'>('png');
   const [scale, setScale] = useState<1 | 2 | 4>(1);
   const [transparentBackground, setTransparentBackground] = useState(false);
+  const [durationSec, setDurationSec] = useState<3 | 5 | 8>(5);
 
   if (!open) return null;
 
   const isPng = format === 'png';
   const formatLabel = isPng ? 'PNG' : 'JPG';
+  const canFlythrough = bookmarkCount >= 2 && !isRecordingVideo;
+  const pct = Math.max(0, Math.min(100, Math.round((videoProgress ?? 0) * 100)));
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-3 backdrop-blur-sm sm:p-6"
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
+        if (e.target === e.currentTarget && !isRecordingVideo) {
           onClose();
         }
       }}
@@ -46,7 +63,7 @@ export function ExportModal({
         role="dialog"
         aria-modal="true"
         aria-label="Export project"
-        className="studio-popover flex max-h-[min(88vh,680px)] w-[min(460px,100%)] flex-col overflow-hidden rounded-[26px]"
+        className="studio-popover flex max-h-[min(90vh,760px)] w-[min(468px,100%)] flex-col overflow-hidden rounded-[26px]"
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-[var(--studio-divider)] px-5 py-4">
@@ -70,6 +87,16 @@ export function ExportModal({
 
         {/* Body */}
         <div className="studio-scrollbar flex flex-col gap-5 overflow-y-auto p-5">
+          {exportError ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-2xl border border-[var(--studio-danger)]/35 bg-[var(--studio-danger-bg)] px-3.5 py-2.5 text-[12px] leading-snug text-[var(--studio-danger)]"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+              <span className="min-w-0 flex-1 break-words">{exportError}</span>
+            </div>
+          ) : null}
+
           {/* Image Export Section */}
           <section className="flex flex-col gap-3.5" aria-label="Image export options">
             <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
@@ -85,6 +112,7 @@ export function ExportModal({
                   type="button"
                   onClick={() => setFormat('png')}
                   aria-pressed={isPng}
+                  disabled={isRecordingVideo}
                   className={`studio-chip ${isPng ? 'studio-chip-active' : ''}`}
                 >
                   PNG
@@ -93,6 +121,7 @@ export function ExportModal({
                   type="button"
                   onClick={() => setFormat('jpeg')}
                   aria-pressed={!isPng}
+                  disabled={isRecordingVideo}
                   className={`studio-chip ${!isPng ? 'studio-chip-active' : ''}`}
                 >
                   JPG
@@ -110,6 +139,7 @@ export function ExportModal({
                     type="button"
                     onClick={() => setScale(value)}
                     aria-pressed={scale === value}
+                    disabled={isRecordingVideo}
                     className={`studio-chip tabular-nums ${
                       scale === value ? 'studio-chip-active' : ''
                     }`}
@@ -135,9 +165,9 @@ export function ExportModal({
                 role="switch"
                 aria-label="Transparent background"
                 aria-checked={isPng && transparentBackground}
-                disabled={!isPng}
+                disabled={!isPng || isRecordingVideo}
                 onClick={() => setTransparentBackground((prev) => !prev)}
-                className={`relative inline-flex h-10 w-14 shrink-0 cursor-pointer items-center justify-center rounded-full transition-opacity focus-visible:outline-2 focus-visible:outline-[var(--studio-ring)] disabled:cursor-not-allowed disabled:opacity-40`}
+                className="relative inline-flex h-10 w-14 shrink-0 items-center justify-center rounded-full transition-opacity focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)] disabled:opacity-40"
               >
                 <span
                   aria-hidden="true"
@@ -158,6 +188,7 @@ export function ExportModal({
 
             <button
               type="button"
+              disabled={isRecordingVideo}
               onClick={() =>
                 onExportImage({
                   format,
@@ -174,6 +205,107 @@ export function ExportModal({
 
           <div className="studio-divider-x" aria-hidden="true" />
 
+          {/* Video Showcase (WebM) Section */}
+          <section className="flex flex-col gap-3" aria-label="Video showcase options">
+            <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
+              <Video className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Video Showcase (WebM)</span>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[12px] font-medium">Turntable Duration</span>
+              <div role="group" aria-label="Turntable duration" className="grid grid-cols-3 gap-1.5">
+                {DURATIONS.map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    disabled={isRecordingVideo}
+                    aria-pressed={durationSec === sec}
+                    onClick={() => setDurationSec(sec)}
+                    className={`studio-chip tabular-nums ${
+                      durationSec === sec ? 'studio-chip-active' : ''
+                    }`}
+                  >
+                    {sec}s
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                disabled={isRecordingVideo}
+                onClick={() => onExportVideo?.({ mode: 'turntable', durationSec })}
+                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+              >
+                <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+                  <RotateCw className="h-4 w-4" strokeWidth={1.75} />
+                  360° Turntable
+                </span>
+                <span className="text-[10.5px] font-normal text-[var(--studio-fg-muted)]">
+                  Smooth {durationSec}s orbit loop
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!canFlythrough}
+                onClick={() => onExportVideo?.({ mode: 'sequence', durationSec })}
+                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+              >
+                <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+                  <Clapperboard className="h-4 w-4" strokeWidth={1.75} />
+                  Bookmark Flythrough
+                </span>
+                <span className="text-[10.5px] font-normal text-[var(--studio-fg-muted)]">
+                  {bookmarkCount >= 2
+                    ? `${bookmarkCount} camera bookmarks`
+                    : 'Needs 2+ bookmarks'}
+                </span>
+              </button>
+            </div>
+
+            {bookmarkCount < 2 ? (
+              <p className="text-[11px] leading-snug text-[var(--studio-fg-muted)]">
+                Add at least 2 camera bookmarks to record a flythrough.
+              </p>
+            ) : null}
+
+            {isRecordingVideo ? (
+              <div className="flex flex-col gap-2 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3">
+                <div className="flex items-center justify-between gap-2 text-[12px] font-medium">
+                  <span>Recording WebM...</span>
+                  <span className="tabular-nums text-[var(--studio-fg-muted)]">{pct}%</span>
+                </div>
+                <div
+                  role="progressbar"
+                  aria-label="Video recording progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={pct}
+                  className="h-2 w-full overflow-hidden rounded-full bg-[var(--studio-track)]"
+                >
+                  <div
+                    className="h-full rounded-full bg-[var(--studio-accent)] transition-[width] duration-150"
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={onCancelVideo}
+                    className="studio-chip studio-btn-danger px-3 text-[12px]"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </section>
+
+          <div className="studio-divider-x" aria-hidden="true" />
+
           {/* 3D & Project file exports */}
           <section className="flex flex-col gap-2.5" aria-label="3D and project exports">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
@@ -182,6 +314,7 @@ export function ExportModal({
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
                 type="button"
+                disabled={isRecordingVideo}
                 onClick={onExportGLB}
                 className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
               >
@@ -196,6 +329,7 @@ export function ExportModal({
 
               <button
                 type="button"
+                disabled={isRecordingVideo}
                 onClick={onSaveGurat}
                 className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
               >

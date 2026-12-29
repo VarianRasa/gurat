@@ -19,6 +19,11 @@ import type { GuideManager } from '../guides/GuideManager';
 import type { StageManager } from '../stage/StageManager';
 import { doesVacuumHitStroke, pointToSegmentDistanceSq, splitStrokeByEraser } from './EraseMath';
 import {
+  deformFillContourWithBrushes3D,
+  deformStrokePointsWithBrushes3D,
+  type LiquifyBrushInput,
+} from './LiquifyMath';
+import {
   createMirroredStroke,
   getMirrorPlaneBasis,
   reflectNormalAcrossPlane,
@@ -79,6 +84,13 @@ interface EraseSession {
   changed: boolean;
   hadErase: boolean;
   hadVacuum: boolean;
+  hadMirror: boolean;
+}
+
+interface LiquifySession {
+  beforeStrokes: Map<string, StrokeData>;
+  beforeFills: Map<string, FillPolygonData>;
+  changed: boolean;
   hadMirror: boolean;
 }
 
@@ -250,6 +262,8 @@ function fillRingToWorld3D(
 }
 
 function fillGeometryEquals(a: FillPolygonData, b: FillPolygonData): boolean {
+  const holesA = a.holes ?? [];
+  const holesB = b.holes ?? [];
   if (
     a.canvasId !== b.canvasId ||
     a.canvasLayerId !== b.canvasLayerId ||
@@ -262,7 +276,8 @@ function fillGeometryEquals(a: FillPolygonData, b: FillPolygonData): boolean {
     Math.abs(a.planeTangent[0] - b.planeTangent[0]) > CHANGE_EPS ||
     Math.abs(a.planeTangent[1] - b.planeTangent[1]) > CHANGE_EPS ||
     Math.abs(a.planeTangent[2] - b.planeTangent[2]) > CHANGE_EPS ||
-    a.contour.length !== b.contour.length
+    a.contour.length !== b.contour.length ||
+    holesA.length !== holesB.length
   ) {
     return false;
   }
@@ -272,6 +287,21 @@ function fillGeometryEquals(a: FillPolygonData, b: FillPolygonData): boolean {
       Math.abs(a.contour[i][1] - b.contour[i][1]) > CHANGE_EPS
     ) {
       return false;
+    }
+  }
+  for (let h = 0; h < holesA.length; h++) {
+    const ha = holesA[h];
+    const hb = holesB[h];
+    if (ha.length !== hb.length) {
+      return false;
+    }
+    for (let i = 0; i < ha.length; i++) {
+      if (
+        Math.abs(ha[i][0] - hb[i][0]) > CHANGE_EPS ||
+        Math.abs(ha[i][1] - hb[i][1]) > CHANGE_EPS
+      ) {
+        return false;
+      }
     }
   }
   return true;
@@ -706,6 +736,187 @@ function reflectPointWithBasis(p: Vec3, origin: THREE.Vector3, normal: THREE.Vec
   ];
 }
 
+function reflectVectorWithoutNormalize(v: Vec3, normal: THREE.Vector3): Vec3 {
+  const twiceDot = 2 * (v[0] * normal.x + v[1] * normal.y + v[2] * normal.z);
+  return [
+    v[0] - twiceDot * normal.x,
+    v[1] - twiceDot * normal.y,
+    v[2] - twiceDot * normal.z,
+  ];
+}
+
+function resolveFlipNormal(axis: 'x' | 'y', cameraRight?: Vec3, cameraUp?: Vec3): THREE.Vector3 {
+  const candidate = axis === 'x' ? cameraRight : cameraUp;
+  if (
+    candidate &&
+    Number.isFinite(candidate[0]) &&
+    Number.isFinite(candidate[1]) &&
+    Number.isFinite(candidate[2])
+  ) {
+    const lenSq =
+      candidate[0] * candidate[0] +
+      candidate[1] * candidate[1] +
+      candidate[2] * candidate[2];
+    if (lenSq > MIN_VEC_LEN_SQ) {
+      const invLen = 1 / Math.sqrt(lenSq);
+      return new THREE.Vector3(candidate[0] * invLen, candidate[1] * invLen, candidate[2] * invLen);
+    }
+  }
+  return axis === 'x' ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+}
+
+function flipStrokeAcrossPlane(
+  stroke: StrokeData,
+  origin: THREE.Vector3,
+  normal: THREE.Vector3,
+  canvases: CanvasPlaneManager | undefined,
+): StrokeData {
+  const sourceMatrix = getCanvasMatrix(canvases, stroke.canvasId);
+  const out = cloneStroke(stroke);
+  const worldPositions: Vec3[] = [];
+  const worldNormals: Vec3[] = [];
+
+  for (const pt of out.points) {
+    const srcPos = sourceMatrix ? transformPointByMatrix(pt.position, sourceMatrix) : pt.position;
+    const srcNorm = sourceMatrix ? transformNormalByMatrix(pt.normal, sourceMatrix) : pt.normal;
+    worldPositions.push(reflectPointWithBasis(srcPos, origin, normal));
+    worldNormals.push(reflectNormalWithBasis(srcNorm, normal));
+  }
+
+  if (stroke.canvasId && sourceMatrix) {
+    _invMatrix.copy(sourceMatrix).invert();
+    const localPositions = worldPositions.map((wp) => transformPointByMatrix(wp, _invMatrix));
+    const stayOnCanvas = localPositions.every(
+      (lp, i) => Math.abs(lp[2] - stroke.points[i].position[2]) <= COPLANAR_EPS,
+    );
+    if (stayOnCanvas) {
+      _invNormalMatrix.getNormalMatrix(_invMatrix);
+      for (let i = 0; i < out.points.length; i++) {
+        out.points[i].position = localPositions[i];
+        const wn = worldNormals[i];
+        _tmpVec.set(wn[0], wn[1], wn[2]).applyMatrix3(_invNormalMatrix);
+        if (_tmpVec.lengthSq() > MIN_VEC_LEN_SQ) _tmpVec.normalize();
+        out.points[i].normal = [_tmpVec.x, _tmpVec.y, _tmpVec.z];
+      }
+      return out;
+    }
+    out.canvasId = null;
+    out.canvasLayerId = null;
+  }
+
+  for (let i = 0; i < out.points.length; i++) {
+    out.points[i].position = worldPositions[i];
+    out.points[i].normal = worldNormals[i];
+  }
+  return out;
+}
+
+function flipFillAcrossPlane(
+  fill: FillPolygonData,
+  origin: THREE.Vector3,
+  normal: THREE.Vector3,
+  canvases: CanvasPlaneManager | undefined,
+): FillPolygonData {
+  const sourceMatrix = getCanvasMatrix(canvases, fill.canvasId);
+  const basis = computePlaneBasis(fill.planeNormal, fill.planeTangent);
+
+  const worldOrigin = sourceMatrix
+    ? transformPointByMatrix(fill.planeOrigin, sourceMatrix)
+    : cloneVec3(fill.planeOrigin);
+  const worldNormal = sourceMatrix
+    ? transformNormalByMatrix(fill.planeNormal, sourceMatrix)
+    : cloneVec3(fill.planeNormal);
+  const worldTangent = sourceMatrix
+    ? transformDirectionByMatrix([basis.tangent.x, basis.tangent.y, basis.tangent.z], sourceMatrix)
+    : ([basis.tangent.x, basis.tangent.y, basis.tangent.z] as Vec3);
+
+  const worldContour = fillRingToWorld3D(
+    fill.contour,
+    fill.planeOrigin,
+    basis.tangent,
+    basis.bitangent,
+    sourceMatrix,
+  );
+  const worldHoles = (fill.holes ?? []).map((hole) =>
+    fillRingToWorld3D(hole, fill.planeOrigin, basis.tangent, basis.bitangent, sourceMatrix),
+  );
+
+  // Reverse contour & hole vertex order after reflection so outward winding is preserved.
+  const reflOrigin = reflectPointWithBasis(worldOrigin, origin, normal);
+  const reflNormal = reflectNormalWithBasis(worldNormal, normal);
+  const reflTangent = reflectNormalWithBasis(worldTangent, normal);
+  const reflContourWorld = worldContour
+    .map((pt) => reflectPointWithBasis(pt, origin, normal))
+    .reverse();
+  const reflHolesWorld = worldHoles.map((hole) =>
+    hole.map((pt) => reflectPointWithBasis(pt, origin, normal)).reverse(),
+  );
+
+  if (fill.canvasId !== null && sourceMatrix && canvases) {
+    _invMatrix.copy(sourceMatrix).invert();
+    const localOrigin = transformPointByMatrix(reflOrigin, _invMatrix);
+    const localContourWorld = reflContourWorld.map((pt) => transformPointByMatrix(pt, _invMatrix));
+    const localHolesWorld = reflHolesWorld.map((hole) =>
+      hole.map((pt) => transformPointByMatrix(pt, _invMatrix)),
+    );
+    const targetZ = fill.planeOrigin[2];
+    const stayOnCanvas =
+      Math.abs(localOrigin[2] - targetZ) <= COPLANAR_EPS &&
+      localContourWorld.every((pt) => Math.abs(pt[2] - targetZ) <= COPLANAR_EPS) &&
+      localHolesWorld.every((hole) =>
+        hole.every((pt) => Math.abs(pt[2] - targetZ) <= COPLANAR_EPS),
+      );
+
+    if (stayOnCanvas) {
+      _invNormalMatrix.getNormalMatrix(_invMatrix);
+      _tmpVec.set(reflNormal[0], reflNormal[1], reflNormal[2]).applyMatrix3(_invNormalMatrix);
+      if (_tmpVec.lengthSq() > MIN_VEC_LEN_SQ) _tmpVec.normalize();
+      const localNormal: Vec3 = [_tmpVec.x, _tmpVec.y, _tmpVec.z];
+      const localTangent = transformDirectionByMatrix(reflTangent, _invMatrix);
+      const outer = projectRawPointsPreservingOrder(
+        localContourWorld,
+        localOrigin,
+        localNormal,
+        localTangent,
+      );
+      const holes = localHolesWorld.map(
+        (hole) =>
+          projectRawPointsPreservingOrder(hole, outer.origin, outer.normal, outer.tangent).contour,
+      );
+      return {
+        ...cloneFill(fill),
+        planeOrigin: outer.origin,
+        planeNormal: outer.normal,
+        planeTangent: outer.tangent,
+        contour: outer.contour,
+        ...(holes.length > 0 ? { holes } : {}),
+      };
+    }
+  }
+
+  const worldOuter = projectRawPointsPreservingOrder(
+    reflContourWorld,
+    reflOrigin,
+    reflNormal,
+    reflTangent,
+  );
+  const worldHolesProj = reflHolesWorld.map(
+    (hole) =>
+      projectRawPointsPreservingOrder(hole, worldOuter.origin, worldOuter.normal, worldOuter.tangent)
+        .contour,
+  );
+  return {
+    ...cloneFill(fill),
+    canvasId: null,
+    canvasLayerId: null,
+    planeOrigin: worldOuter.origin,
+    planeNormal: worldOuter.normal,
+    planeTangent: worldOuter.tangent,
+    contour: worldOuter.contour,
+    ...(worldHolesProj.length > 0 ? { holes: worldHolesProj } : {}),
+  };
+}
+
 function reflectNormalWithBasis(n: Vec3, normal: THREE.Vector3): Vec3 {
   const twiceDot = 2 * (n[0] * normal.x + n[1] * normal.y + n[2] * normal.z);
   const rx = n[0] - twiceDot * normal.x;
@@ -933,6 +1144,7 @@ export class ToolController {
   private clipboard: StrokeData[] = [];
   private transformSession: TransformSession | null = null;
   private eraseSession: EraseSession | null = null;
+  private liquifySession: LiquifySession | null = null;
   private nextIdSeq = 1;
 
   constructor(host: ToolControllerHost) {
@@ -945,6 +1157,7 @@ export class ToolController {
 
   setTool(tool: ToolId): void {
     this.commitEraseSession();
+    this.cancelLiquifySession();
     this.transformSession = null;
     this.tool = tool;
   }
@@ -974,6 +1187,7 @@ export class ToolController {
   }
 
   setSelection(ids: string[]): void {
+    this.cancelLiquifySession();
     this.transformSession = null;
     const strokes = this.host.getStrokes();
     const unique: string[] = [];
@@ -990,6 +1204,7 @@ export class ToolController {
   }
 
   setSelectedFills(ids: string[]): void {
+    this.cancelLiquifySession();
     this.transformSession = null;
     const fills = this.host.getFills?.();
     if (!fills) {
@@ -1010,12 +1225,14 @@ export class ToolController {
   }
 
   clearSelection(): void {
+    this.cancelLiquifySession();
     this.transformSession = null;
     this.selection = [];
     this.fillSelection = [];
   }
 
   selectGroup(groupId: string): void {
+    this.cancelLiquifySession();
     this.transformSession = null;
     const nextStrokes: string[] = [];
     for (const stroke of this.host.getStrokes().values()) {
@@ -1037,6 +1254,7 @@ export class ToolController {
   }
 
   selectFillAtRay(ray: THREE.Ray, additive = false): string | null {
+    this.cancelLiquifySession();
     this.transformSession = null;
     const bestId = this.findClosestAccessibleFillAtRay(ray)?.id ?? null;
 
@@ -1062,6 +1280,7 @@ export class ToolController {
   }
 
   selectStrokeAtWorldPoint(point: Vec3, radius: number, additive = false): string | null {
+    this.cancelLiquifySession();
     this.transformSession = null;
     if (!Number.isFinite(radius) || radius < 0) {
       if (!additive) {
@@ -1111,6 +1330,7 @@ export class ToolController {
   }
 
   selectStrokesInList(ids: string[], additive = false): void {
+    this.cancelLiquifySession();
     this.transformSession = null;
     const strokes = this.host.getStrokes();
     const base = additive ? this.selection.filter((id) => {
@@ -1200,6 +1420,7 @@ export class ToolController {
     if (this.eraseSession) {
       this.commitEraseSession();
     }
+    this.cancelLiquifySession();
     this.transformSession = null;
     this.eraseSession = {
       prevSelection: [...this.selection],
@@ -1288,6 +1509,7 @@ export class ToolController {
   }
 
   applyEraseAt(worldPos: Vec3, radius: number): boolean {
+    this.cancelLiquifySession();
     this.transformSession = null;
     if (!Number.isFinite(radius) || radius < 0) {
       return false;
@@ -1414,6 +1636,7 @@ export class ToolController {
   }
 
   applyVacuumAt(worldPos: Vec3, radius: number): boolean {
+    this.cancelLiquifySession();
     this.transformSession = null;
     if (!Number.isFinite(radius) || radius < 0) {
       return false;
@@ -1487,6 +1710,7 @@ export class ToolController {
   }
 
   applyVacuumFillsAtRay(ray: THREE.Ray): boolean {
+    this.cancelLiquifySession();
     this.transformSession = null;
     if (!this.host.getFills || !this.host.removeFill || !this.host.addFill) {
       return false;
@@ -1591,6 +1815,7 @@ export class ToolController {
   }
 
   deleteSelected(): boolean {
+    this.cancelLiquifySession();
     this.transformSession = null;
     const removed = this.getAccessibleSelectedStrokes().map(cloneStroke);
     const removedFills = this.getAccessibleSelectedFills().map(cloneFill);
@@ -1745,6 +1970,7 @@ export class ToolController {
   }
 
   beginTransformSession(): void {
+    this.cancelLiquifySession();
     const selected = this.getAccessibleSelectedStrokes();
     const selectedFills = this.getAccessibleSelectedFills();
     const mirrorSnapshot = cloneMirror(this.mirror);
@@ -1948,6 +2174,274 @@ export class ToolController {
     }
     this.previewTransformSelected(mode, delta, pivot);
     return this.commitTransformSession(`Transform (${mode})`);
+  }
+
+  beginLiquifySession(): void {
+    if (this.liquifySession) {
+      this.commitLiquifySession();
+    }
+    this.transformSession = null;
+    this.liquifySession = {
+      beforeStrokes: new Map(),
+      beforeFills: new Map(),
+      changed: false,
+      hadMirror: this.mirror.enabled,
+    };
+  }
+
+  applyLiquifyStep(brush: LiquifyBrushInput): boolean {
+    if (!this.liquifySession) {
+      this.beginLiquifySession();
+    }
+    const session = this.liquifySession!;
+    session.hadMirror = session.hadMirror || this.mirror.enabled;
+
+    const brushes = this.getMirroredLiquifyBrushes(brush);
+    const hasSelection = this.selection.length > 0 || this.fillSelection.length > 0;
+
+    const targetStrokes: StrokeData[] = hasSelection
+      ? this.getAccessibleSelectedStrokes()
+      : Array.from(this.host.getStrokes().values()).filter((s) => this.isStrokeAccessible(s));
+
+    let stepChanged = false;
+    for (const stroke of targetStrokes) {
+      const matrix = stroke.canvasId ? getCanvasMatrix(this.host.canvases, stroke.canvasId) : null;
+      if (stroke.canvasId && this.host.canvases && !matrix) {
+        continue;
+      }
+
+      let nextPoints: StrokeData['points'] | null = null;
+      let strokeChanged = false;
+
+      if (matrix) {
+        _invMatrix.copy(matrix).invert();
+        // Evaluate all active brushes simultaneously in world space for exact spherical
+        // radius (even on non-uniformly scaled canvases), then restore original local Z.
+        const worldPoints = stroke.points.map((pt) => ({
+          position: transformPointByMatrix(pt.position, matrix),
+          normal: cloneVec3(pt.normal),
+          pressure: pt.pressure,
+          tilt: [pt.tilt[0], pt.tilt[1]] as [number, number],
+          t: pt.t,
+        }));
+        const res = deformStrokePointsWithBrushes3D(worldPoints, brushes);
+        if (res.changed) {
+          const restored = res.points.map((pt, i) => {
+            const orig = stroke.points[i];
+            const lp = transformPointByMatrix(pt.position, _invMatrix);
+            const localPos: Vec3 = [lp[0], lp[1], orig.position[2]];
+            if (
+              Math.abs(localPos[0] - orig.position[0]) > CHANGE_EPS ||
+              Math.abs(localPos[1] - orig.position[1]) > CHANGE_EPS
+            ) {
+              strokeChanged = true;
+            }
+            return {
+              position: localPos,
+              normal: cloneVec3(orig.normal),
+              pressure: orig.pressure,
+              tilt: [orig.tilt[0], orig.tilt[1]] as [number, number],
+              t: orig.t,
+            };
+          });
+          if (strokeChanged) {
+            nextPoints = restored;
+          }
+        }
+      } else {
+        const res = deformStrokePointsWithBrushes3D(stroke.points, brushes);
+        if (res.changed) {
+          nextPoints = res.points;
+          strokeChanged = true;
+        }
+      }
+
+      if (strokeChanged && nextPoints) {
+        if (!session.beforeStrokes.has(stroke.id)) {
+          session.beforeStrokes.set(stroke.id, cloneStroke(stroke));
+        }
+        const nextStroke = cloneStroke(stroke);
+        nextStroke.points = nextPoints;
+        this.host.replaceStroke(nextStroke);
+        session.changed = true;
+        stepChanged = true;
+      }
+    }
+
+    if (this.host.getFills && this.host.replaceFill) {
+      const targetFills: FillPolygonData[] = hasSelection
+        ? this.getAccessibleSelectedFills()
+        : Array.from(this.host.getFills().values()).filter((f) => this.isFillAccessible(f));
+
+      for (const fill of targetFills) {
+        const worldMatrix =
+          fill.canvasId !== null && this.host.canvases
+            ? getCanvasMatrix(this.host.canvases, fill.canvasId) ?? undefined
+            : undefined;
+        if (fill.canvasId !== null && this.host.canvases && !worldMatrix) {
+          continue;
+        }
+
+        const res = deformFillContourWithBrushes3D(fill, brushes, worldMatrix);
+        if (res.changed) {
+          if (!session.beforeFills.has(fill.id)) {
+            session.beforeFills.set(fill.id, cloneFill(fill));
+          }
+          this.host.replaceFill(res.fill);
+          session.changed = true;
+          stepChanged = true;
+        }
+      }
+    }
+
+    return stepChanged;
+  }
+
+  commitLiquifySession(label?: string): boolean {
+    const session = this.liquifySession;
+    this.liquifySession = null;
+    if (!session || !session.changed) {
+      return false;
+    }
+
+    const strokes = this.host.getStrokes();
+    const strokeChanges: Array<{ before: StrokeData; after: StrokeData }> = [];
+    for (const [id, before] of session.beforeStrokes) {
+      const current = strokes.get(id);
+      if (!current) continue;
+      if (hasGeometryChanged(before, current)) {
+        strokeChanges.push({
+          before: cloneStroke(before),
+          after: cloneStroke(current),
+        });
+      }
+    }
+
+    const fills = this.host.getFills?.();
+    const fillChanges: Array<{ before: FillPolygonData; after: FillPolygonData }> = [];
+    if (fills) {
+      for (const [id, before] of session.beforeFills) {
+        const current = fills.get(id);
+        if (!current) continue;
+        if (!fillGeometryEquals(before, current)) {
+          fillChanges.push({
+            before: cloneFill(before),
+            after: cloneFill(current),
+          });
+        }
+      }
+    }
+
+    if (strokeChanges.length === 0 && fillChanges.length === 0) {
+      return false;
+    }
+
+    const resolvedLabel = label ?? (session.hadMirror ? 'Liquify (Mirrored)' : 'Liquify');
+    this.host.history.pushExecuted({
+      label: resolvedLabel,
+      execute: () => {
+        for (const c of strokeChanges) {
+          this.host.replaceStroke(cloneStroke(c.after));
+        }
+        for (const fc of fillChanges) {
+          this.host.replaceFill?.(cloneFill(fc.after));
+        }
+      },
+      undo: () => {
+        for (const c of strokeChanges) {
+          this.host.replaceStroke(cloneStroke(c.before));
+        }
+        for (const fc of fillChanges) {
+          this.host.replaceFill?.(cloneFill(fc.before));
+        }
+      },
+    });
+
+    return true;
+  }
+
+  cancelLiquifySession(): void {
+    const session = this.liquifySession;
+    this.liquifySession = null;
+    if (!session) {
+      return;
+    }
+
+    const strokes = this.host.getStrokes();
+    for (const [id, before] of session.beforeStrokes) {
+      if (strokes.has(id)) {
+        this.host.replaceStroke(cloneStroke(before));
+      }
+    }
+
+    const fills = this.host.getFills?.();
+    if (fills && this.host.replaceFill) {
+      for (const [id, before] of session.beforeFills) {
+        if (fills.has(id)) {
+          this.host.replaceFill(cloneFill(before));
+        }
+      }
+    }
+  }
+
+  flipSelected(axis: 'x' | 'y', cameraRight?: Vec3, cameraUp?: Vec3): boolean {
+    this.cancelLiquifySession();
+    this.transformSession = null;
+    const selectedStrokes = this.getAccessibleSelectedStrokes();
+    const selectedFills = this.getAccessibleSelectedFills();
+    if (selectedStrokes.length === 0 && selectedFills.length === 0) {
+      return false;
+    }
+
+    const centroid = this.computeGeometryCentroid(selectedStrokes, selectedFills);
+    const origin = new THREE.Vector3(centroid[0], centroid[1], centroid[2]);
+    const flipNormal = resolveFlipNormal(axis, cameraRight, cameraUp);
+
+    const strokeChanges: Array<{ before: StrokeData; after: StrokeData }> = [];
+    for (const stroke of selectedStrokes) {
+      const before = cloneStroke(stroke);
+      const after = flipStrokeAcrossPlane(before, origin, flipNormal, this.host.canvases);
+      if (hasGeometryChanged(before, after)) {
+        strokeChanges.push({ before, after });
+      }
+    }
+
+    const fillChanges: Array<{ before: FillPolygonData; after: FillPolygonData }> = [];
+    if (this.host.replaceFill) {
+      for (const fill of selectedFills) {
+        const before = cloneFill(fill);
+        const after = flipFillAcrossPlane(before, origin, flipNormal, this.host.canvases);
+        if (!fillGeometryEquals(before, after)) {
+          fillChanges.push({ before, after });
+        }
+      }
+    }
+
+    if (strokeChanges.length === 0 && fillChanges.length === 0) {
+      return false;
+    }
+
+    this.host.history.execute({
+      label: axis === 'x' ? 'Flip X' : 'Flip Y',
+      execute: () => {
+        for (const c of strokeChanges) {
+          this.host.replaceStroke(cloneStroke(c.after));
+        }
+        for (const fc of fillChanges) {
+          this.host.replaceFill?.(cloneFill(fc.after));
+        }
+      },
+      undo: () => {
+        for (const c of strokeChanges) {
+          this.host.replaceStroke(cloneStroke(c.before));
+        }
+        for (const fc of fillChanges) {
+          this.host.replaceFill?.(cloneFill(fc.before));
+        }
+      },
+    });
+
+    return true;
   }
 
   private spawnOffsetCopies(
@@ -2210,6 +2704,62 @@ export class ToolController {
       }
     }
     return result;
+  }
+
+  private computeGeometryCentroid(strokes: StrokeData[], fills: FillPolygonData[]): Vec3 {
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    let count = 0;
+    for (const stroke of strokes) {
+      const matrix = getCanvasMatrix(this.host.canvases, stroke.canvasId);
+      for (const pt of stroke.points) {
+        const p = matrix ? transformPointByMatrix(pt.position, matrix) : pt.position;
+        sx += p[0];
+        sy += p[1];
+        sz += p[2];
+        count++;
+      }
+    }
+    for (const fill of fills) {
+      const matrix = getCanvasMatrix(this.host.canvases, fill.canvasId);
+      const basis = computePlaneBasis(fill.planeNormal, fill.planeTangent);
+      const worldContour = fillRingToWorld3D(
+        fill.contour,
+        fill.planeOrigin,
+        basis.tangent,
+        basis.bitangent,
+        matrix,
+      );
+      for (const p of worldContour) {
+        sx += p[0];
+        sy += p[1];
+        sz += p[2];
+        count++;
+      }
+    }
+    if (count === 0) return computeCentroid(strokes);
+    return [sx / count, sy / count, sz / count];
+  }
+
+  private getMirroredLiquifyBrushes(brush: LiquifyBrushInput): LiquifyBrushInput[] {
+    if (!this.mirror.enabled) {
+      return [brush];
+    }
+    const { origin, normal } = getMirrorPlaneBasis(this.mirror);
+    const reflectedCenter = reflectPointWithBasis(brush.center, origin, normal);
+    if (distSqVec3(brush.center, reflectedCenter) <= MIRROR_DEDUPE_EPS_SQ) {
+      return [brush];
+    }
+    const reflectedDelta = reflectVectorWithoutNormalize(brush.delta, normal);
+    return [
+      brush,
+      {
+        ...brush,
+        center: reflectedCenter,
+        delta: reflectedDelta,
+      },
+    ];
   }
 
   private getMirroredQueryPoints(worldPos: Vec3): Vec3[] {

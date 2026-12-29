@@ -14,7 +14,7 @@ import {
   BookmarkSequencer,
   type PlaybackSpeed,
 } from '../camera/BookmarkSequencer';
-import { CanvasPlaneManager } from '../canvases/CanvasPlaneManager';
+import { CanvasPlaneManager, type HingeEdgePreset } from '../canvases/CanvasPlaneManager';
 import {
   buildFillGeometry,
   computePlaneBasis,
@@ -24,14 +24,20 @@ import {
   raycastFillPolygon,
 } from '../fills/FillGeometryBuilder';
 import { GuideManager, type GuideHit } from '../guides/GuideManager';
+import {
+  loadReferenceImageFile,
+  loadReferenceModelFile,
+} from '../guides/ReferenceLoader';
 import { StrokeStabilizer } from '../input/StrokeStabilizer';
 import {
   UniversalInputManager,
   type DrawPointerSample,
 } from '../input/UniversalInputManager';
+import { LightManager } from '../rendering/LightManager';
 import { PostProcessingPipeline } from '../rendering/PostProcessingPipeline';
 import { StageManager } from '../stage/StageManager';
 import { generateShapeStrokePoints } from '../tools/DrawShapeMath';
+import type { LiquifyMode } from '../tools/LiquifyMath';
 import { createMirroredStroke } from '../tools/MirrorMath';
 import {
   ToolController,
@@ -47,6 +53,10 @@ import {
   type ImageExportOptions,
 } from '../export/SceneExporter';
 import {
+  recordCanvasVideo,
+  type VideoExportOptions,
+} from '../export/VideoExporter';
+import {
   createDefaultMaterial,
   createDefaultProject,
   type CameraBookmark,
@@ -61,6 +71,7 @@ import {
   type MirrorPlaneConfig,
   type NavigationMode,
   type PrimitiveKind,
+  type SceneLightData,
   type ShapeKind,
   type StrokeData,
   type StrokeMaterialConfig,
@@ -91,6 +102,11 @@ export interface EngineSnapshot {
   activeCanvasId: string | null;
   selectedCanvasId: string | null;
   selectedFillIds: string[];
+  lights: SceneLightData[];
+  selectedLightId: string | null;
+  liquifyMode: LiquifyMode;
+  liquifyRadius: number;
+  liquifyStrength: number;
   bookmarks: CameraBookmark[];
   activeBookmarkIndex: number;
   isPlayingBookmarks: boolean;
@@ -119,10 +135,28 @@ export type GuratEngineEvents = {
   snapshot: EngineSnapshot;
   strokeStart: undefined;
   mutated: undefined;
+  toast: { message: string };
 };
+
+interface SelectionSnapshot {
+  lightId: string | null;
+  canvasId: string | null;
+  guideId: string | null;
+  strokeIds: string[];
+  fillIds: string[];
+}
 
 const DEFAULT_BRUSH_ID = 'technical-pen';
 const DEFAULT_STABILIZATION = 0.25;
+const DEFAULT_LIQUIFY_MODE: LiquifyMode = 'push';
+const DEFAULT_LIQUIFY_RADIUS = 0.75;
+const MIN_LIQUIFY_RADIUS = 0.15;
+const MAX_LIQUIFY_RADIUS = 3.0;
+const DEFAULT_LIQUIFY_STRENGTH = 0.55;
+const MIN_LIQUIFY_STRENGTH = 0.05;
+const MAX_LIQUIFY_STRENGTH = 1.0;
+const LIGHT_PICK_BOX_HALF = 0.32;
+const LIGHT_SPAWN_HEIGHT = 2.5;
 const MAX_GUIDE_PREVIEW_POINTS = 2048;
 const GUIDE_SAMPLE_MIN_DIST = 0.04;
 const KEY_LIGHT_DISTANCE = 14;
@@ -290,6 +324,11 @@ export function createDefaultEngineSnapshot(): EngineSnapshot {
     activeCanvasId: null,
     selectedCanvasId: null,
     selectedFillIds: [],
+    lights: [],
+    selectedLightId: null,
+    liquifyMode: DEFAULT_LIQUIFY_MODE,
+    liquifyRadius: DEFAULT_LIQUIFY_RADIUS,
+    liquifyStrength: DEFAULT_LIQUIFY_STRENGTH,
     bookmarks: [],
     activeBookmarkIndex: -1,
     isPlayingBookmarks: false,
@@ -324,6 +363,12 @@ interface ActiveTransformTargetSession {
   };
 }
 
+interface ActiveLightTransformSession {
+  id: string;
+  beforePos: Vec3;
+  beforeTarget?: Vec3;
+}
+
 interface FillDrawSurface {
   kind: 'canvas' | 'world';
   canvasId: string | null;
@@ -347,6 +392,7 @@ export class GuratEngine {
   private readonly stage = new StageManager();
   private readonly guides = new GuideManager();
   private readonly canvases = new CanvasPlaneManager();
+  private readonly lights = new LightManager();
   private readonly textureFactory = new BrushTextureFactory(128);
   private readonly materialFactory: StrokeMaterialFactory;
   private readonly stabilizer = new StrokeStabilizer(DEFAULT_STABILIZATION);
@@ -402,6 +448,9 @@ export class GuratEngine {
   private readonly selectionTintMat: THREE.MeshBasicMaterial;
   private readonly selectionBoxLines: THREE.LineSegments;
   private readonly selectionBoxTint: THREE.Mesh;
+  private readonly liquifyCursorGeo: THREE.SphereGeometry;
+  private readonly liquifyCursorMat: THREE.MeshBasicMaterial;
+  private readonly liquifyCursorMesh: THREE.Mesh;
   private readonly gizmoProxy = new THREE.Object3D();
   private readonly transformControls: TransformControls;
   private readonly transformControlsHelper: THREE.Object3D;
@@ -416,7 +465,17 @@ export class GuratEngine {
   private isDrawingGuide = false;
   private selectedGuideId: string | null = null;
   private selectedCanvasId: string | null = null;
+  private selectedLightId: string | null = null;
+  private liquifyMode: LiquifyMode = DEFAULT_LIQUIFY_MODE;
+  private liquifyRadius = DEFAULT_LIQUIFY_RADIUS;
+  private liquifyStrength = DEFAULT_LIQUIFY_STRENGTH;
+  private liquifyActive = false;
+  private liquifyLastPoint: Vec3 | null = null;
+  private liquifyPlaneAnchor = new THREE.Vector3();
+  private liquifyPlaneNormal = new THREE.Vector3(0, 0, 1);
   private hadTransientBookmarkEnv = false;
+  private hadTransientBookmarkHinges = false;
+  private videoRecordingActive = false;
   private transformMode: TransformMode = 'move';
   private showGizmo = false;
   private stylusDetected = false;
@@ -447,18 +506,22 @@ export class GuratEngine {
   private joystickScaleAccum = 1;
   private activeGuideTransform: ActiveTransformTargetSession | null = null;
   private activeCanvasTransform: ActiveTransformTargetSession | null = null;
+  private activeLightTransform: ActiveLightTransformSession | null = null;
   private gizmoDragging = false;
   private readonly gizmoDragStartPos = new THREE.Vector3();
   private readonly gizmoDragStartQuat = new THREE.Quaternion();
   private readonly gizmoDragStartScale = new THREE.Vector3(1, 1, 1);
   private gizmoDragGuideStart: ActiveTransformTargetSession | null = null;
   private gizmoDragCanvasStart: ActiveTransformTargetSession | null = null;
+  private gizmoDragLightStart: ActiveLightTransformSession | null = null;
 
   private readonly onGizmoDraggingChanged = (event: { value: unknown }): void =>
     this.handleGizmoDraggingChanged(Boolean(event.value));
   private readonly onGizmoObjectChange = (): void => this.handleGizmoObjectChange();
   private readonly onWindowBlur = (): void => this.handleWindowBlur();
   private readonly onCanvasPointerCancel = (): void => this.handleCanvasPointerCancel();
+  private readonly onLiquifyPointerMove = (e: PointerEvent): void => this.handleLiquifyPointerMove(e);
+  private readonly onLiquifyPointerLeave = (): void => this.handleLiquifyPointerLeave();
 
   private resizeObserver: ResizeObserver | null = null;
   private rafId: number | null = null;
@@ -492,7 +555,7 @@ export class GuratEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height, false);
     this.renderer.domElement.style.width = '100%';
@@ -580,13 +643,14 @@ export class GuratEngine {
     this.mirrorGroup.visible = false;
     this.scene.add(this.mirrorGroup);
 
-    // Stroke meshes, fill meshes, 2.5D canvases & 3D guides
+    // Stroke meshes, fill meshes, 2.5D canvases, 3D guides & placeable scene lights
     this.strokesRoot.name = 'gurat-strokes';
     this.fillsRoot.name = 'gurat-fills';
     this.scene.add(this.strokesRoot);
     this.scene.add(this.fillsRoot);
     this.scene.add(this.canvases.root);
     this.scene.add(this.guides.root);
+    this.scene.add(this.lights.root);
 
     // Live preview overlays (hidden during exports)
     this.overlaysRoot.name = 'gurat-overlays';
@@ -660,6 +724,22 @@ export class GuratEngine {
     this.selectionBoxTint.renderOrder = 19;
     this.selectionOverlay.add(this.selectionBoxTint, this.selectionBoxLines);
 
+    // Translucent 3D brush sphere cursor for Liquify mode (hidden in exports).
+    this.liquifyCursorGeo = new THREE.SphereGeometry(1, 20, 14);
+    this.liquifyCursorMat = new THREE.MeshBasicMaterial({
+      color: 0x3b82f6,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.35,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.liquifyCursorMesh = new THREE.Mesh(this.liquifyCursorGeo, this.liquifyCursorMat);
+    this.liquifyCursorMesh.name = 'gurat-liquify-cursor';
+    this.liquifyCursorMesh.scale.setScalar(this.liquifyRadius);
+    this.liquifyCursorMesh.visible = false;
+    this.liquifyCursorMesh.renderOrder = 21;
+
     // Interactive TransformControls attached to a world-aligned proxy inside overlaysRoot
     // so exports/thumbnails hide it automatically. Register before UniversalInputManager
     // so gizmo pointerdown sets dragging-changed before input routing sees the event.
@@ -670,6 +750,8 @@ export class GuratEngine {
     this.transformControls.addEventListener('dragging-changed', this.onGizmoDraggingChanged);
     this.transformControls.addEventListener('objectChange', this.onGizmoObjectChange);
     this.renderer.domElement.addEventListener('pointercancel', this.onCanvasPointerCancel);
+    this.renderer.domElement.addEventListener('pointermove', this.onLiquifyPointerMove);
+    this.renderer.domElement.addEventListener('pointerleave', this.onLiquifyPointerLeave);
     if (typeof window !== 'undefined') {
       window.addEventListener('blur', this.onWindowBlur);
     }
@@ -683,6 +765,7 @@ export class GuratEngine {
       this.fillCloseLine,
       this.guidePreviewLine,
       this.selectionOverlay,
+      this.liquifyCursorMesh,
       this.gizmoProxy,
       this.transformControlsHelper,
     );
@@ -768,6 +851,11 @@ export class GuratEngine {
       activeCanvasId: this.canvases.getActiveCanvasId(),
       selectedCanvasId: this.selectedCanvasId,
       selectedFillIds: this.tools.getSelectedFillIds(),
+      lights: this.lights ? this.lights.getLights() : [],
+      selectedLightId: this.selectedLightId,
+      liquifyMode: this.liquifyMode,
+      liquifyRadius: this.liquifyRadius,
+      liquifyStrength: this.liquifyStrength,
       bookmarks: this.bookmarks.serialize(),
       activeBookmarkIndex: this.bookmarks.getActiveIndex(),
       isPlayingBookmarks: this.bookmarks.isPlaying(),
@@ -802,10 +890,38 @@ export class GuratEngine {
   setTool(tool: ToolId): void {
     this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
+    const committedLiquify = this.finalizeLiquifySession(true);
     this.tools.commitEraseSession();
     this.isDrawingGuide = false;
     this.tools.setTool(tool);
+    if (tool !== 'liquify' && this.liquifyCursorMesh) {
+      this.liquifyCursorMesh.visible = false;
+    }
     this.updateSelectionOverlay();
+    this.emitSnapshot();
+    if (committedLiquify) {
+      this.events.emit('mutated', undefined);
+    }
+  }
+
+  setLiquifyMode(mode: LiquifyMode): void {
+    if (mode !== 'push' && mode !== 'pinch' && mode !== 'comb') return;
+    this.liquifyMode = mode;
+    this.emitSnapshot();
+  }
+
+  setLiquifyRadius(radius: number): void {
+    if (!Number.isFinite(radius)) return;
+    this.liquifyRadius = clamp(radius, MIN_LIQUIFY_RADIUS, MAX_LIQUIFY_RADIUS);
+    if (this.liquifyCursorMesh) {
+      this.liquifyCursorMesh.scale.setScalar(this.liquifyRadius);
+    }
+    this.emitSnapshot();
+  }
+
+  setLiquifyStrength(strength: number): void {
+    if (!Number.isFinite(strength)) return;
+    this.liquifyStrength = clamp(strength, MIN_LIQUIFY_STRENGTH, MAX_LIQUIFY_STRENGTH);
     this.emitSnapshot();
   }
 
@@ -902,6 +1018,7 @@ export class GuratEngine {
     // Active Drawing Surface Rule: activating a 3D Guide deactivates any active Canvas Plane.
     this.canvases.setActiveCanvas(null);
     this.selectedCanvasId = null;
+    this.clearSelectedLight();
     this.selectedGuideId = created.id;
     this.tools.clearSelection();
     this.history.pushExecuted({
@@ -909,6 +1026,7 @@ export class GuratEngine {
       execute: () => {
         this.canvases.setActiveCanvas(null);
         this.selectedCanvasId = null;
+        this.clearSelectedLight();
         this.restoreGuideSnapshot(after);
         this.selectedGuideId = created.id;
         this.syncArtworkRenderStates(false);
@@ -926,6 +1044,327 @@ export class GuratEngine {
     });
     this.syncArtworkRenderStates(false);
     this.updateSelectionOverlay();
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  createLoftFromSelectedStrokes(tension = 0.5): boolean {
+    const selectedIds = this.tools.getSelection();
+    const curves: Vec3[][] = [];
+    for (const id of selectedIds) {
+      const stroke = this.strokes.get(id);
+      if (!stroke || stroke.points.length < 2) continue;
+      curves.push(this.getStrokeWorldPositions(stroke));
+    }
+    if (curves.length < 2) return false;
+
+    const before = this.guides.serialize();
+    const prevCanvasId = this.canvases.getActiveCanvasId();
+    const prevSelectedGuideId = this.selectedGuideId;
+    const prevSelectedCanvasId = this.selectedCanvasId;
+    const prevSelectedLightId = this.selectedLightId;
+    const prevStrokeSel = [...selectedIds];
+    const prevFillSel = this.tools.getSelectedFillIds();
+
+    const created = this.guides.createLoftGuide(curves, tension);
+    if (!created) return false;
+    const after = this.guides.serialize();
+
+    // Active Drawing Surface Rule: activating a new Loft Guide clears any active Canvas Plane.
+    this.canvases.setActiveCanvas(null);
+    this.selectedCanvasId = null;
+    this.clearSelectedLight();
+    this.selectedGuideId = created.id;
+    this.tools.clearSelection();
+    this.history.pushExecuted({
+      label: 'Create Loft Guide',
+      execute: () => {
+        this.canvases.setActiveCanvas(null);
+        this.selectedCanvasId = null;
+        this.clearSelectedLight();
+        this.restoreGuideSnapshot(after);
+        this.selectedGuideId = created.id;
+        this.tools.clearSelection();
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+      undo: () => {
+        this.restoreGuideSnapshot(before);
+        this.selectedGuideId = prevSelectedGuideId;
+        this.canvases.setActiveCanvas(prevCanvasId);
+        this.selectedCanvasId = prevSelectedCanvasId;
+        this.selectedLightId = prevSelectedLightId;
+        this.lights?.setSelectedLightId(prevSelectedLightId);
+        this.tools.setSelection(prevStrokeSel);
+        this.tools.setSelectedFills(prevFillSel);
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+    });
+    this.syncArtworkRenderStates(false);
+    this.updateSelectionOverlay();
+    this.emitToast('Loft guide created');
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  setGuideLoftTension(id: string, tension: number): void {
+    const existing = this.guides.getGuide(id);
+    if (!existing || existing.type !== 'loft' || !existing.loftCurves || !Number.isFinite(tension)) {
+      return;
+    }
+    const clamped = clamp(tension, 0, 1);
+    if (Math.abs((existing.loftTension ?? 0.5) - clamped) < 1e-6) return;
+    const before = this.guides.serialize();
+    if (!this.guides.setLoftTension(id, clamped)) return;
+    const after = this.guides.serialize();
+    this.history.pushExecuted({
+      label: 'Adjust Loft Tension',
+      execute: () => {
+        this.restoreGuideSnapshot(after);
+        this.updateSelectionOverlay();
+      },
+      undo: () => {
+        this.restoreGuideSnapshot(before);
+        this.updateSelectionOverlay();
+      },
+    });
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  bendGuide(id: string, bendAngle: number, bendAxis: 'x' | 'y' = 'x'): void {
+    const existing = this.guides.getGuide(id);
+    if (!existing || !Number.isFinite(bendAngle)) return;
+    const clamped = clamp(bendAngle, -Math.PI, Math.PI);
+    if (
+      existing.type === 'bent' &&
+      Math.abs((existing.bendAngle ?? 0) - clamped) < 1e-6 &&
+      (existing.bendAxis ?? 'x') === bendAxis
+    ) {
+      return;
+    }
+    const before = this.guides.serialize();
+    if (!this.guides.bendGuide(id, clamped, bendAxis)) return;
+    const after = this.guides.serialize();
+    this.history.pushExecuted({
+      label: 'Bend Guide',
+      execute: () => {
+        this.restoreGuideSnapshot(after);
+        this.updateSelectionOverlay();
+      },
+      undo: () => {
+        this.restoreGuideSnapshot(before);
+        this.updateSelectionOverlay();
+      },
+    });
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  revolveSelectedStroke(segments = 32): boolean {
+    const selectedIds = this.tools.getSelection();
+    if (selectedIds.length !== 1) return false;
+    const stroke = this.strokes.get(selectedIds[0]);
+    if (!stroke || stroke.points.length < 2) return false;
+    const profile = this.getStrokeWorldPositions(stroke);
+
+    const before = this.guides.serialize();
+    const prevCanvasId = this.canvases.getActiveCanvasId();
+    const prevSelectedGuideId = this.selectedGuideId;
+    const prevSelectedCanvasId = this.selectedCanvasId;
+    const prevSelectedLightId = this.selectedLightId;
+    const prevStrokeSel = [...selectedIds];
+    const prevFillSel = this.tools.getSelectedFillIds();
+
+    const created = this.guides.createRevolveGuide(profile, undefined, segments);
+    if (!created) return false;
+    const after = this.guides.serialize();
+
+    this.canvases.setActiveCanvas(null);
+    this.selectedCanvasId = null;
+    this.clearSelectedLight();
+    this.selectedGuideId = created.id;
+    this.tools.clearSelection();
+    this.history.pushExecuted({
+      label: 'Create Revolve Guide',
+      execute: () => {
+        this.canvases.setActiveCanvas(null);
+        this.selectedCanvasId = null;
+        this.clearSelectedLight();
+        this.restoreGuideSnapshot(after);
+        this.selectedGuideId = created.id;
+        this.tools.clearSelection();
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+      undo: () => {
+        this.restoreGuideSnapshot(before);
+        this.selectedGuideId = prevSelectedGuideId;
+        this.canvases.setActiveCanvas(prevCanvasId);
+        this.selectedCanvasId = prevSelectedCanvasId;
+        this.selectedLightId = prevSelectedLightId;
+        this.lights?.setSelectedLightId(prevSelectedLightId);
+        this.tools.setSelection(prevStrokeSel);
+        this.tools.setSelectedFills(prevFillSel);
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+    });
+    this.syncArtworkRenderStates(false);
+    this.updateSelectionOverlay();
+    this.emitToast('Revolve guide created');
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  async importReferenceImage(file: File): Promise<boolean> {
+    let loaded: { name: string; dataUrl: string; aspect: number };
+    try {
+      loaded = await loadReferenceImageFile(file);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load reference image.';
+      this.emitToast(msg);
+      return false;
+    }
+    if (this.disposed) return false;
+
+    const target = this.cameraRig.getTarget();
+    const before = this.guides.serialize();
+    const prevCanvasId = this.canvases.getActiveCanvasId();
+    const prevSelectedGuideId = this.selectedGuideId;
+    const prevSelectedCanvasId = this.selectedCanvasId;
+    const prevSelectedLightId = this.selectedLightId;
+    const created = this.guides.createReferenceImageGuide(
+      loaded.dataUrl,
+      loaded.aspect,
+      [target.x, target.y, target.z],
+      loaded.name,
+    );
+    const after = this.guides.serialize();
+
+    this.canvases.setActiveCanvas(null);
+    this.selectedCanvasId = null;
+    this.clearSelectedLight();
+    this.selectedGuideId = created.id;
+    this.tools.clearSelection();
+    this.history.pushExecuted({
+      label: 'Import Reference Image',
+      execute: () => {
+        this.canvases.setActiveCanvas(null);
+        this.selectedCanvasId = null;
+        this.clearSelectedLight();
+        this.restoreGuideSnapshot(after);
+        this.selectedGuideId = created.id;
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+      undo: () => {
+        this.restoreGuideSnapshot(before);
+        this.selectedGuideId = prevSelectedGuideId;
+        this.canvases.setActiveCanvas(prevCanvasId);
+        this.selectedCanvasId = prevSelectedCanvasId;
+        this.selectedLightId = prevSelectedLightId;
+        this.lights?.setSelectedLightId(prevSelectedLightId);
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+    });
+    this.syncArtworkRenderStates(false);
+    this.updateSelectionOverlay();
+    this.emitToast('Reference image added');
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  async importReferenceModel(file: File): Promise<boolean> {
+    let loaded: Awaited<ReturnType<typeof loadReferenceModelFile>>;
+    try {
+      loaded = await loadReferenceModelFile(file);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load 3D reference model.';
+      this.emitToast(msg);
+      return false;
+    }
+    if (this.disposed) return false;
+
+    const target = this.cameraRig.getTarget();
+    const before = this.guides.serialize();
+    const prevCanvasId = this.canvases.getActiveCanvasId();
+    const prevSelectedGuideId = this.selectedGuideId;
+    const prevSelectedCanvasId = this.selectedCanvasId;
+    const prevSelectedLightId = this.selectedLightId;
+    const created = this.guides.createImportedMeshGuide(
+      loaded.positions,
+      loaded.indices,
+      [target.x, target.y, target.z],
+      loaded.name,
+    );
+    if (!created) {
+      this.emitToast('Model has no valid mesh geometry');
+      return false;
+    }
+    const after = this.guides.serialize();
+
+    this.canvases.setActiveCanvas(null);
+    this.selectedCanvasId = null;
+    this.clearSelectedLight();
+    this.selectedGuideId = created.id;
+    this.tools.clearSelection();
+    this.history.pushExecuted({
+      label: 'Import 3D Guide',
+      execute: () => {
+        this.canvases.setActiveCanvas(null);
+        this.selectedCanvasId = null;
+        this.clearSelectedLight();
+        this.restoreGuideSnapshot(after);
+        this.selectedGuideId = created.id;
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+      undo: () => {
+        this.restoreGuideSnapshot(before);
+        this.selectedGuideId = prevSelectedGuideId;
+        this.canvases.setActiveCanvas(prevCanvasId);
+        this.selectedCanvasId = prevSelectedCanvasId;
+        this.selectedLightId = prevSelectedLightId;
+        this.lights?.setSelectedLightId(prevSelectedLightId);
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+    });
+    this.syncArtworkRenderStates(false);
+    this.updateSelectionOverlay();
+    this.emitToast('3D guide imported');
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  setReferenceGuideOpacity(id: string, opacity: number): void {
+    const existing = this.guides.getGuide(id);
+    if (!existing || existing.type !== 'reference-image' || !Number.isFinite(opacity)) return;
+    const clamped = clamp(opacity, 0.05, 1);
+    if (Math.abs((existing.referenceOpacity ?? 0.75) - clamped) < 1e-6) return;
+    const before = this.guides.serialize();
+    if (!this.guides.setReferenceOpacity(id, clamped)) return;
+    const after = this.guides.serialize();
+    this.history.pushExecuted({
+      label: 'Change Reference Opacity',
+      execute: () => {
+        this.restoreGuideSnapshot(after);
+        this.updateSelectionOverlay();
+      },
+      undo: () => {
+        this.restoreGuideSnapshot(before);
+        this.updateSelectionOverlay();
+      },
+    });
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
   }
@@ -982,6 +1421,7 @@ export class GuratEngine {
     // Active Drawing Surface Rule: duplicating/activating a 3D Guide deactivates any active Canvas Plane.
     this.canvases.setActiveCanvas(null);
     this.selectedCanvasId = null;
+    this.clearSelectedLight();
     this.selectedGuideId = copy.id;
     this.tools.clearSelection();
     this.history.pushExecuted({
@@ -989,6 +1429,7 @@ export class GuratEngine {
       execute: () => {
         this.canvases.setActiveCanvas(null);
         this.selectedCanvasId = null;
+        this.clearSelectedLight();
         this.restoreGuideSnapshot(after);
         this.selectedGuideId = copy.id;
         this.syncArtworkRenderStates(false);
@@ -1051,10 +1492,109 @@ export class GuratEngine {
     if (id !== null) {
       this.tools.clearSelection();
       this.selectedCanvasId = null;
+      this.clearSelectedLight();
       this.canvases.setActiveCanvas(null);
       this.guides.setActiveGuide(id);
     }
     this.syncArtworkRenderStates(false);
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+  }
+
+  addSceneLight(kind: 'point' | 'spot'): SceneLightData {
+    this.cancelActiveJoystickTransform();
+    const target = this.cameraRig.getTarget();
+    const before = this.lights.serialize();
+    const prevSel = this.captureSelectionSnapshot();
+    const created = this.lights.createLight(kind, [
+      target.x,
+      target.y + LIGHT_SPAWN_HEIGHT,
+      target.z,
+    ]);
+    const after = this.lights.serialize();
+    const nextSel: SelectionSnapshot = {
+      lightId: created.id,
+      canvasId: null,
+      guideId: null,
+      strokeIds: [],
+      fillIds: [],
+    };
+
+    this.tools.clearSelection();
+    this.selectedGuideId = null;
+    this.selectedCanvasId = null;
+    this.selectedLightId = created.id;
+    this.lights.setSelectedLightId(created.id);
+    this.normalizeTransformModeForLight(created.kind);
+    this.recordLightCommand(
+      kind === 'spot' ? 'Add Spot Light' : 'Add Point Light',
+      before,
+      after,
+      prevSel,
+      nextSel,
+    );
+    return created;
+  }
+
+  updateSceneLight(id: string, patch: Partial<Omit<SceneLightData, 'id'>>): void {
+    if (!this.lights.getLight(id)) return;
+    const before = this.lights.serialize();
+    if (!this.lights.updateLight(id, patch)) return;
+    const updated = this.lights.getLight(id);
+    if (updated && id === this.selectedLightId) {
+      this.normalizeTransformModeForLight(updated.kind);
+    }
+    const after = this.lights.serialize();
+    const sel = this.captureSelectionSnapshot();
+    this.recordLightCommand('Update Light', before, after, sel, sel);
+  }
+
+  deleteSceneLight(id: string): void {
+    if (!this.lights.getLight(id)) return;
+    this.cancelActiveJoystickTransform();
+    const before = this.lights.serialize();
+    const prevSel = this.captureSelectionSnapshot();
+    if (!this.lights.deleteLight(id)) return;
+    const after = this.lights.serialize();
+    const nextSel: SelectionSnapshot =
+      this.selectedLightId === id
+        ? {
+            lightId: null,
+            canvasId: null,
+            guideId: null,
+            strokeIds: [],
+            fillIds: [],
+          }
+        : prevSel;
+    this.selectedLightId = nextSel.lightId;
+    this.lights.setSelectedLightId(nextSel.lightId);
+    this.recordLightCommand('Delete Light', before, after, prevSel, nextSel);
+  }
+
+  private normalizeTransformModeForLight(kind: SceneLightData['kind']): void {
+    if (
+      (kind === 'point' && this.transformMode !== 'move') ||
+      (kind === 'spot' && this.transformMode === 'scale')
+    ) {
+      this.transformMode = 'move';
+      this.transformControls.setMode(toTransformControlsMode('move'));
+    }
+  }
+
+  selectLight(id: string | null): void {
+    const light = id !== null ? this.lights.getLight(id) : null;
+    if (id !== null && !light) {
+      return;
+    }
+    this.cancelActiveJoystickTransform();
+    this.selectedLightId = id;
+    this.lights.setSelectedLightId(id);
+    if (light) {
+      this.tools.clearSelection();
+      this.selectedGuideId = null;
+      this.selectedCanvasId = null;
+      this.normalizeTransformModeForLight(light.kind);
+    }
     this.updateSelectionOverlay();
     this.emitSnapshot();
   }
@@ -1090,6 +1630,7 @@ export class GuratEngine {
     const createdId = created.id;
     this.guides.setActiveGuide(null);
     this.selectedGuideId = null;
+    this.clearSelectedLight();
     this.selectedCanvasId = createdId;
     this.tools.clearSelection();
 
@@ -1142,6 +1683,7 @@ export class GuratEngine {
 
     this.guides.setActiveGuide(null);
     this.selectedGuideId = null;
+    this.clearSelectedLight();
     this.selectedCanvasId = canvas.id;
     this.tools.clearSelection();
 
@@ -1197,12 +1739,38 @@ export class GuratEngine {
     if (id !== null) {
       this.tools.clearSelection();
       this.selectedGuideId = null;
+      this.clearSelectedLight();
       this.guides.setActiveGuide(null);
       this.canvases.setActiveCanvas(id);
     }
     this.syncArtworkRenderStates(false);
     this.updateSelectionOverlay();
     this.emitSnapshot();
+  }
+
+  setCanvasHingePreset(canvasId: string, edge: HingeEdgePreset): void {
+    if (!this.canvases.getCanvas(canvasId)) return;
+    this.bookmarks.interrupt();
+    this.bookmarks.clearTransientHingeAngles();
+    this.canvases.applyTransientHingeAngles(null);
+    this.hadTransientBookmarkHinges = false;
+    const before = this.canvases.serialize();
+    if (!this.canvases.setCanvasHingePreset(canvasId, edge)) return;
+    const after = this.canvases.serialize();
+    this.recordCanvasCommand('Set Canvas Hinge', before, after);
+  }
+
+  setCanvasHingeAngle(canvasId: string, angleRad: number): void {
+    const existing = this.canvases.getCanvas(canvasId);
+    if (!existing || !existing.hinge?.enabled || !Number.isFinite(angleRad)) return;
+    this.bookmarks.interrupt();
+    this.bookmarks.clearTransientHingeAngles();
+    this.canvases.applyTransientHingeAngles(null);
+    this.hadTransientBookmarkHinges = false;
+    const before = this.canvases.serialize();
+    if (!this.canvases.setCanvasHingeAngle(canvasId, angleRad)) return;
+    const after = this.canvases.serialize();
+    this.recordCanvasCommand('Rotate Canvas Hinge', before, after);
   }
 
   setCanvasVisible(id: string, visible: boolean): void {
@@ -1538,6 +2106,21 @@ export class GuratEngine {
     this.events.emit('mutated', undefined);
   }
 
+  private getEffectiveHingeAnglesSnapshot(): Record<string, number> {
+    const base = this.canvases.getHingeAnglesSnapshot();
+    const transient = this.bookmarks.getTransientHingeAngles();
+    if (!transient) return base;
+    for (const key of Object.keys(base)) {
+      if (
+        Object.prototype.hasOwnProperty.call(transient, key) &&
+        Number.isFinite(transient[key])
+      ) {
+        base[key] = transient[key];
+      }
+    }
+    return base;
+  }
+
   captureBookmark(name?: string, includeLighting = true): void {
     const existingCount = this.bookmarks.getBookmarks().length;
     const resolvedName = name?.trim() || `Shot ${existingCount + 1}`;
@@ -1552,6 +2135,7 @@ export class GuratEngine {
           bloomEnabled: env.bloomEnabled,
         }
       : undefined;
+    const hingeAngles = this.getEffectiveHingeAnglesSnapshot();
 
     this.bookmarks.addBookmark({
       name: resolvedName,
@@ -1559,20 +2143,34 @@ export class GuratEngine {
       thumbnailDataUrl: this.captureThumbnailWithWidth(BOOKMARK_THUMB_MAX_WIDTH),
       transitionMs: 1200,
       ...(environmentOverride ? { environmentOverride } : {}),
+      ...(Object.keys(hingeAngles).length > 0 ? { hingeAngles } : {}),
     });
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
   }
 
   flyToBookmark(id: string): void {
-    if (!this.bookmarks.flyToBookmark(id, this.cameraRig.getState(), this.stage.getEnvironment())) {
+    if (
+      !this.bookmarks.flyToBookmark(
+        id,
+        this.cameraRig.getState(),
+        this.stage.getEnvironment(),
+        this.canvases.getHingeAnglesSnapshot(),
+      )
+    ) {
       return;
     }
     this.emitSnapshot();
   }
 
   playBookmarks(): void {
-    if (!this.bookmarks.play(this.cameraRig.getState(), this.stage.getEnvironment())) {
+    if (
+      !this.bookmarks.play(
+        this.cameraRig.getState(),
+        this.stage.getEnvironment(),
+        this.canvases.getHingeAnglesSnapshot(),
+      )
+    ) {
       return;
     }
     this.emitSnapshot();
@@ -1586,15 +2184,26 @@ export class GuratEngine {
   stopBookmarks(): void {
     this.bookmarks.stop();
     this.hadTransientBookmarkEnv = false;
+    this.hadTransientBookmarkHinges = false;
+    this.canvases.applyTransientHingeAngles(null);
     this.applyEnvironmentToScene();
     this.emitSnapshot();
   }
 
   stepBookmark(dir: 'prev' | 'next'): void {
+    const hingeSnapshot = this.canvases.getHingeAnglesSnapshot();
     const ok =
       dir === 'next'
-        ? this.bookmarks.stepNext(this.cameraRig.getState(), this.stage.getEnvironment())
-        : this.bookmarks.stepPrev(this.cameraRig.getState(), this.stage.getEnvironment());
+        ? this.bookmarks.stepNext(
+            this.cameraRig.getState(),
+            this.stage.getEnvironment(),
+            hingeSnapshot,
+          )
+        : this.bookmarks.stepPrev(
+            this.cameraRig.getState(),
+            this.stage.getEnvironment(),
+            hingeSnapshot,
+          );
     if (!ok) return;
     this.emitSnapshot();
   }
@@ -1635,6 +2244,12 @@ export class GuratEngine {
         toonShading: env.toonShading,
         bloomEnabled: env.bloomEnabled,
       };
+    }
+    const hingeAngles = this.getEffectiveHingeAnglesSnapshot();
+    if (Object.keys(hingeAngles).length > 0) {
+      patch.hingeAngles = hingeAngles;
+    } else {
+      patch.hingeAngles = undefined;
     }
     this.bookmarks.updateBookmark(id, patch);
     this.emitSnapshot();
@@ -1827,6 +2442,7 @@ export class GuratEngine {
     this.cancelActiveJoystickTransform();
     this.selectedGuideId = null;
     this.selectedCanvasId = null;
+    this.clearSelectedLight();
     this.tools.selectGroup(id);
     this.updateSelectionOverlay();
     this.emitSnapshot();
@@ -1855,8 +2471,19 @@ export class GuratEngine {
     if (this.joystickActive) {
       this.endJoystickTransform();
     }
-    this.transformMode = mode;
-    this.transformControls.setMode(toTransformControlsMode(mode));
+    let nextMode: TransformMode = mode;
+    if (this.selectedLightId) {
+      const light = this.lights.getLight(this.selectedLightId);
+      if (light) {
+        if (light.kind === 'point' && nextMode !== 'move') {
+          nextMode = 'move';
+        } else if (light.kind === 'spot' && nextMode === 'scale') {
+          nextMode = 'move';
+        }
+      }
+    }
+    this.transformMode = nextMode;
+    this.transformControls.setMode(toTransformControlsMode(nextMode));
     this.updateSelectionOverlay();
     this.emitSnapshot();
   }
@@ -1876,6 +2503,21 @@ export class GuratEngine {
     this.joystickRotateAccum = [0, 0, 0];
     this.joystickScaleAccum = 1;
 
+    if (this.selectedLightId !== null) {
+      const light = this.lights.getLight(this.selectedLightId);
+      this.activeCanvasTransform = null;
+      this.activeGuideTransform = null;
+      this.activeLightTransform = light
+        ? {
+            id: light.id,
+            beforePos: cloneVec3(light.position),
+            ...(light.target ? { beforeTarget: cloneVec3(light.target) } : {}),
+          }
+        : null;
+      return;
+    }
+
+    this.activeLightTransform = null;
     if (this.selectedCanvasId !== null) {
       const canvas = this.canvases.getCanvas(this.selectedCanvasId);
       this.activeGuideTransform = null;
@@ -1938,6 +2580,40 @@ export class GuratEngine {
       const scaleExp = clamp(safeDx + safeDy + safeDz, -3, 3);
       this.joystickScaleAccum = clamp(this.joystickScaleAccum * Math.exp(scaleExp), 0.05, 20);
       delta = [this.joystickScaleAccum, this.joystickScaleAccum, this.joystickScaleAccum];
+    }
+
+    if (this.activeLightTransform) {
+      const { id, beforePos, beforeTarget } = this.activeLightTransform;
+      if (this.transformMode === 'move') {
+        const nextPos: Vec3 = [
+          beforePos[0] + delta[0],
+          beforePos[1] + delta[1],
+          beforePos[2] + delta[2],
+        ];
+        const nextTarget: Vec3 | undefined = beforeTarget
+          ? [
+              beforeTarget[0] + delta[0],
+              beforeTarget[1] + delta[1],
+              beforeTarget[2] + delta[2],
+            ]
+          : undefined;
+        this.lights.transformLight(id, nextPos, nextTarget);
+      } else if (this.transformMode === 'rotate' && beforeTarget) {
+        _euler.set(delta[0], delta[1], delta[2], 'XYZ');
+        _eulerQuat.setFromEuler(_euler);
+        const aim = new THREE.Vector3(
+          beforeTarget[0] - beforePos[0],
+          beforeTarget[1] - beforePos[1],
+          beforeTarget[2] - beforePos[2],
+        ).applyQuaternion(_eulerQuat);
+        this.lights.transformLight(id, beforePos, [
+          beforePos[0] + aim.x,
+          beforePos[1] + aim.y,
+          beforePos[2] + aim.z,
+        ]);
+      }
+      this.updateSelectionOverlay();
+      return;
     }
 
     if (this.activeCanvasTransform) {
@@ -2028,6 +2704,13 @@ export class GuratEngine {
     if (!this.joystickActive) return;
     this.joystickActive = false;
 
+    if (this.activeLightTransform) {
+      const { id, beforePos, beforeTarget } = this.activeLightTransform;
+      this.activeLightTransform = null;
+      this.commitLightTransformSession(id, beforePos, beforeTarget);
+      return;
+    }
+
     if (this.activeCanvasTransform) {
       const { id, before } = this.activeCanvasTransform;
       this.activeCanvasTransform = null;
@@ -2050,8 +2733,188 @@ export class GuratEngine {
     }
   }
 
+  nudgeSelectedAxis(axis: 'x' | 'y' | 'z', sign: 1 | -1): boolean {
+    if (this.disposed) return false;
+    this.cancelActiveGizmoDrag();
+    if (this.joystickActive) {
+      this.endJoystickTransform();
+    }
+
+    const mode = this.transformMode;
+    if (this.selectedLightId !== null) {
+      const light = this.lights.getLight(this.selectedLightId);
+      if (!light) return false;
+      if (mode === 'scale') return false;
+      if (mode === 'rotate' && !light.target) return false;
+    } else if (this.selectedCanvasId !== null) {
+      if (!this.canvases.getCanvas(this.selectedCanvasId)) return false;
+    } else if (this.selectedGuideId !== null) {
+      if (!this.guides.getGuide(this.selectedGuideId)) return false;
+    } else {
+      const strokeCount = this.tools.getSelection().length;
+      const fillCount = this.tools.getSelectedFillIds?.().length ?? 0;
+      if (strokeCount === 0 && fillCount === 0) return false;
+    }
+
+    const delta: Vec3 =
+      mode === 'scale'
+        ? (() => {
+            const factor = sign > 0 ? 1.1 : 1 / 1.1;
+            return [factor, factor, factor];
+          })()
+        : (() => {
+            const step = (mode === 'rotate' ? Math.PI / 12 : 0.2) * sign;
+            return [
+              axis === 'x' ? step : 0,
+              axis === 'y' ? step : 0,
+              axis === 'z' ? step : 0,
+            ];
+          })();
+
+    this.beginJoystickTransform();
+    try {
+      if (this.activeLightTransform) {
+        const { id, beforePos, beforeTarget } = this.activeLightTransform;
+        if (mode === 'move') {
+          const nextPos: Vec3 = [
+            beforePos[0] + delta[0],
+            beforePos[1] + delta[1],
+            beforePos[2] + delta[2],
+          ];
+          const nextTarget: Vec3 | undefined = beforeTarget
+            ? [
+                beforeTarget[0] + delta[0],
+                beforeTarget[1] + delta[1],
+                beforeTarget[2] + delta[2],
+              ]
+            : undefined;
+          this.lights.transformLight(id, nextPos, nextTarget);
+        } else if (mode === 'rotate' && beforeTarget) {
+          _euler.set(delta[0], delta[1], delta[2], 'XYZ');
+          _eulerQuat.setFromEuler(_euler);
+          const aim = new THREE.Vector3(
+            beforeTarget[0] - beforePos[0],
+            beforeTarget[1] - beforePos[1],
+            beforeTarget[2] - beforePos[2],
+          ).applyQuaternion(_eulerQuat);
+          this.lights.transformLight(id, beforePos, [
+            beforePos[0] + aim.x,
+            beforePos[1] + aim.y,
+            beforePos[2] + aim.z,
+          ]);
+        }
+        this.joystickActive = false;
+        this.activeLightTransform = null;
+        return this.commitLightTransformSession(id, beforePos, beforeTarget);
+      }
+
+      if (this.activeCanvasTransform) {
+        const { id, before } = this.activeCanvasTransform;
+        if (mode === 'move') {
+          this.canvases.transformCanvas(
+            id,
+            [
+              before.position[0] + delta[0],
+              before.position[1] + delta[1],
+              before.position[2] + delta[2],
+            ],
+            before.rotation,
+            before.scale,
+          );
+        } else if (mode === 'rotate') {
+          _euler.set(delta[0], delta[1], delta[2], 'XYZ');
+          _gizmoDeltaQuat.setFromEuler(_euler);
+          _euler.set(before.rotation[0], before.rotation[1], before.rotation[2], 'XYZ');
+          _baseQuat.setFromEuler(_euler);
+          _eulerQuat.copy(_gizmoDeltaQuat).multiply(_baseQuat);
+          _euler.setFromQuaternion(_eulerQuat, 'XYZ');
+          this.canvases.transformCanvas(
+            id,
+            before.position,
+            [_euler.x, _euler.y, _euler.z],
+            before.scale,
+          );
+        } else {
+          this.canvases.transformCanvas(
+            id,
+            before.position,
+            before.rotation,
+            [
+              before.scale[0] * delta[0],
+              before.scale[1] * delta[1],
+              before.scale[2] * delta[2],
+            ],
+          );
+        }
+        this.joystickActive = false;
+        this.activeCanvasTransform = null;
+        return this.commitCanvasTransformSession(id, before);
+      }
+
+      if (this.activeGuideTransform) {
+        const { id, before } = this.activeGuideTransform;
+        if (mode === 'move') {
+          this.guides.transformGuide(
+            id,
+            [
+              before.position[0] + delta[0],
+              before.position[1] + delta[1],
+              before.position[2] + delta[2],
+            ],
+            before.rotation,
+            before.scale,
+          );
+        } else if (mode === 'rotate') {
+          _euler.set(delta[0], delta[1], delta[2], 'XYZ');
+          _gizmoDeltaQuat.setFromEuler(_euler);
+          _euler.set(before.rotation[0], before.rotation[1], before.rotation[2], 'XYZ');
+          _baseQuat.setFromEuler(_euler);
+          _eulerQuat.copy(_gizmoDeltaQuat).multiply(_baseQuat);
+          _euler.setFromQuaternion(_eulerQuat, 'XYZ');
+          this.guides.transformGuide(
+            id,
+            before.position,
+            [_euler.x, _euler.y, _euler.z],
+            before.scale,
+          );
+        } else {
+          this.guides.transformGuide(
+            id,
+            before.position,
+            before.rotation,
+            [
+              before.scale[0] * delta[0],
+              before.scale[1] * delta[1],
+              before.scale[2] * delta[2],
+            ],
+          );
+        }
+        this.joystickActive = false;
+        this.activeGuideTransform = null;
+        return this.commitGuideTransformSession(id, before);
+      }
+
+      this.tools.previewTransformSelected(mode, delta);
+      this.joystickActive = false;
+      const changed = this.tools.commitTransformSession(`Transform Selected (${mode})`);
+      if (changed) {
+        this.updateSelectionOverlay();
+        this.emitSnapshot();
+        this.events.emit('mutated', undefined);
+      }
+      return changed;
+    } finally {
+      if (this.joystickActive) {
+        this.cancelActiveJoystickTransform();
+      }
+    }
+  }
+
   copySelected(): void {
-    this.tools.copySelected();
+    const count = this.tools.copySelected();
+    if (count > 0) {
+      this.emitToast(count === 1 ? '1 curve copied' : `${count} curves copied`);
+    }
     this.emitSnapshot();
   }
 
@@ -2060,15 +2923,21 @@ export class GuratEngine {
     if (pasted.length === 0) return;
     this.selectedGuideId = null;
     this.selectedCanvasId = null;
+    this.clearSelectedLight();
     this.updateSelectionOverlay();
+    this.emitToast(pasted.length === 1 ? '1 curve pasted' : `${pasted.length} curves pasted`);
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
   }
 
   duplicateSelected(): void {
-    if (this.selectedCanvasId !== null) return;
+    if (this.selectedLightId !== null || this.selectedCanvasId !== null) return;
     if (this.selectedGuideId !== null) {
+      const exists = this.guides.getGuide(this.selectedGuideId) !== undefined;
       this.duplicateGuide(this.selectedGuideId);
+      if (exists) {
+        this.emitToast('1 guide duplicated');
+      }
       return;
     }
     if (
@@ -2077,14 +2946,51 @@ export class GuratEngine {
     ) {
       return;
     }
-    this.tools.duplicateSelected();
+    const beforeFills = this.fills.size;
+    const duplicated = this.tools.duplicateSelected();
+    const createdFills = Math.max(0, this.fills.size - beforeFills);
+    const total = duplicated.length + createdFills;
+    if (total === 0) return;
+
+    const message =
+      createdFills > 0 && duplicated.length === 0
+        ? createdFills === 1
+          ? '1 fill duplicated'
+          : `${createdFills} fills duplicated`
+        : createdFills > 0
+          ? `${total} items duplicated`
+          : duplicated.length === 1
+            ? '1 curve duplicated'
+            : `${duplicated.length} curves duplicated`;
     this.updateSelectionOverlay();
+    this.emitToast(message);
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  flipSelected(axis: 'x' | 'y'): void {
+    this.cancelActiveJoystickTransform();
+    this.cameraRig.camera.updateMatrixWorld();
+    const right = new THREE.Vector3().setFromMatrixColumn(this.cameraRig.camera.matrixWorld, 0).normalize();
+    const up = new THREE.Vector3().setFromMatrixColumn(this.cameraRig.camera.matrixWorld, 1).normalize();
+    const changed = this.tools.flipSelected(
+      axis,
+      [right.x, right.y, right.z],
+      [up.x, up.y, up.z],
+    );
+    if (!changed) return;
+    this.updateSelectionOverlay();
+    this.emitToast(axis === 'x' ? 'Flipped horizontally' : 'Flipped vertically');
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
   }
 
   deleteSelected(): void {
     this.cancelActiveJoystickTransform();
+    if (this.selectedLightId !== null) {
+      this.deleteSceneLight(this.selectedLightId);
+      return;
+    }
     if (this.selectedCanvasId !== null) {
       this.deleteCanvas(this.selectedCanvasId);
       return;
@@ -2104,6 +3010,7 @@ export class GuratEngine {
     this.cancelActiveJoystickTransform();
     this.selectedGuideId = null;
     this.selectedCanvasId = null;
+    this.clearSelectedLight();
     this.tools.clearSelection();
     this.updateSelectionOverlay();
     this.emitSnapshot();
@@ -2125,6 +3032,7 @@ export class GuratEngine {
   undo(): void {
     this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
+    this.finalizeLiquifySession(true);
     this.tools.commitEraseSession();
     if (!this.history.undo()) return;
     this.pruneSelection();
@@ -2138,6 +3046,7 @@ export class GuratEngine {
   redo(): void {
     this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
+    this.finalizeLiquifySession(true);
     this.tools.commitEraseSession();
     if (!this.history.redo()) return;
     this.pruneSelection();
@@ -2160,12 +3069,173 @@ export class GuratEngine {
           this.mirrorGroup,
           this.overlaysRoot,
           ...this.canvases.getOverlayObjects(),
+          ...this.lights.getOverlayObjects(),
           ...(opts.transparentBackground && opts.format === 'png' ? [this.shadowPlane] : []),
         ],
       });
     } finally {
       this.syncArtworkRenderStates(false);
     }
+  }
+
+  recordVideo(opts: VideoExportOptions): Promise<Blob> {
+    if (this.disposed) {
+      return Promise.reject(new Error('Engine is disposed.'));
+    }
+    if (this.videoRecordingActive) {
+      return Promise.reject(new Error('A video recording is already in progress.'));
+    }
+    this.videoRecordingActive = true;
+
+    let prevCamera: ReturnType<CameraRig['getState']> | null = null;
+    let prevHadTransientEnv = false;
+    let prevHadTransientHinges = false;
+    let prevTransientEnv: Partial<EnvironmentConfig> | null = null;
+    let prevTransientHinges: Record<string, number> | null = null;
+    let savedBookmarks: CameraBookmark[] = [];
+    let savedSpeed: PlaybackSpeed = 1;
+    let wasBookmarksFlying = false;
+    let prevVisibilities: Array<{ obj: THREE.Object3D; visible: boolean }> = [];
+    let preparedState = false;
+    let preparedBookmarks = false;
+    let restored = false;
+    let restoreStateReturned = false;
+
+    const runRestore = () => {
+      if (restored) return;
+      restored = true;
+      this.videoRecordingActive = false;
+      if (this.disposed) return;
+      for (const entry of prevVisibilities) {
+        entry.obj.visible = entry.visible;
+      }
+      if (preparedState && prevCamera !== null) {
+        this.cameraRig.setState(prevCamera);
+      }
+      const resetForSequence = preparedBookmarks && opts.mode === 'sequence';
+      if (preparedBookmarks) {
+        if (opts.mode === 'sequence') {
+          this.bookmarks.hydrate(savedBookmarks);
+          this.bookmarks.setSpeed(savedSpeed);
+        } else if (wasBookmarksFlying) {
+          this.bookmarks.pause();
+        }
+      }
+      if (resetForSequence) {
+        this.hadTransientBookmarkEnv = false;
+        this.hadTransientBookmarkHinges = false;
+        this.applyEnvironmentToScene(undefined, false);
+        this.canvases.applyTransientHingeAngles(null);
+      } else if (preparedState) {
+        this.hadTransientBookmarkEnv = prevHadTransientEnv;
+        this.hadTransientBookmarkHinges = prevHadTransientHinges;
+        this.applyEnvironmentToScene(prevTransientEnv, false);
+        this.canvases.applyTransientHingeAngles(prevTransientHinges);
+      }
+      this.syncArtworkRenderStates(false);
+      this.updateSelectionOverlay();
+      this.postProcessing.render(this.scene, this.cameraRig.camera);
+    };
+
+    let recordingPromise: Promise<Blob>;
+    try {
+      recordingPromise = recordCanvasVideo(
+        {
+          canvas: this.renderer.domElement,
+          getBookmarkCount: () => this.bookmarks.getBookmarks().length,
+          prepareRecording: () => {
+            try {
+              prevCamera = this.cameraRig.getState();
+              prevHadTransientEnv = this.hadTransientBookmarkEnv;
+              prevHadTransientHinges = this.hadTransientBookmarkHinges;
+              prevTransientEnv = this.bookmarks.getTransientEnvironment();
+              prevTransientHinges = this.bookmarks.getTransientHingeAngles();
+              preparedState = true;
+              const prevHinges = this.canvases.getHingeAnglesSnapshot();
+              savedBookmarks = this.bookmarks.serialize();
+              savedSpeed = this.bookmarks.getSpeed();
+              wasBookmarksFlying = this.bookmarks.isFlying();
+              preparedBookmarks = true;
+
+              const hideObjects: THREE.Object3D[] = [
+                this.guides.root,
+                this.gridHelper,
+                this.mirrorGroup,
+                this.overlaysRoot,
+                ...this.canvases.getOverlayObjects(),
+                ...this.lights.getOverlayObjects(),
+              ];
+              prevVisibilities = hideObjects.map((obj) => ({ obj, visible: obj.visible }));
+              for (const obj of hideObjects) {
+                obj.visible = false;
+              }
+
+              // Suppress Context Fade across all exported video frames.
+              this.syncArtworkRenderStates(true);
+
+              if (opts.mode === 'sequence' && savedBookmarks.length >= 2) {
+                this.bookmarks.hydrate(savedBookmarks);
+                this.bookmarks.setSpeed(savedSpeed);
+                this.bookmarks.play(
+                  savedBookmarks[0].camera,
+                  this.stage.getEnvironment(),
+                  savedBookmarks[0].hingeAngles ?? prevHinges,
+                );
+              }
+
+              restoreStateReturned = true;
+              return runRestore;
+            } catch (error) {
+              runRestore();
+              throw error;
+            }
+          },
+          stepFrame: (mode, dtSec, progress) => {
+            if (!prevCamera) return false;
+            if (mode === 'turntable') {
+              this.cameraRig.setState({
+                ...prevCamera,
+                target: cloneVec3(prevCamera.target),
+                azimuth: prevCamera.azimuth + progress * Math.PI * 2,
+              });
+              return progress < 1;
+            }
+
+            const frame = this.bookmarks.tick(dtSec);
+            if (!frame) return false;
+            this.cameraRig.setState(frame.camera);
+            if (frame.transientEnv !== null) {
+              this.hadTransientBookmarkEnv = true;
+              this.applyEnvironmentToScene(frame.transientEnv, true);
+            } else if (this.hadTransientBookmarkEnv) {
+              this.hadTransientBookmarkEnv = false;
+              this.applyEnvironmentToScene(null, true);
+            }
+            if (frame.transientHingeAngles !== null) {
+              this.hadTransientBookmarkHinges = true;
+              this.canvases.applyTransientHingeAngles(frame.transientHingeAngles);
+            } else if (this.hadTransientBookmarkHinges) {
+              this.hadTransientBookmarkHinges = false;
+              this.canvases.applyTransientHingeAngles(null);
+            }
+            return this.bookmarks.isFlying();
+          },
+          renderFrame: () => {
+            this.postProcessing.render(this.scene, this.cameraRig.camera);
+          },
+        },
+        opts,
+      );
+    } catch (error) {
+      this.videoRecordingActive = false;
+      return Promise.reject(error);
+    }
+
+    return recordingPromise.finally(() => {
+      if (!restoreStateReturned) {
+        this.videoRecordingActive = false;
+      }
+    });
   }
 
   async exportGLB(): Promise<ArrayBuffer> {
@@ -2196,7 +3266,7 @@ export class GuratEngine {
     const guideData = this.guides.serialize();
     const canvasData = this.canvases.serialize();
     return {
-      schemaVersion: 2,
+      schemaVersion: 3,
       app: 'gurat',
       id: this.projectId,
       name: this.projectName,
@@ -2215,7 +3285,7 @@ export class GuratEngine {
       canvases: canvasData.canvases,
       fills: Array.from(this.fills.values(), cloneFill),
       bookmarks: this.bookmarks.serialize(),
-      lights: [],
+      lights: this.lights ? this.lights.serialize() : [],
       strokes: Array.from(this.strokes.values(), cloneStroke),
     };
   }
@@ -2223,10 +3293,15 @@ export class GuratEngine {
   hydrateProject(project: GuratProject): void {
     this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
+    this.finalizeLiquifySession(false);
+    if (this.liquifyCursorMesh) {
+      this.liquifyCursorMesh.visible = false;
+    }
     this.tools.commitEraseSession();
     this.isDrawingGuide = false;
     this.selectedGuideId = null;
     this.selectedCanvasId = null;
+    this.clearSelectedLight();
     this.tools.clearClipboard();
     this.tools.clearSelection();
     this.history.clear();
@@ -2261,8 +3336,12 @@ export class GuratEngine {
     if (this.canvases.getActiveCanvasId() !== null) {
       this.guides.setActiveGuide(null);
     }
+    this.lights?.hydrate(project.lights ?? []);
+    this.lights?.setSelectedLightId(null);
     this.bookmarks.hydrate(project.bookmarks ?? []);
     this.hadTransientBookmarkEnv = false;
+    this.hadTransientBookmarkHinges = false;
+    this.canvases.applyTransientHingeAngles(null);
     this.cameraRig.setState(project.camera);
     this.tools.setMirror(project.mirror);
 
@@ -2296,6 +3375,16 @@ export class GuratEngine {
       window.removeEventListener('blur', this.onWindowBlur);
     }
     this.renderer.domElement.removeEventListener('pointercancel', this.onCanvasPointerCancel);
+    if (this.onLiquifyPointerMove) {
+      this.renderer.domElement.removeEventListener('pointermove', this.onLiquifyPointerMove);
+    }
+    if (this.onLiquifyPointerLeave) {
+      this.renderer.domElement.removeEventListener('pointerleave', this.onLiquifyPointerLeave);
+    }
+    this.finalizeLiquifySession(false);
+    if (this.liquifyCursorMesh) {
+      this.liquifyCursorMesh.visible = false;
+    }
     this.cancelActiveGizmoDrag();
     this.transformControls.removeEventListener('dragging-changed', this.onGizmoDraggingChanged);
     this.transformControls.removeEventListener('objectChange', this.onGizmoObjectChange);
@@ -2338,6 +3427,8 @@ export class GuratEngine {
     this.selectionEdgesGeo.dispose();
     this.selectionEdgesMat.dispose();
     this.selectionTintMat.dispose();
+    this.liquifyCursorGeo?.dispose();
+    this.liquifyCursorMat?.dispose();
 
     this.shadowPlaneGeo.dispose();
     this.shadowPlaneMat.dispose();
@@ -2357,6 +3448,7 @@ export class GuratEngine {
 
     this.canvases?.dispose();
     this.guides.dispose();
+    this.lights?.dispose();
     this.postProcessing?.dispose();
     this.materialFactory.dispose();
     this.textureFactory.dispose();
@@ -2388,6 +3480,8 @@ export class GuratEngine {
     } else if (tool === 'erase' || tool === 'vacuum') {
       this.tools.beginEraseSession();
       this.applyEraseOrVacuum(sample, tool);
+    } else if (tool === 'liquify') {
+      this.beginLiquifyDraw(sample);
     } else if (tool === 'select') {
       this.handleSelectAt(sample);
     }
@@ -2410,6 +3504,8 @@ export class GuratEngine {
       this.moveFillDraw(sample);
     } else if (tool === 'erase' || tool === 'vacuum') {
       this.applyEraseOrVacuum(sample, tool);
+    } else if (tool === 'liquify') {
+      this.moveLiquifyDraw(sample);
     }
   }
 
@@ -2431,6 +3527,13 @@ export class GuratEngine {
     } else if (tool === 'erase' || tool === 'vacuum') {
       if (this.tools.commitEraseSession()) {
         this.emitSnapshot();
+      }
+    } else if (tool === 'liquify') {
+      const committed = this.finalizeLiquifySession(true);
+      if (committed) {
+        this.updateSelectionOverlay();
+        this.emitSnapshot();
+        this.events.emit('mutated', undefined);
       }
     }
   }
@@ -2480,6 +3583,7 @@ export class GuratEngine {
       const after = this.guides.serialize();
       this.canvases.setActiveCanvas(null);
       this.selectedCanvasId = null;
+      this.clearSelectedLight();
       this.selectedGuideId = created.id;
       this.tools.clearSelection();
 
@@ -2488,6 +3592,7 @@ export class GuratEngine {
         execute: () => {
           this.canvases.setActiveCanvas(null);
           this.selectedCanvasId = null;
+          this.clearSelectedLight();
           this.restoreGuideSnapshot(after);
           this.selectedGuideId = created.id;
           this.syncArtworkRenderStates(false);
@@ -3151,13 +4256,14 @@ export class GuratEngine {
   private handleSelectAt(sample: DrawPointerSample): void {
     const ray = this.sampleToRay(sample.clientX, sample.clientY);
 
-    // Viewport selection priority: strokes -> fills (respecting holes!) -> canvas frame/body -> 3D guides.
+    // Viewport selection priority: strokes -> fills (respecting holes!) -> light markers -> canvas frame/body -> 3D guides.
     const strokeHit = this.pickAccessibleStrokeMesh(ray);
     if (strokeHit) {
       const hitId = strokeHit.object.userData.strokeId as string | undefined;
       if (hitId) {
         this.selectedGuideId = null;
         this.selectedCanvasId = null;
+        this.clearSelectedLight();
         if (sample.shiftKey) {
           const current = this.tools.getSelection();
           if (current.includes(hitId)) {
@@ -3181,10 +4287,17 @@ export class GuratEngine {
       if (hitFillId !== null) {
         this.selectedGuideId = null;
         this.selectedCanvasId = null;
+        this.clearSelectedLight();
         this.updateSelectionOverlay();
         this.emitSnapshot();
         return;
       }
+    }
+
+    const hitLightId = this.lights.pickLightAtRay(ray);
+    if (hitLightId !== null) {
+      this.selectLight(hitLightId);
+      return;
     }
 
     const hitCanvasId = this.canvases.pickCanvasAtRay(ray, (canvasId, localPoint2D) => {
@@ -3216,6 +4329,7 @@ export class GuratEngine {
     if (hitGuideId !== null) {
       this.tools.clearSelection();
       this.selectedCanvasId = null;
+      this.clearSelectedLight();
       this.canvases.setActiveCanvas(null);
       this.selectedGuideId = hitGuideId;
       this.guides.setActiveGuide(hitGuideId);
@@ -3228,6 +4342,7 @@ export class GuratEngine {
     if (!sample.shiftKey) {
       this.selectedGuideId = null;
       this.selectedCanvasId = null;
+      this.clearSelectedLight();
       this.tools.clearSelection();
       this.updateSelectionOverlay();
       this.emitSnapshot();
@@ -3376,8 +4491,20 @@ export class GuratEngine {
       this.gizmoDragStartQuat.copy(this.gizmoProxy.quaternion);
       this.gizmoDragStartScale.copy(this.gizmoProxy.scale);
 
-      if (this.selectedCanvasId != null && this.canvases) {
+      if (this.selectedLightId != null && this.lights) {
+        const light = this.lights.getLight(this.selectedLightId);
+        this.gizmoDragCanvasStart = null;
+        this.gizmoDragGuideStart = null;
+        this.gizmoDragLightStart = light
+          ? {
+              id: light.id,
+              beforePos: cloneVec3(light.position),
+              ...(light.target ? { beforeTarget: cloneVec3(light.target) } : {}),
+            }
+          : null;
+      } else if (this.selectedCanvasId != null && this.canvases) {
         const canvas = this.canvases.getCanvas(this.selectedCanvasId);
+        this.gizmoDragLightStart = null;
         this.gizmoDragGuideStart = null;
         this.gizmoDragCanvasStart = canvas
           ? {
@@ -3391,6 +4518,7 @@ export class GuratEngine {
           : null;
       } else if (this.selectedGuideId !== null) {
         const guide = this.guides.getGuide(this.selectedGuideId);
+        this.gizmoDragLightStart = null;
         this.gizmoDragCanvasStart = null;
         this.gizmoDragGuideStart = guide
           ? {
@@ -3403,6 +4531,7 @@ export class GuratEngine {
             }
           : null;
       } else {
+        this.gizmoDragLightStart = null;
         this.gizmoDragCanvasStart = null;
         this.gizmoDragGuideStart = null;
         this.tools.beginTransformSession();
@@ -3414,7 +4543,11 @@ export class GuratEngine {
     this.gizmoDragging = false;
     this.input.setExternalDragActive(false);
 
-    if (this.gizmoDragCanvasStart) {
+    if (this.gizmoDragLightStart) {
+      const { id, beforePos, beforeTarget } = this.gizmoDragLightStart;
+      this.gizmoDragLightStart = null;
+      this.commitLightTransformSession(id, beforePos, beforeTarget);
+    } else if (this.gizmoDragCanvasStart) {
       const { id, before } = this.gizmoDragCanvasStart;
       this.gizmoDragCanvasStart = null;
       this.commitCanvasTransformSession(id, before);
@@ -3454,6 +4587,38 @@ export class GuratEngine {
         safeGizmoScale(this.gizmoProxy.scale.y / (this.gizmoDragStartScale.y || 1)),
         safeGizmoScale(this.gizmoProxy.scale.z / (this.gizmoDragStartScale.z || 1)),
       ];
+    }
+
+    if (this.gizmoDragLightStart) {
+      const { id, beforePos, beforeTarget } = this.gizmoDragLightStart;
+      if (this.transformMode === 'move') {
+        const nextPos: Vec3 = [
+          beforePos[0] + delta[0],
+          beforePos[1] + delta[1],
+          beforePos[2] + delta[2],
+        ];
+        const nextTarget: Vec3 | undefined = beforeTarget
+          ? [
+              beforeTarget[0] + delta[0],
+              beforeTarget[1] + delta[1],
+              beforeTarget[2] + delta[2],
+            ]
+          : undefined;
+        this.lights.transformLight(id, nextPos, nextTarget);
+      } else if (this.transformMode === 'rotate' && deltaQuat && beforeTarget) {
+        const aim = new THREE.Vector3(
+          beforeTarget[0] - beforePos[0],
+          beforeTarget[1] - beforePos[1],
+          beforeTarget[2] - beforePos[2],
+        ).applyQuaternion(deltaQuat);
+        this.lights.transformLight(id, beforePos, [
+          beforePos[0] + aim.x,
+          beforePos[1] + aim.y,
+          beforePos[2] + aim.z,
+        ]);
+      }
+      this.updateSelectionOverlay();
+      return;
     }
 
     if (this.gizmoDragCanvasStart) {
@@ -3543,9 +4708,9 @@ export class GuratEngine {
   private commitCanvasTransformSession(
     id: string,
     before: ActiveTransformTargetSession['before'],
-  ): void {
+  ): boolean {
     const current = this.canvases.getCanvas(id);
-    if (!current) return;
+    if (!current) return false;
     const after = {
       position: cloneVec3(current.position),
       rotation: cloneVec3(current.rotation),
@@ -3568,17 +4733,19 @@ export class GuratEngine {
           this.updateSelectionOverlay();
         },
       });
+      this.updateSelectionOverlay();
       this.emitSnapshot();
       this.events.emit('mutated', undefined);
     }
+    return changed;
   }
 
   private commitGuideTransformSession(
     id: string,
     before: ActiveTransformTargetSession['before'],
-  ): void {
+  ): boolean {
     const current = this.guides.getGuide(id);
-    if (!current) return;
+    if (!current) return false;
 
     const after = {
       position: cloneVec3(current.position),
@@ -3602,13 +4769,19 @@ export class GuratEngine {
           this.updateSelectionOverlay();
         },
       });
+      this.updateSelectionOverlay();
       this.emitSnapshot();
       this.events.emit('mutated', undefined);
     }
+    return changed;
   }
 
   private handleWindowBlur(): void {
     if (this.disposed) return;
+    this.finalizeLiquifySession(false);
+    if (this.liquifyCursorMesh) {
+      this.liquifyCursorMesh.visible = false;
+    }
     if (this.cancelActiveGizmoDrag()) {
       this.updateSelectionOverlay();
     }
@@ -3616,6 +4789,10 @@ export class GuratEngine {
 
   private handleCanvasPointerCancel(): void {
     if (this.disposed) return;
+    this.finalizeLiquifySession(false);
+    if (this.liquifyCursorMesh) {
+      this.liquifyCursorMesh.visible = false;
+    }
     if (this.cancelActiveGizmoDrag()) {
       this.updateSelectionOverlay();
     }
@@ -3630,7 +4807,13 @@ export class GuratEngine {
     this.gizmoDragging = false;
     this.input.setExternalDragActive(false);
 
-    if (this.gizmoDragCanvasStart) {
+    if (this.gizmoDragLightStart) {
+      const { id, beforePos, beforeTarget } = this.gizmoDragLightStart;
+      this.gizmoDragLightStart = null;
+      if (this.lights?.getLight(id)) {
+        this.lights.transformLight(id, beforePos, beforeTarget);
+      }
+    } else if (this.gizmoDragCanvasStart) {
       const { id, before } = this.gizmoDragCanvasStart;
       this.gizmoDragCanvasStart = null;
       if (this.canvases.getCanvas(id)) {
@@ -3656,6 +4839,13 @@ export class GuratEngine {
 
   private cancelActiveJoystickTransform(): void {
     this.cancelActiveGizmoDrag();
+    if (this.activeLightTransform) {
+      const { id, beforePos, beforeTarget } = this.activeLightTransform;
+      this.activeLightTransform = null;
+      if (this.lights?.getLight(id)) {
+        this.lights.transformLight(id, beforePos, beforeTarget);
+      }
+    }
     if (this.activeCanvasTransform) {
       const { id, before } = this.activeCanvasTransform;
       this.activeCanvasTransform = null;
@@ -3997,7 +5187,10 @@ export class GuratEngine {
     this.syncArtworkRenderStates(false);
   }
 
-  private applyEnvironmentToScene(transientOverride?: Partial<EnvironmentConfig> | null): void {
+  private applyEnvironmentToScene(
+    transientOverride?: Partial<EnvironmentConfig> | null,
+    forExport = false,
+  ): void {
     const baseEnv = this.stage.getEnvironment();
     const env = transientOverride ? { ...baseEnv, ...transientOverride } : baseEnv;
     const bgColor = new THREE.Color(env.backgroundColor);
@@ -4058,8 +5251,13 @@ export class GuratEngine {
       bloomStrength: env.bloomStrength,
       paperGrainEnabled: env.paperGrainEnabled,
       paperGrainIntensity: env.paperGrainIntensity,
+      dofEnabled: env.dofEnabled,
+      dofFocus: env.dofFocus,
+      dofAperture: env.dofAperture,
+      pixelateEnabled: env.pixelateEnabled,
+      pixelateSize: env.pixelateSize,
     });
-    this.syncArtworkRenderStates(false);
+    this.syncArtworkRenderStates(forExport);
   }
 
   private applyMirrorVisual(): void {
@@ -4076,7 +5274,15 @@ export class GuratEngine {
     _box.makeEmpty();
     let hasBounds = false;
 
-    if (this.selectedCanvasId != null && this.canvases) {
+    if (this.selectedLightId != null && this.lights) {
+      const light = this.lights.getLight(this.selectedLightId);
+      if (light && light.visible) {
+        const [lx, ly, lz] = light.position;
+        _box.min.set(lx - LIGHT_PICK_BOX_HALF, ly - LIGHT_PICK_BOX_HALF, lz - LIGHT_PICK_BOX_HALF);
+        _box.max.set(lx + LIGHT_PICK_BOX_HALF, ly + LIGHT_PICK_BOX_HALF, lz + LIGHT_PICK_BOX_HALF);
+        hasBounds = true;
+      }
+    } else if (this.selectedCanvasId != null && this.canvases) {
       const canvasGroup = this.canvases.getCanvasGroup(this.selectedCanvasId);
       if (canvasGroup && canvasGroup.visible) {
         canvasGroup.updateMatrixWorld(true);
@@ -4165,6 +5371,10 @@ export class GuratEngine {
   }
 
   private pruneSelection(): void {
+    if (this.selectedLightId !== null && !this.lights?.getLight(this.selectedLightId)) {
+      this.selectedLightId = null;
+      this.lights?.setSelectedLightId(null);
+    }
     if (this.selectedCanvasId !== null && !this.canvases.getCanvas(this.selectedCanvasId)) {
       this.selectedCanvasId = null;
     }
@@ -4298,6 +5508,281 @@ export class GuratEngine {
     return candidate;
   }
 
+  private emitToast(message: string): void {
+    this.events.emit('toast', { message });
+  }
+
+  private clearSelectedLight(): void {
+    if (this.selectedLightId !== null) {
+      this.selectedLightId = null;
+      this.lights?.setSelectedLightId(null);
+    }
+  }
+
+  private getStrokeWorldPositions(stroke: StrokeData): Vec3[] {
+    if (stroke.canvasId) {
+      const group = this.canvases.getCanvasGroup(stroke.canvasId);
+      if (group) {
+        group.updateMatrixWorld(true);
+        const tmp = new THREE.Vector3();
+        return stroke.points.map((pt) => {
+          tmp.set(pt.position[0], pt.position[1], pt.position[2]).applyMatrix4(group.matrixWorld);
+          return [tmp.x, tmp.y, tmp.z] as Vec3;
+        });
+      }
+    }
+    return stroke.points.map((pt) => cloneVec3(pt.position));
+  }
+
+  private commitLightTransformSession(
+    id: string,
+    beforePos: Vec3,
+    beforeTarget?: Vec3,
+  ): boolean {
+    const current = this.lights.getLight(id);
+    if (!current) return false;
+    const afterPos = cloneVec3(current.position);
+    const afterTarget = current.target ? cloneVec3(current.target) : undefined;
+    const posChanged = !vec3Close(beforePos, afterPos);
+    const targetChanged =
+      beforeTarget !== undefined && afterTarget !== undefined
+        ? !vec3Close(beforeTarget, afterTarget)
+        : beforeTarget !== afterTarget;
+    if (!posChanged && !targetChanged) return false;
+
+    this.history.pushExecuted({
+      label: `Transform Light (${this.transformMode})`,
+      execute: () => {
+        this.lights.transformLight(id, afterPos, afterTarget);
+        this.updateSelectionOverlay();
+      },
+      undo: () => {
+        this.lights.transformLight(id, beforePos, beforeTarget);
+        this.updateSelectionOverlay();
+      },
+    });
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  private captureSelectionSnapshot(): SelectionSnapshot {
+    return {
+      lightId: this.selectedLightId,
+      canvasId: this.selectedCanvasId,
+      guideId: this.selectedGuideId,
+      strokeIds: this.tools.getSelection(),
+      fillIds: this.tools.getSelectedFillIds(),
+    };
+  }
+
+  private applySelectionSnapshot(sel: SelectionSnapshot): void {
+    const validLight = sel.lightId ? (this.lights.getLight(sel.lightId) ?? null) : null;
+    const validLightId = validLight ? validLight.id : null;
+    this.selectedLightId = validLightId;
+    this.lights.setSelectedLightId(validLightId);
+    if (validLight !== null) {
+      this.selectedCanvasId = null;
+      this.selectedGuideId = null;
+      this.tools.clearSelection();
+      this.normalizeTransformModeForLight(validLight.kind);
+    } else {
+      const validCanvasId =
+        sel.canvasId && this.canvases.getCanvas(sel.canvasId) ? sel.canvasId : null;
+      const validGuideId =
+        !validCanvasId && sel.guideId && this.guides.getGuide(sel.guideId)
+          ? sel.guideId
+          : null;
+      this.selectedCanvasId = validCanvasId;
+      this.selectedGuideId = validGuideId;
+      if (validCanvasId !== null || validGuideId !== null) {
+        this.tools.clearSelection();
+      } else {
+        this.tools.setSelection(sel.strokeIds);
+        this.tools.setSelectedFills(sel.fillIds);
+      }
+    }
+    this.updateSelectionOverlay();
+  }
+
+  private recordLightCommand(
+    label: string,
+    before: SceneLightData[],
+    after: SceneLightData[],
+    prevSelection: SelectionSnapshot,
+    nextSelection: SelectionSnapshot,
+  ): void {
+    const prevCopy: SelectionSnapshot = {
+      ...prevSelection,
+      strokeIds: [...prevSelection.strokeIds],
+      fillIds: [...prevSelection.fillIds],
+    };
+    const nextCopy: SelectionSnapshot = {
+      ...nextSelection,
+      strokeIds: [...nextSelection.strokeIds],
+      fillIds: [...nextSelection.fillIds],
+    };
+    this.history.pushExecuted({
+      label,
+      execute: () => {
+        this.lights.hydrate(after);
+        this.applySelectionSnapshot(nextCopy);
+      },
+      undo: () => {
+        this.lights.hydrate(before);
+        this.applySelectionSnapshot(prevCopy);
+      },
+    });
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  private pickAccessibleFillMesh(ray: THREE.Ray): THREE.Intersection<THREE.Object3D> | null {
+    const targets: THREE.Mesh[] = [];
+    for (const [id, mesh] of this.fillMeshes) {
+      if (!mesh.visible) continue;
+      const fill = this.fills.get(id);
+      if (!fill) continue;
+      const eff = this.canvases.evaluateEffectiveRenderState({
+        groupId: fill.groupId,
+        canvasId: fill.canvasId ?? null,
+        canvasLayerId: fill.canvasLayerId ?? null,
+        stage: this.stage,
+        contextFadeEnabled: false,
+      });
+      if (!eff.editable) continue;
+      if (this.guides.isIsolateEnabled() && this.guides.getActiveGuideId() !== null) {
+        if (fill.guideId !== this.guides.getActiveGuideId()) continue;
+      }
+      mesh.updateWorldMatrix(true, false);
+      targets.push(mesh);
+    }
+    if (targets.length === 0) return null;
+
+    _raycaster.ray.copy(ray);
+    const hits = _raycaster.intersectObjects(targets, false);
+    return hits.length > 0 ? hits[0] : null;
+  }
+
+  private resolveLiquifyCursorPoint(clientX: number, clientY: number, useLockedPlane: boolean): Vec3 | null {
+    const ray = this.sampleToRay(clientX, clientY);
+    if (useLockedPlane) {
+      _plane.setFromNormalAndCoplanarPoint(this.liquifyPlaneNormal, this.liquifyPlaneAnchor);
+      if (!ray.intersectPlane(_plane, _planeHit)) {
+        return null;
+      }
+      return [_planeHit.x, _planeHit.y, _planeHit.z];
+    }
+
+    const strokeHit = this.pickAccessibleStrokeMesh(ray);
+    const fillHit = this.pickAccessibleFillMesh(ray);
+    if (strokeHit || fillHit) {
+      const closest =
+        strokeHit && fillHit
+          ? fillHit.distance < strokeHit.distance
+            ? fillHit
+            : strokeHit
+          : strokeHit ?? fillHit!;
+      return [closest.point.x, closest.point.y, closest.point.z];
+    }
+
+    if (this.canvases.getActiveCanvasId() !== null) {
+      const canvasHit = this.canvases.raycastActiveCanvas(ray);
+      if (canvasHit) {
+        return canvasHit.worldPos;
+      }
+    }
+
+    const fallback = this.guides.raycastSurface(
+      ray,
+      this.cameraRig.camera,
+      this.cameraRig.getTarget(),
+      false,
+      null,
+    );
+    return fallback ? fallback.position : null;
+  }
+
+  private handleLiquifyPointerMove(event: PointerEvent): void {
+    if (
+      this.disposed ||
+      this.liquifyActive ||
+      this.isDrawingGuide ||
+      this.tools.getTool() !== 'liquify' ||
+      !this.liquifyCursorMesh
+    ) {
+      return;
+    }
+    const point = this.resolveLiquifyCursorPoint(event.clientX, event.clientY, false);
+    if (!point) {
+      this.liquifyCursorMesh.visible = false;
+      return;
+    }
+    this.liquifyCursorMesh.position.set(point[0], point[1], point[2]);
+    this.liquifyCursorMesh.scale.setScalar(this.liquifyRadius);
+    this.liquifyCursorMesh.visible = true;
+  }
+
+  private handleLiquifyPointerLeave(): void {
+    if (!this.liquifyActive && this.liquifyCursorMesh) {
+      this.liquifyCursorMesh.visible = false;
+    }
+  }
+
+  private beginLiquifyDraw(sample: DrawPointerSample): void {
+    const hitPos = this.resolveLiquifyCursorPoint(sample.clientX, sample.clientY, false);
+    if (!hitPos) return;
+    this.cameraRig.camera.getWorldDirection(_camDir).normalize();
+    this.liquifyPlaneAnchor.set(hitPos[0], hitPos[1], hitPos[2]);
+    this.liquifyPlaneNormal.copy(_camDir).negate();
+    this.liquifyLastPoint = cloneVec3(hitPos);
+    this.liquifyActive = true;
+    this.tools.beginLiquifySession();
+    if (this.liquifyCursorMesh) {
+      this.liquifyCursorMesh.position.set(hitPos[0], hitPos[1], hitPos[2]);
+      this.liquifyCursorMesh.scale.setScalar(this.liquifyRadius);
+      this.liquifyCursorMesh.visible = true;
+    }
+  }
+
+  private moveLiquifyDraw(sample: DrawPointerSample): void {
+    if (!this.liquifyActive || !this.liquifyLastPoint) return;
+    const curr = this.resolveLiquifyCursorPoint(sample.clientX, sample.clientY, true);
+    if (!curr) return;
+    const delta: Vec3 = [
+      curr[0] - this.liquifyLastPoint[0],
+      curr[1] - this.liquifyLastPoint[1],
+      curr[2] - this.liquifyLastPoint[2],
+    ];
+    this.liquifyLastPoint = cloneVec3(curr);
+    if (this.liquifyCursorMesh) {
+      this.liquifyCursorMesh.position.set(curr[0], curr[1], curr[2]);
+      this.liquifyCursorMesh.scale.setScalar(this.liquifyRadius);
+      this.liquifyCursorMesh.visible = true;
+    }
+    this.tools.applyLiquifyStep({
+      mode: this.liquifyMode,
+      center: curr,
+      delta,
+      radius: this.liquifyRadius,
+      strength: this.liquifyStrength,
+      invertPinch: sample.shiftKey,
+    });
+  }
+
+  private finalizeLiquifySession(commit: boolean): boolean {
+    if (!this.liquifyActive) return false;
+    this.liquifyActive = false;
+    this.liquifyLastPoint = null;
+    if (commit) {
+      return this.tools.commitLiquifySession();
+    }
+    this.tools.cancelLiquifySession();
+    return false;
+  }
+
   private emitSnapshot(): void {
     this.events.emit('snapshot', this.getSnapshot());
   }
@@ -4316,25 +5801,34 @@ export class GuratEngine {
       const dtSec = Math.max(0, (nowMs - this.lastFrameTimeMs) / 1000);
       this.lastFrameTimeMs = nowMs;
 
-      const wasFlying = this.bookmarks.isFlying();
-      const frame = this.bookmarks.tick(dtSec);
-      if (frame) {
-        this.cameraRig.setState(frame.camera);
-        if (frame.transientEnv !== null) {
-          this.hadTransientBookmarkEnv = true;
-          this.applyEnvironmentToScene(frame.transientEnv);
-        } else if (this.hadTransientBookmarkEnv) {
-          this.hadTransientBookmarkEnv = false;
-          this.applyEnvironmentToScene(null);
+      if (!this.videoRecordingActive) {
+        const wasFlying = this.bookmarks.isFlying();
+        const frame = this.bookmarks.tick(dtSec);
+        if (frame) {
+          this.cameraRig.setState(frame.camera);
+          if (frame.transientEnv !== null) {
+            this.hadTransientBookmarkEnv = true;
+            this.applyEnvironmentToScene(frame.transientEnv);
+          } else if (this.hadTransientBookmarkEnv) {
+            this.hadTransientBookmarkEnv = false;
+            this.applyEnvironmentToScene(null);
+          }
+          if (frame.transientHingeAngles !== null) {
+            this.hadTransientBookmarkHinges = true;
+            this.canvases.applyTransientHingeAngles(frame.transientHingeAngles);
+          } else if (this.hadTransientBookmarkHinges) {
+            this.hadTransientBookmarkHinges = false;
+            this.canvases.applyTransientHingeAngles(null);
+          }
+          if (wasFlying && !this.bookmarks.isFlying()) {
+            this.emitSnapshot();
+          }
+        } else {
+          this.cameraRig.update(dtSec);
         }
-        if (wasFlying && !this.bookmarks.isFlying()) {
-          this.emitSnapshot();
-        }
-      } else {
-        this.cameraRig.update(dtSec);
-      }
 
-      this.postProcessing.render(this.scene, this.cameraRig.camera);
+        this.postProcessing.render(this.scene, this.cameraRig.camera);
+      }
       this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);

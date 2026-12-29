@@ -21,6 +21,7 @@ export function FocalLengthPill() {
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const togglePopover = useGuratStore((s) => s.togglePopover);
 
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
   const pointerIdRef = useRef<number | null>(null);
   const startXRef = useRef(0);
@@ -50,8 +51,22 @@ export function FocalLengthPill() {
   const roundedMm = Math.round(clamp(focalLengthMm, MIN_FOCAL_MM, MAX_FOCAL_MM));
   const isOpen = openPopover === 'lens';
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const container = containerRef.current;
+      if (container && !container.contains(e.target as Node)) {
+        setOpenPopover('none');
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [isOpen, setOpenPopover]);
+
   return (
-    <div className="relative">
+    <div ref={containerRef} className="relative">
       <div className="studio-pill flex items-center rounded-full px-1 py-1">
         <button
           ref={btnRef}

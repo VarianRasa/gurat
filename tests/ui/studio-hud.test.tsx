@@ -324,7 +324,7 @@ describe('Studio HUD & Zustand bridge', () => {
     expect(primitivesMenu.parentElement?.className).toContain('studio-pill');
   });
 
-  it('StageDrawer renders Groups and Environment tabs only, with no Resource tab', () => {
+  it('StageDrawer renders Groups, Resources, and Back tabs cleanly', () => {
     const { engine } = createMockEngine();
     detach = useGuratStore.getState().attachEngine(engine);
     useGuratStore.getState().setStageOpen(true);
@@ -332,10 +332,10 @@ describe('Studio HUD & Zustand bridge', () => {
     render(<StageDrawer />);
 
     expect(screen.getByRole('tab', { name: /^groups$/i })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: /^environment$/i })).toBeTruthy();
-    expect(screen.queryByRole('tab', { name: /resource/i })).toBeNull();
+    expect(screen.getByRole('tab', { name: /^resources$/i })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: /^back$/i })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('tab', { name: /^environment$/i }));
+    fireEvent.click(screen.getByRole('tab', { name: /^back$/i }));
     expect(screen.getByRole('button', { name: /dark studio/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /trackpad/i })).toBeTruthy();
 

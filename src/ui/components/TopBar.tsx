@@ -16,6 +16,7 @@ import {
   PenTool,
   Save,
   Shapes,
+  Waves,
   Wind,
 } from 'lucide-react';
 import type { MirrorPlaneConfig, ShapeKind } from '../../engine/core/types';
@@ -55,6 +56,7 @@ export function TopBar({
   const snapshot = useGuratStore((s) => s.snapshot);
   const openPopover = useGuratStore((s) => s.openPopover);
   const stageOpen = useGuratStore((s) => s.stageOpen);
+  const toastMessage = useGuratStore((s) => s.toastMessage);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const togglePopover = useGuratStore((s) => s.togglePopover);
   const setStageOpen = useGuratStore((s) => s.setStageOpen);
@@ -133,10 +135,11 @@ export function TopBar({
   };
 
   return (
-    <header
-      ref={headerRef}
-      className="pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-wrap items-start justify-between gap-2 p-3 sm:gap-3 sm:p-4"
-    >
+    <>
+      <header
+        ref={headerRef}
+        className="pointer-events-none fixed inset-x-0 top-0 z-40 flex flex-wrap items-start justify-between gap-2 p-3 sm:gap-3 sm:p-4"
+      >
       {/* Top-left floating document pill */}
       <div className="studio-pill pointer-events-auto flex max-w-full items-center gap-1 rounded-full px-1.5 py-1">
         <button
@@ -182,7 +185,7 @@ export function TopBar({
           type="button"
           onClick={onOpenExport}
           aria-label="Export"
-          title="Export PNG / JPG / GLB"
+          title="Export PNG / JPG / WebM / GLB"
           className="studio-btn"
         >
           <Download className="h-4 w-4" strokeWidth={1.65} />
@@ -278,7 +281,7 @@ export function TopBar({
             aria-pressed={isEraseGroupActive}
             title={
               isVacuum
-                ? 'Vacuum (V) — deletes whole strokes · Tap again for Erase'
+                ? 'Vacuum (V) - deletes whole strokes · Tap again for Erase'
                 : 'Erase (E) · Tap again for Vacuum (V)'
             }
             className={`studio-btn relative gap-1.5 px-2.5 ${
@@ -307,6 +310,18 @@ export function TopBar({
             className={`studio-btn ${snapshot.activeTool === 'select' ? 'studio-btn-active' : ''}`}
           >
             <MousePointer2 className="h-4 w-4" strokeWidth={1.7} />
+          </button>
+
+          {/* Liquify */}
+          <button
+            type="button"
+            onClick={() => engine?.setTool('liquify')}
+            aria-label="Liquify"
+            aria-pressed={snapshot.activeTool === 'liquify'}
+            title="Liquify (L)"
+            className={`studio-btn ${snapshot.activeTool === 'liquify' ? 'studio-btn-active' : ''}`}
+          >
+            <Waves className="h-4 w-4" strokeWidth={1.7} />
           </button>
 
           <span className="studio-divider-y mx-0.5" aria-hidden="true" />
@@ -412,7 +427,7 @@ export function TopBar({
             onClick={() => engine?.setContextFade(!snapshot.contextFadeEnabled)}
             aria-label="Context Fade"
             aria-pressed={snapshot.contextFadeEnabled}
-            title="Context Fade (C) — dim surrounding canvases & layers"
+            title="Context Fade (C) - dim surrounding canvases & layers"
             className={`studio-btn ${snapshot.contextFadeEnabled ? 'studio-btn-active' : ''}`}
           >
             <Contrast className="h-4 w-4" strokeWidth={1.7} />
@@ -424,13 +439,26 @@ export function TopBar({
             onClick={() => setStageOpen(!stageOpen)}
             aria-label="Stage"
             aria-pressed={stageOpen}
-            title="Stage (Groups & Environment)"
+            title="Stage (Groups, Resources & Back)"
             className={`studio-btn ${stageOpen ? 'studio-btn-active' : ''}`}
           >
             <Layers className="h-4 w-4" strokeWidth={1.7} />
           </button>
         </div>
       </nav>
-    </header>
+      </header>
+
+      {toastMessage ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed left-1/2 top-[calc(var(--gurat-topbar-h,68px)+10px)] z-[60] max-w-[calc(100vw-24px)] -translate-x-1/2 px-2"
+        >
+          <div className="studio-toast truncate rounded-full px-3.5 py-1.5 text-[12px] font-medium tracking-tight">
+            {toastMessage}
+          </div>
+        </div>
+      ) : null}
+    </>
   );
 }

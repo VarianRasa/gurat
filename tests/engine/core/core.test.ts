@@ -13,11 +13,11 @@ import {
 } from '../../../src/engine/core/types';
 
 describe('Core types & EventBus', () => {
-  it('creates a valid default project with schemaVersion 2, 35mm FOV, and v2 defaults', () => {
-    const project = createDefaultProject('proj-2', 'Untitled Sketch');
-    expect(project.schemaVersion).toBe(2);
+  it('creates a valid default project with schemaVersion 3, 35mm FOV, and v3 defaults', () => {
+    const project = createDefaultProject('proj-3', 'Untitled Sketch');
+    expect(project.schemaVersion).toBe(3);
     expect(project.app).toBe('gurat');
-    expect(project.id).toBe('proj-2');
+    expect(project.id).toBe('proj-3');
     expect(project.name).toBe('Untitled Sketch');
     expect(project.camera.fov).toBeCloseTo(37.8493, 4);
     expect(project.groups).toHaveLength(1);
@@ -45,6 +45,8 @@ describe('Core types & EventBus', () => {
     expect(project.environment.dofEnabled).toBe(false);
     expect(project.environment.dofFocus).toBeGreaterThan(0);
     expect(project.environment.dofAperture).toBeGreaterThanOrEqual(0);
+    expect(project.environment.pixelateEnabled).toBe(false);
+    expect(project.environment.pixelateSize).toBe(4);
 
     // Ensure Wave 2A/2B type seams compile cleanly
     const tools: ToolId[] = ['draw', 'shape', 'fill', 'erase', 'vacuum', 'select', 'liquify'];

@@ -11,6 +11,8 @@ export interface CanvasHit {
   clamped: boolean;
 }
 
+export type HingeEdgePreset = 'none' | 'bottom' | 'top' | 'left' | 'right';
+
 export interface EffectiveRenderState {
   visible: boolean;
   editable: boolean;
@@ -20,7 +22,9 @@ export interface EffectiveRenderState {
 
 interface CanvasEntry {
   data: CanvasPlaneData;
-  group: THREE.Group;
+  outerGroup: THREE.Group;
+  hingePivotGroup: THREE.Group;
+  contentGroup: THREE.Group;
   overlayGroup: THREE.Group;
   frameMesh: THREE.LineSegments;
   frameGeometry: THREE.BufferGeometry;
@@ -31,6 +35,9 @@ interface CanvasEntry {
   bodyMesh: THREE.Mesh;
   bodyGeometry: THREE.PlaneGeometry;
   bodyMaterial: THREE.MeshBasicMaterial;
+  hingeLine: THREE.Line;
+  hingeLineGeometry: THREE.BufferGeometry;
+  hingeLineMaterial: THREE.LineDashedMaterial;
 }
 
 const DEFAULT_CANVAS_SIZE: readonly [number, number] = [4, 3];
@@ -43,17 +50,21 @@ const FILL_Z_OFFSET = 0.0006;
 const OVERLAY_BODY_Z_OFFSET = -0.0014;
 const OVERLAY_GRID_Z_OFFSET = -0.0012;
 const OVERLAY_FRAME_Z_OFFSET = -0.001;
+const OVERLAY_HINGE_Z_OFFSET = -0.0009;
 const REF_OPACITY_OVERRIDE = 0.25;
 const CONTEXT_FADE_MULTIPLIER = 0.22;
 
 const ACTIVE_COLOR = '#3b82f6';
 const INACTIVE_COLOR = '#64748b';
+const HINGE_COLOR = '#f59e0b';
 const ACTIVE_FRAME_OPACITY = 0.9;
 const INACTIVE_FRAME_OPACITY = 0.45;
 const ACTIVE_GRID_OPACITY = 0.18;
 const INACTIVE_GRID_OPACITY = 0.08;
 const ACTIVE_BODY_OPACITY = 0.04;
 const INACTIVE_BODY_OPACITY = 0.015;
+const ACTIVE_HINGE_OPACITY = 0.9;
+const INACTIVE_HINGE_OPACITY = 0.45;
 
 const MIN_DET = 1e-12;
 const MIN_VEC_LEN_SQ = 1e-10;
@@ -75,6 +86,7 @@ const _localHit = new THREE.Vector3();
 const _worldHit = new THREE.Vector3();
 const _worldNormal = new THREE.Vector3();
 const _vec = new THREE.Vector3();
+const _hingeAxis = new THREE.Vector3();
 
 function isFiniteVec3Tuple(v: Vec3): boolean {
   return Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
@@ -106,13 +118,50 @@ function clampOpacity(value: number, fallback: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
+function clampHingeAngle(angleRad: number): number {
+  if (!Number.isFinite(angleRad)) return 0;
+  return Math.max(-Math.PI, Math.min(Math.PI, angleRad));
+}
+
+function normalizeHingeAxis(raw: Vec3, out: THREE.Vector3): THREE.Vector3 {
+  out.set(
+    Number.isFinite(raw[0]) ? raw[0] : 1,
+    Number.isFinite(raw[1]) ? raw[1] : 0,
+    Number.isFinite(raw[2]) ? raw[2] : 0,
+  );
+  if (out.lengthSq() < MIN_VEC_LEN_SQ) {
+    return out.set(1, 0, 0);
+  }
+  return out.normalize();
+}
+
 function cloneHingeConfig(hinge: HingeConfig): HingeConfig {
   return {
     enabled: Boolean(hinge.enabled),
     pivot: sanitizeVec3Tuple(hinge.pivot, [0, 0, 0]),
     axis: sanitizeVec3Tuple(hinge.axis, [1, 0, 0]),
-    angle: Number.isFinite(hinge.angle) ? hinge.angle : 0,
+    angle: clampHingeAngle(hinge.angle),
   };
+}
+
+function createHingeConfigForEdge(
+  edge: HingeEdgePreset,
+  width: number,
+  height: number,
+  existingAngle: number,
+): HingeConfig {
+  switch (edge) {
+    case 'bottom':
+      return { enabled: true, pivot: [0, -height / 2, 0], axis: [1, 0, 0], angle: existingAngle };
+    case 'top':
+      return { enabled: true, pivot: [0, height / 2, 0], axis: [1, 0, 0], angle: existingAngle };
+    case 'left':
+      return { enabled: true, pivot: [-width / 2, 0, 0], axis: [0, 1, 0], angle: existingAngle };
+    case 'right':
+      return { enabled: true, pivot: [width / 2, 0, 0], axis: [0, 1, 0], angle: existingAngle };
+    case 'none':
+      return { enabled: false, pivot: [0, 0, 0], axis: [1, 0, 0], angle: 0 };
+  }
 }
 
 function cloneLayerData(layer: CanvasLayerData): CanvasLayerData {
@@ -370,7 +419,7 @@ export class CanvasPlaneManager {
   }
 
   getCanvasGroup(id: string): THREE.Group | undefined {
-    return this.entries.get(id)?.group;
+    return this.entries.get(id)?.contentGroup;
   }
 
   getOverlayObjects(): THREE.Object3D[] {
@@ -393,7 +442,8 @@ export class CanvasPlaneManager {
     const entry = this.entries.get(id);
     if (!entry) return;
     entry.data.visible = visible;
-    entry.group.visible = visible;
+    entry.outerGroup.visible = visible;
+    entry.contentGroup.visible = visible;
   }
 
   setCanvasLocked(id: string, locked: boolean): void {
@@ -406,6 +456,56 @@ export class CanvasPlaneManager {
     const entry = this.entries.get(id);
     if (!entry) return;
     entry.data.clipToBounds = clip;
+  }
+
+  setCanvasHingePreset(id: string, edge: HingeEdgePreset): boolean {
+    const entry = this.entries.get(id);
+    if (!entry) return false;
+    const preserveAngle = entry.data.hinge?.enabled ? clampHingeAngle(entry.data.hinge.angle) : 0;
+    entry.data.hinge = createHingeConfigForEdge(
+      edge,
+      entry.data.width,
+      entry.data.height,
+      preserveAngle,
+    );
+    this.applyHingeToEntry(entry, true);
+    return true;
+  }
+
+  setCanvasHingeAngle(id: string, angleRad: number): boolean {
+    const entry = this.entries.get(id);
+    if (!entry || !entry.data.hinge?.enabled || !Number.isFinite(angleRad)) {
+      return false;
+    }
+    entry.data.hinge.angle = clampHingeAngle(angleRad);
+    this.applyHingeToEntry(entry, false);
+    return true;
+  }
+
+  getHingeAnglesSnapshot(): Record<string, number> {
+    const snapshot: Record<string, number> = {};
+    for (const entry of this.entries.values()) {
+      if (entry.data.hinge?.enabled) {
+        snapshot[entry.data.id] = clampHingeAngle(entry.data.hinge.angle);
+      }
+    }
+    return snapshot;
+  }
+
+  applyTransientHingeAngles(angles: Record<string, number> | null): void {
+    for (const entry of this.entries.values()) {
+      const hinge = entry.data.hinge;
+      if (!hinge?.enabled) continue;
+      let targetAngle = hinge.angle;
+      if (
+        angles !== null &&
+        Object.prototype.hasOwnProperty.call(angles, entry.data.id) &&
+        Number.isFinite(angles[entry.data.id])
+      ) {
+        targetAngle = angles[entry.data.id];
+      }
+      this.applyHingeToEntry(entry, false, targetAngle);
+    }
   }
 
   renameCanvas(id: string, name: string): void {
@@ -421,10 +521,10 @@ export class CanvasPlaneManager {
     entry.data.position = sanitizeVec3Tuple(position, entry.data.position);
     entry.data.rotation = sanitizeVec3Tuple(rotation, entry.data.rotation);
     entry.data.scale = sanitizeVec3Tuple(scale, entry.data.scale);
-    entry.group.position.set(...entry.data.position);
-    entry.group.rotation.set(...entry.data.rotation);
-    entry.group.scale.set(...entry.data.scale);
-    entry.group.updateMatrixWorld(true);
+    entry.outerGroup.position.set(...entry.data.position);
+    entry.outerGroup.rotation.set(...entry.data.rotation);
+    entry.outerGroup.scale.set(...entry.data.scale);
+    entry.outerGroup.updateMatrixWorld(true);
   }
 
   deleteCanvas(id: string): boolean {
@@ -543,11 +643,11 @@ export class CanvasPlaneManager {
     if (!isFiniteVec3Tuple(worldPos)) return null;
     const entry = this.entries.get(canvasId);
     if (!entry) return null;
-    entry.group.updateMatrixWorld(true);
-    if (Math.abs(entry.group.matrixWorld.determinant()) < MIN_DET) {
+    entry.outerGroup.updateMatrixWorld(true);
+    if (Math.abs(entry.contentGroup.matrixWorld.determinant()) < MIN_DET) {
       return null;
     }
-    _invMatrix.copy(entry.group.matrixWorld).invert();
+    _invMatrix.copy(entry.contentGroup.matrixWorld).invert();
     _vec.set(worldPos[0], worldPos[1], worldPos[2]).applyMatrix4(_invMatrix);
     if (!isFiniteVec3(_vec)) return null;
     return [_vec.x, _vec.y, _vec.z];
@@ -557,8 +657,8 @@ export class CanvasPlaneManager {
     if (!isFiniteVec3Tuple(localPos)) return null;
     const entry = this.entries.get(canvasId);
     if (!entry) return null;
-    entry.group.updateMatrixWorld(true);
-    _vec.set(localPos[0], localPos[1], localPos[2]).applyMatrix4(entry.group.matrixWorld);
+    entry.outerGroup.updateMatrixWorld(true);
+    _vec.set(localPos[0], localPos[1], localPos[2]).applyMatrix4(entry.contentGroup.matrixWorld);
     if (!isFiniteVec3(_vec)) return null;
     return [_vec.x, _vec.y, _vec.z];
   }
@@ -574,12 +674,12 @@ export class CanvasPlaneManager {
     if (!normalizeWorldRay(ray)) {
       return null;
     }
-    entry.group.updateMatrixWorld(true);
-    if (Math.abs(entry.group.matrixWorld.determinant()) < MIN_DET) {
+    entry.outerGroup.updateMatrixWorld(true);
+    if (Math.abs(entry.contentGroup.matrixWorld.determinant()) < MIN_DET) {
       return null;
     }
 
-    _invMatrix.copy(entry.group.matrixWorld).invert();
+    _invMatrix.copy(entry.contentGroup.matrixWorld).invert();
     _localRay.copy(_worldRay).applyMatrix4(_invMatrix);
     if (!_localRay.intersectPlane(_localPlane, _localHit)) {
       return null;
@@ -599,8 +699,8 @@ export class CanvasPlaneManager {
     }
 
     _localHit.set(lx, ly, 0);
-    _worldHit.copy(_localHit).applyMatrix4(entry.group.matrixWorld);
-    _normalMatrix.getNormalMatrix(entry.group.matrixWorld);
+    _worldHit.copy(_localHit).applyMatrix4(entry.contentGroup.matrixWorld);
+    _normalMatrix.getNormalMatrix(entry.contentGroup.matrixWorld);
     _worldNormal.set(0, 0, 1).applyMatrix3(_normalMatrix);
     if (!isFiniteVec3(_worldNormal) || _worldNormal.lengthSq() < MIN_VEC_LEN_SQ) {
       _worldNormal.copy(_worldRay.direction).negate();
@@ -633,10 +733,10 @@ export class CanvasPlaneManager {
 
     for (const entry of this.entries.values()) {
       if (!entry.data.visible) continue;
-      entry.group.updateMatrixWorld(true);
-      if (Math.abs(entry.group.matrixWorld.determinant()) < MIN_DET) continue;
+      entry.outerGroup.updateMatrixWorld(true);
+      if (Math.abs(entry.contentGroup.matrixWorld.determinant()) < MIN_DET) continue;
 
-      _invMatrix.copy(entry.group.matrixWorld).invert();
+      _invMatrix.copy(entry.contentGroup.matrixWorld).invert();
       _localRay.copy(_worldRay).applyMatrix4(_invMatrix);
       if (!_localRay.intersectPlane(_localPlane, _localHit)) continue;
 
@@ -652,7 +752,7 @@ export class CanvasPlaneManager {
       }
 
       _localHit.set(lx, ly, 0);
-      _worldHit.copy(_localHit).applyMatrix4(entry.group.matrixWorld);
+      _worldHit.copy(_localHit).applyMatrix4(entry.contentGroup.matrixWorld);
       const dist = _worldHit.distanceTo(_worldRay.origin);
       if (dist < closestDist) {
         closestDist = dist;
@@ -855,13 +955,22 @@ export class CanvasPlaneManager {
   }
 
   private registerEntry(data: CanvasPlaneData): void {
-    const group = new THREE.Group();
-    group.name = data.id;
-    group.userData.canvasId = data.id;
-    group.visible = data.visible;
-    group.position.set(...data.position);
-    group.rotation.set(...data.rotation);
-    group.scale.set(...data.scale);
+    const outerGroup = new THREE.Group();
+    outerGroup.name = data.id;
+    outerGroup.userData.canvasId = data.id;
+    outerGroup.visible = data.visible;
+    outerGroup.position.set(...data.position);
+    outerGroup.rotation.set(...data.rotation);
+    outerGroup.scale.set(...data.scale);
+
+    const hingePivotGroup = new THREE.Group();
+    hingePivotGroup.name = `${data.id}-hinge-pivot`;
+    hingePivotGroup.userData.canvasId = data.id;
+
+    const contentGroup = new THREE.Group();
+    contentGroup.name = `${data.id}-content`;
+    contentGroup.userData.canvasId = data.id;
+    contentGroup.visible = data.visible;
 
     const overlayGroup = new THREE.Group();
     overlayGroup.name = `${data.id}-overlay`;
@@ -914,14 +1023,38 @@ export class CanvasPlaneManager {
     frameMesh.position.z = OVERLAY_FRAME_Z_OFFSET;
     frameMesh.renderOrder = 2;
 
-    overlayGroup.add(bodyMesh, gridMesh, frameMesh);
-    group.add(overlayGroup);
-    group.updateMatrixWorld(true);
-    this.root.add(group);
+    const hingeLineGeometry = new THREE.BufferGeometry();
+    hingeLineGeometry.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0], 3),
+    );
+    const hingeLineMaterial = new THREE.LineDashedMaterial({
+      color: HINGE_COLOR,
+      transparent: true,
+      opacity: isActive ? ACTIVE_HINGE_OPACITY : INACTIVE_HINGE_OPACITY,
+      dashSize: 0.14,
+      gapSize: 0.08,
+      depthWrite: false,
+    });
+    const hingeLine = new THREE.Line(hingeLineGeometry, hingeLineMaterial);
+    hingeLine.name = `${data.id}-hinge-line`;
+    hingeLine.userData.isCanvasOverlay = true;
+    hingeLine.userData.canvasId = data.id;
+    hingeLine.position.z = OVERLAY_HINGE_Z_OFFSET;
+    hingeLine.renderOrder = 3;
+    hingeLine.visible = false;
 
-    this.entries.set(data.id, {
+    overlayGroup.add(bodyMesh, gridMesh, frameMesh, hingeLine);
+    contentGroup.add(overlayGroup);
+    hingePivotGroup.add(contentGroup);
+    outerGroup.add(hingePivotGroup);
+    this.root.add(outerGroup);
+
+    const entry: CanvasEntry = {
       data,
-      group,
+      outerGroup,
+      hingePivotGroup,
+      contentGroup,
       overlayGroup,
       frameMesh,
       frameGeometry,
@@ -932,7 +1065,68 @@ export class CanvasPlaneManager {
       bodyMesh,
       bodyGeometry,
       bodyMaterial,
-    });
+      hingeLine,
+      hingeLineGeometry,
+      hingeLineMaterial,
+    };
+    this.applyHingeToEntry(entry, true);
+    this.entries.set(data.id, entry);
+  }
+
+  private applyHingeToEntry(
+    entry: CanvasEntry,
+    updateLineGeometry: boolean,
+    angleOverride?: number,
+  ): void {
+    const hinge = entry.data.hinge;
+    if (!hinge || !hinge.enabled) {
+      entry.hingePivotGroup.position.set(0, 0, 0);
+      entry.hingePivotGroup.quaternion.identity();
+      entry.contentGroup.position.set(0, 0, 0);
+      entry.hingeLine.visible = false;
+      entry.outerGroup.updateMatrixWorld(true);
+      return;
+    }
+
+    const [px, py, pz] = hinge.pivot;
+    normalizeHingeAxis(hinge.axis, _hingeAxis);
+    const angle = clampHingeAngle(angleOverride ?? hinge.angle);
+
+    entry.hingePivotGroup.position.set(px, py, pz);
+    entry.hingePivotGroup.quaternion.setFromAxisAngle(_hingeAxis, angle);
+    entry.contentGroup.position.set(-px, -py, -pz);
+    entry.hingeLine.visible = true;
+
+    if (updateLineGeometry) {
+      const absX = Math.abs(_hingeAxis.x);
+      const absY = Math.abs(_hingeAxis.y);
+      const absZ = Math.abs(_hingeAxis.z);
+      const halfSpan =
+        absX >= absY && absX >= absZ
+          ? entry.data.width / 2
+          : absY >= absZ
+            ? entry.data.height / 2
+            : Math.max(entry.data.width, entry.data.height) / 2;
+
+      const posAttr = entry.hingeLineGeometry.getAttribute('position') as THREE.BufferAttribute;
+      posAttr.setXYZ(
+        0,
+        px - _hingeAxis.x * halfSpan,
+        py - _hingeAxis.y * halfSpan,
+        pz - _hingeAxis.z * halfSpan,
+      );
+      posAttr.setXYZ(
+        1,
+        px + _hingeAxis.x * halfSpan,
+        py + _hingeAxis.y * halfSpan,
+        pz + _hingeAxis.z * halfSpan,
+      );
+      posAttr.needsUpdate = true;
+      entry.hingeLineGeometry.computeBoundingSphere();
+      entry.hingeLine.computeLineDistances();
+    }
+
+    entry.outerGroup.updateMatrixWorld(true);
   }
 
   private refreshActiveVisuals(): void {
@@ -945,6 +1139,7 @@ export class CanvasPlaneManager {
       entry.gridMaterial.opacity = isActive ? ACTIVE_GRID_OPACITY : INACTIVE_GRID_OPACITY;
       entry.bodyMaterial.color.set(color);
       entry.bodyMaterial.opacity = isActive ? ACTIVE_BODY_OPACITY : INACTIVE_BODY_OPACITY;
+      entry.hingeLineMaterial.opacity = isActive ? ACTIVE_HINGE_OPACITY : INACTIVE_HINGE_OPACITY;
     }
   }
 
@@ -956,12 +1151,14 @@ export class CanvasPlaneManager {
   }
 
   private disposeEntry(entry: CanvasEntry): void {
-    this.root.remove(entry.group);
+    this.root.remove(entry.outerGroup);
     entry.frameGeometry.dispose();
     entry.frameMaterial.dispose();
     entry.gridGeometry.dispose();
     entry.gridMaterial.dispose();
     entry.bodyGeometry.dispose();
     entry.bodyMaterial.dispose();
+    entry.hingeLineGeometry.dispose();
+    entry.hingeLineMaterial.dispose();
   }
 }

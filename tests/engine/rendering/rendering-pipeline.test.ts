@@ -123,6 +123,16 @@ interface PipelineInternals {
     material: THREE.ShaderMaterial;
     dispose: () => void;
   } | null;
+  dofPass: {
+    enabled: boolean;
+    material: THREE.ShaderMaterial;
+    dispose: () => void;
+  } | null;
+  pixelatePass: {
+    enabled: boolean;
+    material: THREE.ShaderMaterial;
+    dispose: () => void;
+  } | null;
   paperGrainPass: {
     enabled: boolean;
     uniforms: Record<string, { value: unknown }>;
@@ -337,6 +347,11 @@ describe('PostProcessingPipeline (Review Focus #4)', () => {
       bloomStrength: 0.65,
       paperGrainEnabled: false,
       paperGrainIntensity: 0.18,
+      dofEnabled: false,
+      dofFocus: 10,
+      dofAperture: 0.002,
+      pixelateEnabled: false,
+      pixelateSize: 4,
     });
     expect(pipeline.isBypassed()).toBe(true);
 
@@ -637,12 +652,14 @@ describe('PostProcessingPipeline (Review Focus #4)', () => {
     // renderer.toneMapping is restored after composer.render()
     expect(mocks.toneMapping).toBe(THREE.ACESFilmicToneMapping);
 
-    // Pass order: renderPass -> outputPass -> bloomCompositePass -> paperGrainPass
+    // Pass order: renderPass -> outputPass -> bloomCompositePass -> dofPass -> pixelatePass -> paperGrainPass
     const passes = internals.composer?.passes ?? [];
     expect(passes).toEqual([
       internals.renderPass,
       internals.outputPass,
       internals.bloomCompositePass,
+      internals.dofPass,
+      internals.pixelatePass,
       internals.paperGrainPass,
     ]);
 

@@ -16,7 +16,30 @@ import {
   Unlock,
   X,
 } from 'lucide-react';
+import type { HingeEdgePreset } from '../../engine/canvases/CanvasPlaneManager';
+import type { CanvasPlaneData } from '../../engine/core/types';
 import { useGuratStore } from '../store/useGuratStore';
+
+const HINGE_EDGE_OPTIONS: Array<{ id: HingeEdgePreset; label: string }> = [
+  { id: 'none', label: 'Off' },
+  { id: 'bottom', label: 'Bottom' },
+  { id: 'top', label: 'Top' },
+  { id: 'left', label: 'Left' },
+  { id: 'right', label: 'Right' },
+];
+
+function detectHingeEdge(canvas: CanvasPlaneData): HingeEdgePreset {
+  const hinge = canvas.hinge;
+  if (!hinge || !hinge.enabled) return 'none';
+  const [px, py] = hinge.pivot;
+  if (Math.abs(py) >= Math.abs(px)) {
+    if (py < -0.001) return 'bottom';
+    if (py > 0.001) return 'top';
+  }
+  if (px < -0.001) return 'left';
+  if (px > 0.001) return 'right';
+  return 'none';
+}
 
 const NEW_CANVAS_OPTIONS: Array<{
   id: 'view' | 'parallel-front' | 'parallel-back' | 'wall-x' | 'portal';
@@ -53,6 +76,14 @@ export function CanvasesRail() {
     layerId: string;
     value: number;
   } | null>(null);
+  const [draftHingeDeg, setDraftHingeDeg] = useState<{
+    canvasId: string;
+    value: number;
+  } | null>(null);
+  const pendingHingeRef = useRef<{
+    canvasId: string;
+    value: number;
+  } | null>(null);
   const engineRef = useRef(engine);
 
   useEffect(() => {
@@ -71,16 +102,36 @@ export function CanvasesRail() {
     );
   };
 
+  const commitPendingHinge = () => {
+    const pending = pendingHingeRef.current;
+    if (!pending) return;
+    pendingHingeRef.current = null;
+    setDraftHingeDeg(null);
+    engineRef.current?.setCanvasHingeAngle(
+      pending.canvasId,
+      (pending.value * Math.PI) / 180,
+    );
+  };
+
   useEffect(() => {
     return () => {
       const pending = pendingOpacityRef.current;
-      if (!pending) return;
-      pendingOpacityRef.current = null;
-      engineRef.current?.setCanvasLayerOpacity(
-        pending.canvasId,
-        pending.layerId,
-        pending.value,
-      );
+      if (pending) {
+        pendingOpacityRef.current = null;
+        engineRef.current?.setCanvasLayerOpacity(
+          pending.canvasId,
+          pending.layerId,
+          pending.value,
+        );
+      }
+      const pendingHinge = pendingHingeRef.current;
+      if (pendingHinge) {
+        pendingHingeRef.current = null;
+        engineRef.current?.setCanvasHingeAngle(
+          pendingHinge.canvasId,
+          (pendingHinge.value * Math.PI) / 180,
+        );
+      }
     };
   }, []);
 
@@ -127,11 +178,11 @@ export function CanvasesRail() {
   return (
     <aside
       aria-label="Canvases rail"
-      className="pointer-events-none fixed left-[74px] top-[calc(var(--gurat-topbar-h,68px)+8px)] z-20 flex max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] flex-col items-start gap-2 sm:left-[80px] sm:flex-row"
+      className="pointer-events-none fixed left-[74px] top-[calc(var(--gurat-topbar-h,68px)+8px)] z-30 flex max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] flex-col items-start gap-2 sm:left-[80px] sm:flex-row md:z-20"
     >
       {/* Expanded thumbnail rail */}
       <div
-        className={`studio-popover pointer-events-auto relative max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] min-h-0 w-[148px] shrink-0 flex-col gap-2 rounded-[22px] p-2 ${
+        className={`studio-popover studio-drawer-panel pointer-events-auto relative max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] min-h-0 w-[148px] shrink-0 flex-col gap-2 rounded-[22px] p-2 ${
           layersCanvas ? 'hidden sm:flex' : 'flex'
         }`}
       >
@@ -265,7 +316,7 @@ export function CanvasesRail() {
       {layersCanvas ? (
         <section
           aria-label={`Layers for ${layersCanvas.name}`}
-          className="studio-popover studio-scrollbar pointer-events-auto flex min-h-0 max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] w-[min(276px,calc(100vw-88px))] min-w-[224px] flex-1 flex-col gap-2.5 overflow-y-auto rounded-[22px] p-3 sm:w-[min(276px,calc(100vw-244px))] sm:flex-none"
+          className="studio-popover studio-drawer-panel studio-scrollbar pointer-events-auto flex min-h-0 max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] w-[min(304px,calc(100vw-86px))] min-w-[224px] flex-1 flex-col gap-2.5 overflow-y-auto rounded-[22px] p-2.5 sm:w-[min(304px,calc(100vw-244px))] sm:flex-none"
         >
           {/* Canvas header */}
           <div className="flex items-center justify-between gap-1">
@@ -298,7 +349,7 @@ export function CanvasesRail() {
           </div>
 
           {/* Canvas-level actions */}
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-nowrap items-center justify-between gap-1">
             <button
               type="button"
               onClick={() =>
@@ -306,7 +357,7 @@ export function CanvasesRail() {
               }
               aria-label="Clip to Bounds"
               aria-pressed={layersCanvas.clipToBounds}
-              className={`studio-chip gap-1 px-2.5 text-[11px] ${
+              className={`studio-chip shrink-0 gap-1 px-2 text-[11px] ${
                 layersCanvas.clipToBounds ? 'studio-chip-active' : ''
               }`}
             >
@@ -317,7 +368,7 @@ export function CanvasesRail() {
               type="button"
               onClick={() => engine?.selectCanvasForTransform(layersCanvas.id)}
               aria-label="Transform Canvas"
-              className="studio-chip gap-1 px-2.5 text-[11px]"
+              className="studio-chip shrink-0 gap-1 px-2 text-[11px]"
             >
               <Move className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
               <span>Transform</span>
@@ -326,7 +377,7 @@ export function CanvasesRail() {
               type="button"
               onClick={() => engine?.setCanvasVisible(layersCanvas.id, !layersCanvas.visible)}
               aria-label={`${layersCanvas.visible ? 'Hide' : 'Show'} ${layersCanvas.name}`}
-              className="studio-btn h-10 w-10"
+              className="studio-btn h-10 w-10 shrink-0"
             >
               {layersCanvas.visible ? (
                 <Eye className="h-3.5 w-3.5" strokeWidth={1.7} />
@@ -338,7 +389,7 @@ export function CanvasesRail() {
               type="button"
               onClick={() => engine?.setCanvasLocked(layersCanvas.id, !layersCanvas.locked)}
               aria-label={`${layersCanvas.locked ? 'Unlock' : 'Lock'} ${layersCanvas.name}`}
-              className={`studio-btn h-10 w-10 ${
+              className={`studio-btn h-10 w-10 shrink-0 ${
                 layersCanvas.locked ? 'text-[var(--studio-accent)]' : ''
               }`}
             >
@@ -356,11 +407,95 @@ export function CanvasesRail() {
               }}
               aria-label="Delete Canvas"
               title="Delete Canvas"
-              className="studio-btn studio-btn-danger h-10 w-10"
+              className="studio-btn studio-btn-danger h-10 w-10 shrink-0"
             >
               <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
             </button>
           </div>
+
+          <div className="studio-divider-x" aria-hidden="true" />
+
+          {/* Hinge Pivot block */}
+          {(() => {
+            const activeEdge = detectHingeEdge(layersCanvas);
+            const hingeEnabled = Boolean(layersCanvas.hinge?.enabled);
+            const currentDeg =
+              draftHingeDeg?.canvasId === layersCanvas.id
+                ? draftHingeDeg.value
+                : Math.round(((layersCanvas.hinge?.angle ?? 0) * 180) / Math.PI);
+            return (
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                  Hinge Pivot
+                </span>
+                <div
+                  role="group"
+                  aria-label="Hinge edge preset"
+                  className="grid grid-cols-3 gap-1"
+                >
+                  {HINGE_EDGE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        pendingHingeRef.current = null;
+                        setDraftHingeDeg(null);
+                        engine?.setCanvasHingePreset(layersCanvas.id, opt.id);
+                      }}
+                      aria-pressed={activeEdge === opt.id}
+                      className={`studio-chip px-2 text-[11px] ${
+                        activeEdge === opt.id ? 'studio-chip-active' : ''
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                {hingeEnabled ? (
+                  <div className="flex flex-col gap-0.5 px-0.5">
+                    <div className="flex items-center justify-between text-[10.5px]">
+                      <label htmlFor={`${idPrefix}-${layersCanvas.id}-hinge`} className="font-medium">
+                        Hinge Angle
+                      </label>
+                      <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                        {currentDeg}°
+                      </span>
+                    </div>
+                    <input
+                      id={`${idPrefix}-${layersCanvas.id}-hinge`}
+                      type="range"
+                      min={-180}
+                      max={180}
+                      step={1}
+                      value={currentDeg}
+                      onChange={(e) => {
+                        const next = Number(e.target.value);
+                        if (
+                          pendingHingeRef.current &&
+                          pendingHingeRef.current.canvasId !== layersCanvas.id
+                        ) {
+                          commitPendingHinge();
+                        }
+                        pendingHingeRef.current = {
+                          canvasId: layersCanvas.id,
+                          value: next,
+                        };
+                        setDraftHingeDeg({
+                          canvasId: layersCanvas.id,
+                          value: next,
+                        });
+                      }}
+                      onPointerUp={commitPendingHinge}
+                      onPointerCancel={commitPendingHinge}
+                      onKeyUp={commitPendingHinge}
+                      onBlur={commitPendingHinge}
+                      className="studio-slider w-full"
+                    />
+                  </div>
+                ) : null}
+              </div>
+            );
+          })()}
 
           <div className="studio-divider-x" aria-hidden="true" />
 

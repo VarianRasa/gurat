@@ -275,6 +275,39 @@ void main() {
 }
 `;
 
+export function sanitizeGeometryNormals(
+  geometry: THREE.BufferGeometry,
+  fallback: Vec3 = [0, 1, 0],
+): void {
+  const posAttr = geometry.getAttribute('position');
+  if (!posAttr || posAttr.count === 0) return;
+  let normalAttr = geometry.getAttribute('normal');
+  if (!normalAttr || normalAttr.count !== posAttr.count) {
+    geometry.computeVertexNormals();
+    normalAttr = geometry.getAttribute('normal');
+  }
+  if (!normalAttr) return;
+
+  let needsUpdate = false;
+  for (let i = 0; i < normalAttr.count; i++) {
+    const nx = normalAttr.getX(i);
+    const ny = normalAttr.getY(i);
+    const nz = normalAttr.getZ(i);
+    const lenSq = nx * nx + ny * ny + nz * nz;
+    if (!Number.isFinite(lenSq) || lenSq < MIN_VEC_LEN_SQ) {
+      normalAttr.setXYZ(i, fallback[0], fallback[1], fallback[2]);
+      needsUpdate = true;
+    } else if (Math.abs(lenSq - 1) > 1e-3) {
+      const inv = 1 / Math.sqrt(lenSq);
+      normalAttr.setXYZ(i, nx * inv, ny * inv, nz * inv);
+      needsUpdate = true;
+    }
+  }
+  if (needsUpdate) {
+    normalAttr.needsUpdate = true;
+  }
+}
+
 export function createGuideOverlayMaterial(isActive: boolean): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
