@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -42,6 +42,47 @@ export function CanvasesRail() {
   const togglePopover = useGuratStore((s) => s.togglePopover);
 
   const idPrefix = useId();
+  const [draftOpacity, setDraftOpacity] = useState<{
+    canvasId: string;
+    layerId: string;
+    value: number;
+  } | null>(null);
+  const pendingOpacityRef = useRef<{
+    canvasId: string;
+    layerId: string;
+    value: number;
+  } | null>(null);
+  const engineRef = useRef(engine);
+
+  useEffect(() => {
+    engineRef.current = engine;
+  }, [engine]);
+
+  const commitPendingOpacity = () => {
+    const pending = pendingOpacityRef.current;
+    if (!pending) return;
+    pendingOpacityRef.current = null;
+    setDraftOpacity(null);
+    engineRef.current?.setCanvasLayerOpacity(
+      pending.canvasId,
+      pending.layerId,
+      pending.value,
+    );
+  };
+
+  useEffect(() => {
+    return () => {
+      const pending = pendingOpacityRef.current;
+      if (!pending) return;
+      pendingOpacityRef.current = null;
+      engineRef.current?.setCanvasLayerOpacity(
+        pending.canvasId,
+        pending.layerId,
+        pending.value,
+      );
+    };
+  }, []);
+
   const layersCanvas =
     layersCanvasId !== null ? canvases.find((c) => c.id === layersCanvasId) ?? null : null;
 
@@ -60,7 +101,7 @@ export function CanvasesRail() {
     return (
       <aside
         aria-label="Canvases rail"
-        className="pointer-events-none fixed left-[74px] top-[172px] z-20 sm:left-[80px] sm:top-[124px] md:top-[74px]"
+        className="pointer-events-none fixed left-[74px] top-[calc(var(--gurat-topbar-h,68px)+8px)] z-20 sm:left-[80px]"
       >
         <div className="studio-pill pointer-events-auto rounded-full p-1">
           <button
@@ -85,10 +126,16 @@ export function CanvasesRail() {
   return (
     <aside
       aria-label="Canvases rail"
-      className="pointer-events-none fixed left-[74px] top-[172px] z-20 flex flex-col items-start gap-2 sm:left-[80px] sm:top-[124px] sm:flex-row md:top-[74px]"
+      className="pointer-events-none fixed left-[74px] top-[calc(var(--gurat-topbar-h,68px)+8px)] z-20 flex max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] flex-col items-start gap-2 sm:left-[80px] sm:flex-row"
     >
       {/* Expanded thumbnail rail */}
-      <div className="studio-popover pointer-events-auto relative flex max-h-[calc(100vh-248px)] w-[148px] flex-col gap-2 rounded-[22px] p-2 sm:max-h-[calc(100vh-204px)] md:max-h-[calc(100vh-168px)]">
+      <div
+        className={`studio-popover pointer-events-auto relative flex min-h-0 w-[148px] shrink-0 flex-col gap-2 rounded-[22px] p-2 ${
+          layersCanvas
+            ? 'max-h-[calc((100vh-var(--gurat-topbar-h,68px)-204px)*0.45)] sm:max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)]'
+            : 'max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)]'
+        }`}
+      >
         {/* Header */}
         <div className="flex items-center justify-between gap-1 pl-1">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
@@ -218,7 +265,7 @@ export function CanvasesRail() {
       {layersCanvas ? (
         <section
           aria-label={`Layers for ${layersCanvas.name}`}
-          className="studio-popover studio-scrollbar pointer-events-auto flex max-h-[calc(100vh-260px)] w-[min(276px,calc(100vw-88px))] min-w-[224px] flex-col gap-2.5 overflow-y-auto rounded-[22px] p-3 sm:max-h-[calc(100vh-204px)] sm:w-[min(276px,calc(100vw-244px))] md:max-h-[calc(100vh-168px)]"
+          className="studio-popover studio-scrollbar pointer-events-auto flex min-h-0 max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] w-[min(276px,calc(100vw-88px))] min-w-[224px] flex-1 flex-col gap-2.5 overflow-y-auto rounded-[22px] p-3 sm:w-[min(276px,calc(100vw-244px))] sm:flex-none"
         >
           {/* Canvas header */}
           <div className="flex items-center justify-between gap-1">
@@ -400,7 +447,13 @@ export function CanvasesRail() {
                         Opacity for {layer.name}
                       </label>
                       <span className="tabular-nums text-[var(--studio-fg-muted)]">
-                        {Math.round(layer.opacity * 100)}%
+                        {Math.round(
+                          (draftOpacity?.canvasId === layersCanvas.id &&
+                          draftOpacity.layerId === layer.id
+                            ? draftOpacity.value
+                            : layer.opacity) * 100,
+                        )}
+                        %
                       </span>
                     </div>
                     <input
@@ -409,14 +462,36 @@ export function CanvasesRail() {
                       min={0}
                       max={1}
                       step={0.05}
-                      value={layer.opacity}
-                      onChange={(e) =>
-                        engine?.setCanvasLayerOpacity(
-                          layersCanvas.id,
-                          layer.id,
-                          Number(e.target.value),
-                        )
+                      value={
+                        draftOpacity?.canvasId === layersCanvas.id &&
+                        draftOpacity.layerId === layer.id
+                          ? draftOpacity.value
+                          : layer.opacity
                       }
+                      onChange={(e) => {
+                        const next = Number(e.target.value);
+                        if (
+                          pendingOpacityRef.current &&
+                          (pendingOpacityRef.current.canvasId !== layersCanvas.id ||
+                            pendingOpacityRef.current.layerId !== layer.id)
+                        ) {
+                          commitPendingOpacity();
+                        }
+                        pendingOpacityRef.current = {
+                          canvasId: layersCanvas.id,
+                          layerId: layer.id,
+                          value: next,
+                        };
+                        setDraftOpacity({
+                          canvasId: layersCanvas.id,
+                          layerId: layer.id,
+                          value: next,
+                        });
+                      }}
+                      onPointerUp={commitPendingOpacity}
+                      onPointerCancel={commitPendingOpacity}
+                      onKeyUp={commitPendingOpacity}
+                      onBlur={commitPendingOpacity}
                       className="studio-slider w-full"
                     />
                     <div className="flex items-center justify-end gap-0.5">

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Circle,
   Clipboard,
@@ -59,7 +59,26 @@ export function TopBar({
   const togglePopover = useGuratStore((s) => s.togglePopover);
   const setStageOpen = useGuratStore((s) => s.setStageOpen);
 
+  const headerRef = useRef<HTMLElement | null>(null);
   const [clipboardOpen, setClipboardOpen] = useState(false);
+
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el || typeof document === 'undefined') return;
+    const updateHeight = () => {
+      const measured = Math.ceil(el.getBoundingClientRect().height);
+      if (measured > 0) {
+        document.documentElement.style.setProperty('--gurat-topbar-h', `${measured}px`);
+      }
+    };
+    updateHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
 
   useEffect(() => {
     if (!engine) return;
@@ -114,7 +133,10 @@ export function TopBar({
   };
 
   return (
-    <header className="pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-wrap items-start justify-between gap-2 p-3 sm:gap-3 sm:p-4">
+    <header
+      ref={headerRef}
+      className="pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-wrap items-start justify-between gap-2 p-3 sm:gap-3 sm:p-4"
+    >
       {/* Top-left floating document pill */}
       <div className="studio-pill pointer-events-auto flex max-w-full items-center gap-1 rounded-full px-1.5 py-1">
         <button

@@ -354,9 +354,9 @@ export function BottomContextDock() {
   return (
     <div
       aria-label="3D Guide controls"
-      className="pointer-events-none fixed inset-x-0 bottom-4 z-20 flex items-center justify-center gap-2 px-3"
+      className="pointer-events-none fixed inset-x-0 bottom-4 z-20 flex flex-wrap items-center justify-center gap-2 px-3 sm:flex-nowrap"
     >
-      <div className="studio-pill pointer-events-auto relative flex max-w-[calc(100vw-24px)] items-center gap-0.5 rounded-full px-1.5 py-1">
+      <div className="studio-pill pointer-events-auto relative flex max-w-[calc(100vw-88px)] flex-wrap items-center justify-center gap-0.5 rounded-3xl px-1.5 py-1 sm:max-w-[calc(100vw-24px)] sm:flex-nowrap sm:rounded-full">
         {/* Draw 3D Guide */}
         <button
           type="button"

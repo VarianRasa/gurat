@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -34,6 +34,30 @@ export function StageDrawer() {
   const idPrefix = useId();
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
+  const [draftOpacity, setDraftOpacity] = useState<{ id: string; value: number } | null>(null);
+  const pendingOpacityRef = useRef<{ id: string; value: number } | null>(null);
+  const engineRef = useRef(engine);
+
+  useEffect(() => {
+    engineRef.current = engine;
+  }, [engine]);
+
+  const commitPendingOpacity = () => {
+    const pending = pendingOpacityRef.current;
+    if (!pending) return;
+    pendingOpacityRef.current = null;
+    setDraftOpacity(null);
+    engineRef.current?.setGroupOpacity(pending.id, pending.value);
+  };
+
+  useEffect(() => {
+    return () => {
+      const pending = pendingOpacityRef.current;
+      if (!pending) return;
+      pendingOpacityRef.current = null;
+      engineRef.current?.setGroupOpacity(pending.id, pending.value);
+    };
+  }, []);
 
   if (!stageOpen) return null;
 
@@ -55,7 +79,7 @@ export function StageDrawer() {
   return (
     <aside
       aria-label="Stage panel"
-      className="studio-popover fixed bottom-20 right-3 top-[68px] z-20 flex w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-[22px] sm:bottom-[124px] sm:right-4"
+      className="studio-popover fixed bottom-20 right-3 top-[calc(var(--gurat-topbar-h,68px)+8px)] z-20 flex w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-[22px] sm:bottom-[124px] sm:right-4"
     >
       {/* Header with Groups & Environment tabs ONLY (no Resource tab in Phase 1) */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--studio-divider)] px-2.5 py-2">
@@ -235,7 +259,12 @@ export function StageDrawer() {
                             Opacity for {group.name}
                           </label>
                           <span className="tabular-nums text-[var(--studio-fg-muted)]">
-                            {Math.round(group.opacity * 100)}%
+                            {Math.round(
+                              (draftOpacity?.id === group.id
+                                ? draftOpacity.value
+                                : group.opacity) * 100,
+                            )}
+                            %
                           </span>
                         </div>
                         <input
@@ -244,10 +273,24 @@ export function StageDrawer() {
                           min={0}
                           max={1}
                           step={0.01}
-                          value={group.opacity}
-                          onChange={(e) =>
-                            engine?.setGroupOpacity(group.id, Number(e.target.value))
+                          value={
+                            draftOpacity?.id === group.id ? draftOpacity.value : group.opacity
                           }
+                          onChange={(e) => {
+                            const next = Number(e.target.value);
+                            if (
+                              pendingOpacityRef.current &&
+                              pendingOpacityRef.current.id !== group.id
+                            ) {
+                              commitPendingOpacity();
+                            }
+                            pendingOpacityRef.current = { id: group.id, value: next };
+                            setDraftOpacity({ id: group.id, value: next });
+                          }}
+                          onPointerUp={commitPendingOpacity}
+                          onPointerCancel={commitPendingOpacity}
+                          onKeyUp={commitPendingOpacity}
+                          onBlur={commitPendingOpacity}
                           className="studio-slider w-full"
                         />
                       </div>

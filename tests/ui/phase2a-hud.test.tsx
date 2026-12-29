@@ -254,7 +254,13 @@ describe('Phase 2A Studio HUD components', () => {
     expect(engine.toggleCanvasLayerReference).toHaveBeenCalledWith('canvas-1', 'layer-1');
 
     const opacitySlider = screen.getByLabelText(/opacity for layer 1/i);
+    fireEvent.change(opacitySlider, { target: { value: '0.7' } });
     fireEvent.change(opacitySlider, { target: { value: '0.45' } });
+    expect(engine.setCanvasLayerOpacity).toHaveBeenCalledTimes(0);
+
+    fireEvent.pointerUp(opacitySlider);
+    fireEvent.blur(opacitySlider);
+    expect(engine.setCanvasLayerOpacity).toHaveBeenCalledTimes(1);
     expect(engine.setCanvasLayerOpacity).toHaveBeenCalledWith('canvas-1', 'layer-1', 0.45);
   });
 
@@ -316,9 +322,15 @@ describe('Phase 2A Studio HUD components', () => {
     // No Resource tab
     expect(screen.queryByRole('tab', { name: /resource/i })).toBeNull();
 
-    // Groups tab: Opacity slider + Ref toggle on active group
+    // Groups tab: Opacity slider commits ONCE on release + Ref toggle on active group
     const groupOpacity = screen.getByLabelText(/opacity for group 1/i);
+    fireEvent.change(groupOpacity, { target: { value: '0.75' } });
     fireEvent.change(groupOpacity, { target: { value: '0.5' } });
+    expect(engine.setGroupOpacity).toHaveBeenCalledTimes(0);
+
+    fireEvent.pointerUp(groupOpacity);
+    fireEvent.blur(groupOpacity);
+    expect(engine.setGroupOpacity).toHaveBeenCalledTimes(1);
     expect(engine.setGroupOpacity).toHaveBeenCalledWith('group-1', 0.5);
 
     fireEvent.click(screen.getByRole('button', { name: /ref group 1/i }));
@@ -462,9 +474,80 @@ describe('Phase 2A Studio HUD components', () => {
     expect(screen.getByLabelText(/transform joystick/i)).toBeTruthy();
   });
 
-  it('ColorMaterialPopover includes Cloud White / Match BG matte swatch setting backgroundColor and opacity 1', () => {
+  it('anchors CanvasesRail & StageDrawer to --gurat-topbar-h and contains/hides BookmarksBar responsibly', () => {
+    const { engine, emitSnapshot } = createPhase2MockEngine({
+      bookmarks: [makeBookmark('bm-1', 'Shot 1')],
+      activeBookmarkIndex: 0,
+    });
+    detach = useGuratStore.getState().attachEngine(engine);
+    useGuratStore.getState().setStageOpen(true);
+
+    const origGetRect = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.tagName === 'HEADER') {
+        return {
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          right: 375,
+          bottom: 112,
+          width: 375,
+          height: 112,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return origGetRect.call(this);
+    });
+
+    try {
+      render(
+        <>
+          <TopBar onOpenGallery={vi.fn()} onOpenExport={vi.fn()} onQuickSave={vi.fn()} />
+          <CanvasesRail />
+          <StageDrawer />
+          <BookmarksBar />
+          <BottomContextDock />
+        </>,
+      );
+
+      expect(document.documentElement.style.getPropertyValue('--gurat-topbar-h')).toBe('112px');
+
+      const canvasesRail = screen.getByLabelText(/canvases rail/i);
+      expect(canvasesRail.className).toContain('top-[calc(var(--gurat-topbar-h,68px)+8px)]');
+
+      const stagePanel = screen.getByLabelText(/stage panel/i);
+      expect(stagePanel.className).toContain('top-[calc(var(--gurat-topbar-h,68px)+8px)]');
+
+      const guideControls = screen.getByLabelText(/3d guide controls/i);
+      expect(guideControls.firstElementChild?.className).toContain('flex-wrap');
+
+      const bookmarksSection = screen.getByLabelText(/camera bookmarks/i);
+      expect(bookmarksSection.className).toContain('hidden sm:flex');
+      expect(bookmarksSection.firstElementChild?.className).toContain('overflow-x-auto');
+
+      // Transform mode hides BookmarksBar on <md so it never collides with wrapped Transform dock
+      act(() => {
+        emitSnapshot({ selectedCanvasId: 'canvas-1' });
+      });
+      expect(bookmarksSection.className).toContain('hidden md:flex');
+
+      // Re-expand rail and verify outer container bounds height to clear bottom bars
+      fireEvent.click(screen.getByRole('button', { name: /canvases/i }));
+      expect(screen.getByLabelText(/canvases rail/i).className).toContain(
+        'max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)]',
+      );
+    } finally {
+      vi.restoreAllMocks();
+      document.documentElement.style.removeProperty('--gurat-topbar-h');
+    }
+  });
+
+  it('ColorMaterialPopover includes Cloud White / Match BG matte swatch dynamically bound to backgroundColor', () => {
     const { engine } = createPhase2MockEngine();
-    engine.updateEnvironment({ backgroundColor: '#f5f5f7' });
+    engine.updateEnvironment({ backgroundColor: '#1e2430' });
     detach = useGuratStore.getState().attachEngine(engine);
 
     act(() => {
@@ -474,7 +557,7 @@ describe('Phase 2A Studio HUD components', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /match bg|cloud white/i }));
     expect(engine.setMaterialConfig).toHaveBeenCalledWith({
-      color: '#f5f5f7',
+      color: '#1e2430',
       opacity: 1,
     });
   });

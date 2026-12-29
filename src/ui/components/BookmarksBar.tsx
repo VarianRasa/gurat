@@ -48,11 +48,17 @@ export function BookmarksBar() {
     selectedCanvasId !== null ||
     selectedFillIds.length > 0;
 
+  const visibilityClass = hasSelection
+    ? 'hidden md:flex'
+    : stageOpen
+      ? 'hidden sm:flex'
+      : 'flex';
+
   if (!isExpanded) {
     return (
       <section
         aria-label="Camera bookmarks"
-        className="pointer-events-none fixed bottom-[68px] left-3 z-20 lg:bottom-4 lg:left-4"
+        className={`pointer-events-none fixed bottom-[120px] left-3 z-20 sm:bottom-[68px] lg:bottom-4 lg:left-4 ${visibilityClass}`}
       >
         <div className="studio-pill pointer-events-auto rounded-full p-1">
           <button
@@ -82,7 +88,7 @@ export function BookmarksBar() {
       ? '0/0'
       : `${Math.max(1, activeBookmarkIndex + 1)}/${bookmarks.length}`;
 
-  const bottomClass = hasSelection ? 'bottom-[108px]' : 'bottom-[72px]';
+  const bottomClass = hasSelection ? 'bottom-[108px]' : 'bottom-[120px] sm:bottom-[72px]';
   const maxWidthClass = stageOpen
     ? 'max-w-[calc(100vw-24px)] sm:max-w-[calc(100vw-376px)]'
     : 'max-w-[calc(100vw-24px)] sm:max-w-[calc(100vw-180px)]';
@@ -90,9 +96,9 @@ export function BookmarksBar() {
   return (
     <section
       aria-label="Camera bookmarks"
-      className={`pointer-events-none fixed left-3 z-20 flex ${bottomClass} ${maxWidthClass} sm:left-4`}
+      className={`pointer-events-none fixed left-3 z-20 ${visibilityClass} ${bottomClass} ${maxWidthClass} sm:left-4`}
     >
-      <div className="studio-popover pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-[22px] px-2.5 py-1.5 sm:flex-nowrap">
+      <div className="studio-popover studio-scrollbar pointer-events-auto flex max-w-full min-w-0 flex-nowrap items-center gap-2 overflow-x-auto rounded-[22px] px-2.5 py-1.5">
         {/* Shutter + Transport controls */}
         <div className="flex shrink-0 items-center gap-0.5">
           <button
@@ -179,7 +185,7 @@ export function BookmarksBar() {
         <span className="studio-divider-y hidden sm:block" aria-hidden="true" />
 
         {/* Filmstrip thumbnails */}
-        <div className="studio-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5">
+        <div className="flex shrink-0 items-center gap-1.5 py-0.5">
           {bookmarks.length === 0 ? (
             <span className="whitespace-nowrap px-2 text-[11px] text-[var(--studio-fg-muted)]">
               Tap Shutter to save a camera view
