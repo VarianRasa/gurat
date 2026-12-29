@@ -452,7 +452,7 @@ export function TopBar({
         <div
           role="status"
           aria-live="polite"
-          className="pointer-events-none fixed left-1/2 top-[calc(var(--gurat-topbar-h,68px)+10px)] z-40 max-w-[calc(100vw-24px)] -translate-x-1/2 px-2"
+          className="pointer-events-none fixed left-1/2 top-[calc(var(--gurat-topbar-h,68px)+10px)] z-[60] max-w-[calc(100vw-24px)] -translate-x-1/2 px-2"
         >
           <div className="studio-toast truncate rounded-full px-3.5 py-1.5 text-[12px] font-medium tracking-tight">
             {toastMessage}

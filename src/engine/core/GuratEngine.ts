@@ -1525,6 +1525,7 @@ export class GuratEngine {
     this.selectedCanvasId = null;
     this.selectedLightId = created.id;
     this.lights.setSelectedLightId(created.id);
+    this.normalizeTransformModeForLight(created.kind);
     this.recordLightCommand(
       kind === 'spot' ? 'Add Spot Light' : 'Add Point Light',
       before,
@@ -1566,17 +1567,29 @@ export class GuratEngine {
     this.recordLightCommand('Delete Light', before, after, prevSel, nextSel);
   }
 
+  private normalizeTransformModeForLight(kind: SceneLightData['kind']): void {
+    if (
+      (kind === 'point' && this.transformMode !== 'move') ||
+      (kind === 'spot' && this.transformMode === 'scale')
+    ) {
+      this.transformMode = 'move';
+      this.transformControls.setMode(toTransformControlsMode('move'));
+    }
+  }
+
   selectLight(id: string | null): void {
-    if (id !== null && !this.lights.getLight(id)) {
+    const light = id !== null ? this.lights.getLight(id) : null;
+    if (id !== null && !light) {
       return;
     }
     this.cancelActiveJoystickTransform();
     this.selectedLightId = id;
     this.lights.setSelectedLightId(id);
-    if (id !== null) {
+    if (light) {
       this.tools.clearSelection();
       this.selectedGuideId = null;
       this.selectedCanvasId = null;
+      this.normalizeTransformModeForLight(light.kind);
     }
     this.updateSelectionOverlay();
     this.emitSnapshot();
@@ -2687,6 +2700,183 @@ export class GuratEngine {
       this.updateSelectionOverlay();
       this.emitSnapshot();
       this.events.emit('mutated', undefined);
+    }
+  }
+
+  nudgeSelectedAxis(axis: 'x' | 'y' | 'z', sign: 1 | -1): boolean {
+    if (this.disposed) return false;
+    this.cancelActiveGizmoDrag();
+    if (this.joystickActive) {
+      this.endJoystickTransform();
+    }
+
+    const mode = this.transformMode;
+    if (this.selectedLightId !== null) {
+      const light = this.lights.getLight(this.selectedLightId);
+      if (!light) return false;
+      if (mode === 'scale') return false;
+      if (mode === 'rotate' && !light.target) return false;
+    } else if (this.selectedCanvasId !== null) {
+      if (!this.canvases.getCanvas(this.selectedCanvasId)) return false;
+    } else if (this.selectedGuideId !== null) {
+      if (!this.guides.getGuide(this.selectedGuideId)) return false;
+    } else {
+      const strokeCount = this.tools.getSelection().length;
+      const fillCount = this.tools.getSelectedFillIds?.().length ?? 0;
+      if (strokeCount === 0 && fillCount === 0) return false;
+    }
+
+    const delta: Vec3 =
+      mode === 'scale'
+        ? (() => {
+            const factor = sign > 0 ? 1.1 : 1 / 1.1;
+            return [factor, factor, factor];
+          })()
+        : (() => {
+            const step = (mode === 'rotate' ? Math.PI / 12 : 0.2) * sign;
+            return [
+              axis === 'x' ? step : 0,
+              axis === 'y' ? step : 0,
+              axis === 'z' ? step : 0,
+            ];
+          })();
+
+    this.beginJoystickTransform();
+    try {
+      if (this.activeLightTransform) {
+        const { id, beforePos, beforeTarget } = this.activeLightTransform;
+        if (mode === 'move') {
+          const nextPos: Vec3 = [
+            beforePos[0] + delta[0],
+            beforePos[1] + delta[1],
+            beforePos[2] + delta[2],
+          ];
+          const nextTarget: Vec3 | undefined = beforeTarget
+            ? [
+                beforeTarget[0] + delta[0],
+                beforeTarget[1] + delta[1],
+                beforeTarget[2] + delta[2],
+              ]
+            : undefined;
+          this.lights.transformLight(id, nextPos, nextTarget);
+        } else if (mode === 'rotate' && beforeTarget) {
+          _euler.set(delta[0], delta[1], delta[2], 'XYZ');
+          _eulerQuat.setFromEuler(_euler);
+          const aim = new THREE.Vector3(
+            beforeTarget[0] - beforePos[0],
+            beforeTarget[1] - beforePos[1],
+            beforeTarget[2] - beforePos[2],
+          ).applyQuaternion(_eulerQuat);
+          this.lights.transformLight(id, beforePos, [
+            beforePos[0] + aim.x,
+            beforePos[1] + aim.y,
+            beforePos[2] + aim.z,
+          ]);
+        }
+        this.joystickActive = false;
+        this.activeLightTransform = null;
+        return this.commitLightTransformSession(id, beforePos, beforeTarget);
+      }
+
+      if (this.activeCanvasTransform) {
+        const { id, before } = this.activeCanvasTransform;
+        if (mode === 'move') {
+          this.canvases.transformCanvas(
+            id,
+            [
+              before.position[0] + delta[0],
+              before.position[1] + delta[1],
+              before.position[2] + delta[2],
+            ],
+            before.rotation,
+            before.scale,
+          );
+        } else if (mode === 'rotate') {
+          _euler.set(delta[0], delta[1], delta[2], 'XYZ');
+          _gizmoDeltaQuat.setFromEuler(_euler);
+          _euler.set(before.rotation[0], before.rotation[1], before.rotation[2], 'XYZ');
+          _baseQuat.setFromEuler(_euler);
+          _eulerQuat.copy(_gizmoDeltaQuat).multiply(_baseQuat);
+          _euler.setFromQuaternion(_eulerQuat, 'XYZ');
+          this.canvases.transformCanvas(
+            id,
+            before.position,
+            [_euler.x, _euler.y, _euler.z],
+            before.scale,
+          );
+        } else {
+          this.canvases.transformCanvas(
+            id,
+            before.position,
+            before.rotation,
+            [
+              before.scale[0] * delta[0],
+              before.scale[1] * delta[1],
+              before.scale[2] * delta[2],
+            ],
+          );
+        }
+        this.joystickActive = false;
+        this.activeCanvasTransform = null;
+        return this.commitCanvasTransformSession(id, before);
+      }
+
+      if (this.activeGuideTransform) {
+        const { id, before } = this.activeGuideTransform;
+        if (mode === 'move') {
+          this.guides.transformGuide(
+            id,
+            [
+              before.position[0] + delta[0],
+              before.position[1] + delta[1],
+              before.position[2] + delta[2],
+            ],
+            before.rotation,
+            before.scale,
+          );
+        } else if (mode === 'rotate') {
+          _euler.set(delta[0], delta[1], delta[2], 'XYZ');
+          _gizmoDeltaQuat.setFromEuler(_euler);
+          _euler.set(before.rotation[0], before.rotation[1], before.rotation[2], 'XYZ');
+          _baseQuat.setFromEuler(_euler);
+          _eulerQuat.copy(_gizmoDeltaQuat).multiply(_baseQuat);
+          _euler.setFromQuaternion(_eulerQuat, 'XYZ');
+          this.guides.transformGuide(
+            id,
+            before.position,
+            [_euler.x, _euler.y, _euler.z],
+            before.scale,
+          );
+        } else {
+          this.guides.transformGuide(
+            id,
+            before.position,
+            before.rotation,
+            [
+              before.scale[0] * delta[0],
+              before.scale[1] * delta[1],
+              before.scale[2] * delta[2],
+            ],
+          );
+        }
+        this.joystickActive = false;
+        this.activeGuideTransform = null;
+        return this.commitGuideTransformSession(id, before);
+      }
+
+      this.tools.previewTransformSelected(mode, delta);
+      this.joystickActive = false;
+      const changed = this.tools.commitTransformSession(`Transform Selected (${mode})`);
+      if (changed) {
+        this.updateSelectionOverlay();
+        this.emitSnapshot();
+        this.events.emit('mutated', undefined);
+      }
+      return changed;
+    } finally {
+      if (this.joystickActive) {
+        this.cancelActiveJoystickTransform();
+      }
     }
   }
 
@@ -4482,9 +4672,9 @@ export class GuratEngine {
   private commitCanvasTransformSession(
     id: string,
     before: ActiveTransformTargetSession['before'],
-  ): void {
+  ): boolean {
     const current = this.canvases.getCanvas(id);
-    if (!current) return;
+    if (!current) return false;
     const after = {
       position: cloneVec3(current.position),
       rotation: cloneVec3(current.rotation),
@@ -4507,17 +4697,19 @@ export class GuratEngine {
           this.updateSelectionOverlay();
         },
       });
+      this.updateSelectionOverlay();
       this.emitSnapshot();
       this.events.emit('mutated', undefined);
     }
+    return changed;
   }
 
   private commitGuideTransformSession(
     id: string,
     before: ActiveTransformTargetSession['before'],
-  ): void {
+  ): boolean {
     const current = this.guides.getGuide(id);
-    if (!current) return;
+    if (!current) return false;
 
     const after = {
       position: cloneVec3(current.position),
@@ -4541,9 +4733,11 @@ export class GuratEngine {
           this.updateSelectionOverlay();
         },
       });
+      this.updateSelectionOverlay();
       this.emitSnapshot();
       this.events.emit('mutated', undefined);
     }
+    return changed;
   }
 
   private handleWindowBlur(): void {
@@ -5308,9 +5502,9 @@ export class GuratEngine {
     id: string,
     beforePos: Vec3,
     beforeTarget?: Vec3,
-  ): void {
+  ): boolean {
     const current = this.lights.getLight(id);
-    if (!current) return;
+    if (!current) return false;
     const afterPos = cloneVec3(current.position);
     const afterTarget = current.target ? cloneVec3(current.target) : undefined;
     const posChanged = !vec3Close(beforePos, afterPos);
@@ -5318,7 +5512,7 @@ export class GuratEngine {
       beforeTarget !== undefined && afterTarget !== undefined
         ? !vec3Close(beforeTarget, afterTarget)
         : beforeTarget !== afterTarget;
-    if (!posChanged && !targetChanged) return;
+    if (!posChanged && !targetChanged) return false;
 
     this.history.pushExecuted({
       label: `Transform Light (${this.transformMode})`,
@@ -5331,8 +5525,10 @@ export class GuratEngine {
         this.updateSelectionOverlay();
       },
     });
+    this.updateSelectionOverlay();
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
+    return true;
   }
 
   private captureSelectionSnapshot(): SelectionSnapshot {

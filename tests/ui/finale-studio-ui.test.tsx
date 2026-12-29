@@ -182,6 +182,7 @@ function createFinaleMockEngine(initial?: Partial<EngineSnapshot>) {
     beginJoystickTransform: vi.fn(),
     applyJoystickTransform: vi.fn(),
     endJoystickTransform: vi.fn(),
+    nudgeSelectedAxis: vi.fn(() => true),
     flipSelected: vi.fn(),
     copySelected: vi.fn(),
     pasteClipboard: vi.fn(),
@@ -328,22 +329,30 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
     fireEvent.click(screen.getByRole('button', { name: /flip y/i }));
     expect(engine.flipSelected).toHaveBeenCalledWith('y');
 
-    // Switch to RGB D-Pad and nudge +X, +Y, +Z
+    // Switch to RGB D-Pad and nudge +X, +Y, +Z strictly via nudgeSelectedAxis
     fireEvent.click(screen.getByRole('tab', { name: /d-pad/i }));
     fireEvent.click(screen.getByRole('button', { name: /nudge \+x/i }));
-    expect(engine.beginJoystickTransform).toHaveBeenCalled();
-    expect(engine.applyJoystickTransform).toHaveBeenLastCalledWith(
-      expect.any(Number),
-      0,
-      0,
-    );
-    expect((engine.applyJoystickTransform as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0]).toBeGreaterThan(0);
+    expect(engine.nudgeSelectedAxis).toHaveBeenLastCalledWith('x', 1);
 
     fireEvent.click(screen.getByRole('button', { name: /nudge \+y/i }));
-    expect((engine.applyJoystickTransform as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1]).toBeGreaterThan(0);
+    expect(engine.nudgeSelectedAxis).toHaveBeenLastCalledWith('y', 1);
 
     fireEvent.click(screen.getByRole('button', { name: /nudge \+z/i }));
-    expect((engine.applyJoystickTransform as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[2]).toBeGreaterThan(0);
+    expect(engine.nudgeSelectedAxis).toHaveBeenLastCalledWith('z', 1);
+
+    // Scale mode D-Pad displays Shrink (-) / Grow (+) instead of duplicate X/Y/Z buttons
+    act(() => {
+      emitSnapshot({ transformMode: 'scale' });
+    });
+    expect(screen.queryByRole('button', { name: /nudge \+x/i })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /shrink \(-\)/i }));
+    expect(engine.nudgeSelectedAxis).toHaveBeenLastCalledWith('x', -1);
+    fireEvent.click(screen.getByRole('button', { name: /grow \(\+\)/i }));
+    expect(engine.nudgeSelectedAxis).toHaveBeenLastCalledWith('x', 1);
+
+    act(() => {
+      emitSnapshot({ transformMode: 'move' });
+    });
 
     // Switch to Rotation Dial
     fireEvent.click(screen.getByRole('tab', { name: /dial/i }));
@@ -373,19 +382,71 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
     expect(engine.setLiquifyStrength).toHaveBeenCalledWith(0.8);
   });
 
-  it('BottomContextDock labels selected 3D light as Light Selected and allows Delete/Clear', () => {
-    const light = makeLight();
+  it('BottomContextDock hides Loft Tension on Revolve guides without loftCurves', () => {
+    const revolveGuide = makeGuide({
+      id: 'guide-revolve',
+      name: 'Revolve 1',
+      type: 'loft',
+      revolveProfile: [
+        [0, 0, 0],
+        [1, 0.5, 0],
+      ],
+    });
     const { engine } = createFinaleMockEngine({
-      lights: [light],
-      selectedLightId: light.id,
+      guides: [revolveGuide],
+      activeGuideId: revolveGuide.id,
       selectedStrokeIds: [],
     });
     detach = useGuratStore.getState().attachEngine(engine);
 
     render(<BottomContextDock />);
+    expect(screen.queryByLabelText(/loft tension/i)).toBeNull();
+  });
+
+  it('BottomContextDock labels selected 3D light as Light Selected, clears active state on disabled modes, and allows Delete/Clear', () => {
+    const light = makeLight();
+    const { engine } = createFinaleMockEngine({
+      lights: [light],
+      selectedLightId: light.id,
+      selectedStrokeIds: [],
+      transformMode: 'rotate',
+    });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    render(<BottomContextDock />);
     expect(screen.getByText(/light selected/i)).toBeTruthy();
+    const rotateBtn = screen.getByRole('button', { name: /^rotate$/i });
+    const scaleBtn = screen.getByRole('button', { name: /^scale$/i });
+    expect((rotateBtn as HTMLButtonElement).disabled).toBe(true);
+    expect((scaleBtn as HTMLButtonElement).disabled).toBe(true);
+    expect(rotateBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(rotateBtn.className).not.toContain('studio-chip-active');
+    expect(scaleBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(scaleBtn.className).not.toContain('studio-chip-active');
     expect(screen.getByRole('button', { name: /delete selection/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /clear selection/i })).toBeTruthy();
+  });
+
+  it('stale engine detach does not cancel a newer engine toast timer', () => {
+    vi.useFakeTimers();
+    const first = createFinaleMockEngine();
+    const second = createFinaleMockEngine();
+
+    const detachFirst = useGuratStore.getState().attachEngine(first.engine);
+    detach = useGuratStore.getState().attachEngine(second.engine);
+
+    act(() => {
+      second.events.emit('toast', { message: 'Video saved' });
+    });
+    expect(useGuratStore.getState().toastMessage).toBe('Video saved');
+
+    detachFirst();
+    expect(useGuratStore.getState().toastMessage).toBe('Video saved');
+
+    act(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(useGuratStore.getState().toastMessage).toBeNull();
   });
 
   it('StageDrawer renders Groups, Resources, and Back tabs with image/model import, DoF, Pixelate, and 3D Lights', async () => {

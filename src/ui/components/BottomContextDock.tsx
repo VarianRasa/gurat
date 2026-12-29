@@ -215,6 +215,18 @@ export function BottomContextDock() {
     };
   }, []);
 
+  const selectionKey = [
+    snapshot.selectedLightId ?? '',
+    snapshot.selectedCanvasId ?? '',
+    snapshot.selectedGuideId ?? '',
+    snapshot.selectedStrokeIds.join(','),
+    snapshot.selectedFillIds.join(','),
+  ].join('|');
+
+  useEffect(() => {
+    setDialAngleDeg(0);
+  }, [selectionKey]);
+
   useEffect(() => {
     if (!hasSelection) {
       finishJoystickSession(padRef.current, activePointerIdRef.current ?? undefined);
@@ -231,6 +243,10 @@ export function BottomContextDock() {
 
   const nudgeStep = (axis: 'x' | 'y' | 'z', sign: -1 | 1) => {
     if (!engine) return;
+    if (typeof engine.nudgeSelectedAxis === 'function') {
+      engine.nudgeSelectedAxis(axis, sign);
+      return;
+    }
     const mode = snapshot.transformMode;
     const mag = mode === 'rotate' ? Math.PI / 12 : mode === 'scale' ? 0.1 : 0.2;
     const step = mag * sign;
@@ -264,7 +280,7 @@ export function BottomContextDock() {
 
   const renderGuideModifierSliders = (guide: GuideData | null) => {
     if (!guide) return null;
-    if (guide.type === 'loft') {
+    if (guide.type === 'loft' && Array.isArray(guide.loftCurves) && guide.loftCurves.length >= 2) {
       const value =
         draftTension?.id === guide.id ? draftTension.value : guide.loftTension ?? 0.5;
       return (
@@ -493,6 +509,7 @@ export function BottomContextDock() {
                     const disabled =
                       (mode.id === 'rotate' && disableRotate) ||
                       (mode.id === 'scale' && disableScale);
+                    const isActive = !disabled && snapshot.transformMode === mode.id;
                     return (
                       <button
                         key={mode.id}
@@ -500,10 +517,10 @@ export function BottomContextDock() {
                         disabled={disabled}
                         onClick={() => engine?.setTransformMode(mode.id)}
                         aria-label={mode.label}
-                        aria-pressed={snapshot.transformMode === mode.id}
+                        aria-pressed={isActive}
                         title={disabled ? `${mode.label} is not available for this selection` : mode.label}
                         className={`studio-chip gap-1.5 px-2.5 ${
-                          snapshot.transformMode === mode.id ? 'studio-chip-active' : ''
+                          isActive ? 'studio-chip-active' : ''
                         }`}
                       >
                         {mode.icon}
@@ -622,60 +639,85 @@ export function BottomContextDock() {
                   />
                 </div>
               ) : effectivePadMode === 'dpad' ? (
-                <div
-                  role="group"
-                  aria-label="RGB X Y Z Directional D-Pad"
-                  className="grid grid-cols-3 gap-1"
-                >
-                  <button
-                    type="button"
-                    aria-label="Nudge -X"
-                    onClick={() => nudgeStep('x', -1)}
-                    className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-x)]/30 bg-[var(--studio-axis-x-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-x)] transition-opacity hover:opacity-85"
+                snapshot.transformMode === 'scale' ? (
+                  <div
+                    role="group"
+                    aria-label="Uniform Scale D-Pad"
+                    className="flex items-center gap-1.5"
                   >
-                    -X
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Nudge +X"
-                    onClick={() => nudgeStep('x', 1)}
-                    className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-x)]/30 bg-[var(--studio-axis-x-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-x)] transition-opacity hover:opacity-85"
+                    <button
+                      type="button"
+                      aria-label="Shrink (-)"
+                      onClick={() => nudgeStep('x', -1)}
+                      className="flex min-h-10 items-center justify-center rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 text-[11.5px] font-semibold text-[var(--studio-fg)] transition-colors hover:bg-[var(--studio-hover)]"
+                    >
+                      Shrink (-)
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Grow (+)"
+                      onClick={() => nudgeStep('x', 1)}
+                      className="flex min-h-10 items-center justify-center rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 text-[11.5px] font-semibold text-[var(--studio-fg)] transition-colors hover:bg-[var(--studio-hover)]"
+                    >
+                      Grow (+)
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    role="group"
+                    aria-label="RGB X Y Z Directional D-Pad"
+                    className="grid grid-cols-3 gap-1"
                   >
-                    +X
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Nudge +Y"
-                    onClick={() => nudgeStep('y', 1)}
-                    className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-y)]/30 bg-[var(--studio-axis-y-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-y)] transition-opacity hover:opacity-85"
-                  >
-                    +Y
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Nudge -Y"
-                    onClick={() => nudgeStep('y', -1)}
-                    className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-y)]/30 bg-[var(--studio-axis-y-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-y)] transition-opacity hover:opacity-85"
-                  >
-                    -Y
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Nudge -Z"
-                    onClick={() => nudgeStep('z', -1)}
-                    className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-z)]/30 bg-[var(--studio-axis-z-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-z)] transition-opacity hover:opacity-85"
-                  >
-                    -Z
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Nudge +Z"
-                    onClick={() => nudgeStep('z', 1)}
-                    className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-z)]/30 bg-[var(--studio-axis-z-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-z)] transition-opacity hover:opacity-85"
-                  >
-                    +Z
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      aria-label="Nudge -X"
+                      onClick={() => nudgeStep('x', -1)}
+                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-x)]/30 bg-[var(--studio-axis-x-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-x)] transition-opacity hover:opacity-85"
+                    >
+                      -X
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Nudge +X"
+                      onClick={() => nudgeStep('x', 1)}
+                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-x)]/30 bg-[var(--studio-axis-x-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-x)] transition-opacity hover:opacity-85"
+                    >
+                      +X
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Nudge +Y"
+                      onClick={() => nudgeStep('y', 1)}
+                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-y)]/30 bg-[var(--studio-axis-y-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-y)] transition-opacity hover:opacity-85"
+                    >
+                      +Y
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Nudge -Y"
+                      onClick={() => nudgeStep('y', -1)}
+                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-y)]/30 bg-[var(--studio-axis-y-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-y)] transition-opacity hover:opacity-85"
+                    >
+                      -Y
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Nudge -Z"
+                      onClick={() => nudgeStep('z', -1)}
+                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-z)]/30 bg-[var(--studio-axis-z-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-z)] transition-opacity hover:opacity-85"
+                    >
+                      -Z
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Nudge +Z"
+                      onClick={() => nudgeStep('z', 1)}
+                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-z)]/30 bg-[var(--studio-axis-z-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-z)] transition-opacity hover:opacity-85"
+                    >
+                      +Z
+                    </button>
+                  </div>
+                )
               ) : (
                 <div
                   ref={dialRef}
@@ -712,7 +754,7 @@ export function BottomContextDock() {
                     const nextAngle = Math.atan2(e.clientY - cy, e.clientX - cx);
                     const delta = normalizeAngleDelta(nextAngle - prevAngle);
                     lastDialAngleRef.current = nextAngle;
-                    setDialAngleDeg((deg) => (deg + (delta * 180) / Math.PI) % 360);
+                    setDialAngleDeg((deg) => (((deg + (delta * 180) / Math.PI) % 360) + 360) % 360);
                     engine?.applyJoystickTransform(0, 0, -delta);
                   }}
                   onPointerUp={(e) => {
@@ -735,7 +777,7 @@ export function BottomContextDock() {
                     <span className="h-3 w-1.5 rounded-full bg-[var(--studio-accent)]" />
                   </div>
                   <span className="pointer-events-none absolute text-[9.5px] font-semibold tabular-nums text-[var(--studio-fg-muted)]">
-                    {Math.round(dialAngleDeg)}°
+                    {((Math.round(dialAngleDeg) % 360) + 360) % 360}°
                   </span>
                 </div>
               )}
@@ -878,9 +920,9 @@ export function BottomContextDock() {
   return (
     <div
       aria-label="3D Guide controls"
-      className="pointer-events-none fixed inset-x-0 bottom-4 z-20 flex flex-wrap items-center justify-center gap-2 px-3 sm:flex-nowrap"
+      className="pointer-events-none fixed inset-x-0 bottom-4 z-20 flex flex-wrap items-center justify-center gap-2 px-3 xl:flex-nowrap"
     >
-      <div className="studio-pill pointer-events-auto relative flex max-w-[calc(100vw-88px)] flex-wrap items-center justify-center gap-0.5 rounded-3xl px-1.5 py-1 sm:max-w-[calc(100vw-24px)] sm:flex-nowrap sm:rounded-full">
+      <div className="studio-pill pointer-events-auto relative flex max-w-[calc(100vw-88px)] flex-wrap items-center justify-center gap-0.5 rounded-3xl px-1.5 py-1 sm:max-w-[calc(100vw-24px)] xl:flex-nowrap xl:rounded-full">
         {/* Draw 3D Guide */}
         <button
           type="button"

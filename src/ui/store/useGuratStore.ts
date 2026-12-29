@@ -110,8 +110,8 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
       unsubSnapshot();
       unsubStrokeStart();
       unsubToast();
-      clearToastTimer();
       if (get().engine === engine) {
+        clearToastTimer();
         set({ engine: null, toastMessage: null });
       }
     };

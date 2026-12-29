@@ -1046,4 +1046,129 @@ describe('GuratEngine Finale Wave 2B + Phase 3 integration', () => {
     expect(closerFillHit).not.toBeNull();
     expect(closerFillHit![2]).toBeCloseTo(2, 3);
   });
+
+  it('auto-switches stale rotate/scale transformMode when selecting or adding lights', () => {
+    const h = createRealHarness();
+    const point = h.lights.createLight('point', [0, 2, 0]);
+    const spot = h.lights.createLight('spot', [2, 3, 0]);
+    const setModeSpy = (h.raw.transformControls as { setMode: ReturnType<typeof vi.fn> }).setMode;
+
+    // Point light forces rotate -> move
+    h.engine.setTransformMode('rotate');
+    setModeSpy.mockClear();
+    h.engine.selectLight(point.id);
+    expect(h.engine.getSnapshot().transformMode).toBe('move');
+    expect(setModeSpy).toHaveBeenCalledWith('translate');
+
+    // Point light forces scale -> move
+    h.engine.setTransformMode('scale');
+    setModeSpy.mockClear();
+    h.engine.selectLight(point.id);
+    expect(h.engine.getSnapshot().transformMode).toBe('move');
+    expect(setModeSpy).toHaveBeenCalledWith('translate');
+
+    // Spot light allows rotate, forces scale -> move
+    h.engine.setTransformMode('rotate');
+    setModeSpy.mockClear();
+    h.engine.selectLight(spot.id);
+    expect(h.engine.getSnapshot().transformMode).toBe('rotate');
+
+    h.engine.setTransformMode('scale');
+    setModeSpy.mockClear();
+    h.engine.selectLight(spot.id);
+    expect(h.engine.getSnapshot().transformMode).toBe('move');
+    expect(setModeSpy).toHaveBeenCalledWith('translate');
+
+    // Adding a point light while in scale mode also resets to move
+    h.engine.selectLight(null);
+    h.engine.setTransformMode('scale');
+    setModeSpy.mockClear();
+    h.engine.addSceneLight('point');
+    expect(h.engine.getSnapshot().transformMode).toBe('move');
+    expect(setModeSpy).toHaveBeenCalledWith('translate');
+  });
+
+  it('nudgeSelectedAxis moves, rotates, and scales strictly along world axes with single atomic undo', () => {
+    const h = createRealHarness();
+    // Angled camera so camera basis differs from world X/Y/Z
+    h.camera.position.set(5, 3, 5);
+    h.camera.lookAt(0, 0, 0);
+    h.camera.updateMatrixWorld(true);
+
+    // 1. Stroke move along world X, Y, Z + atomic undo
+    const stroke = makeStroke('nudge-s1', 0, 0);
+    h.strokes.set(stroke.id, stroke);
+    h.tools.setSelection([stroke.id]);
+    h.engine.setTransformMode('move');
+
+    const startX = stroke.points[0].position[0];
+    const startY = stroke.points[0].position[1];
+    const startZ = stroke.points[0].position[2];
+
+    expect(h.engine.nudgeSelectedAxis('x', 1)).toBe(true);
+    const afterX = h.strokes.get(stroke.id)!.points[0].position;
+    expect(afterX[0]).toBeCloseTo(startX + 0.2, 5);
+    expect(afterX[1]).toBeCloseTo(startY, 5);
+    expect(afterX[2]).toBeCloseTo(startZ, 5);
+
+    expect(h.engine.nudgeSelectedAxis('y', 1)).toBe(true);
+    const afterY = h.strokes.get(stroke.id)!.points[0].position;
+    expect(afterY[0]).toBeCloseTo(startX + 0.2, 5);
+    expect(afterY[1]).toBeCloseTo(startY + 0.2, 5);
+    expect(afterY[2]).toBeCloseTo(startZ, 5);
+
+    expect(h.engine.nudgeSelectedAxis('z', -1)).toBe(true);
+    const afterZ = h.strokes.get(stroke.id)!.points[0].position;
+    expect(afterZ[0]).toBeCloseTo(startX + 0.2, 5);
+    expect(afterZ[1]).toBeCloseTo(startY + 0.2, 5);
+    expect(afterZ[2]).toBeCloseTo(startZ - 0.2, 5);
+
+    h.engine.undo();
+    const afterUndoZ = h.strokes.get(stroke.id)!.points[0].position;
+    expect(afterUndoZ[0]).toBeCloseTo(startX + 0.2, 5);
+    expect(afterUndoZ[1]).toBeCloseTo(startY + 0.2, 5);
+    expect(afterUndoZ[2]).toBeCloseTo(startZ, 5);
+
+    // 2. Canvas world-axis rotation uses quaternion pre-multiplication (not naive Euler add)
+    const canvas = h.canvases.createViewAlignedCanvas(h.camera, new THREE.Vector3(0, 0, 0));
+    h.canvases.transformCanvas(canvas.id, [0, 0, 0], [0, Math.PI / 2, 0], [1, 1, 1]);
+    h.engine.selectCanvasForTransform(canvas.id);
+    h.engine.setTransformMode('rotate');
+
+    const beforeQuat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(0, Math.PI / 2, 0, 'XYZ'),
+    );
+    const stepQuat = new THREE.Quaternion().setFromAxisAngle(
+      new THREE.Vector3(1, 0, 0),
+      Math.PI / 12,
+    );
+    const expectedQuat = stepQuat.clone().multiply(beforeQuat);
+
+    expect(h.engine.nudgeSelectedAxis('x', 1)).toBe(true);
+    const rotated = h.canvases.getCanvas(canvas.id)!.rotation;
+    const actualQuat = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(rotated[0], rotated[1], rotated[2], 'XYZ'),
+    );
+    expect(Math.abs(actualQuat.dot(expectedQuat))).toBeCloseTo(1, 5);
+
+    // 3. Uniform scale step
+    h.engine.setTransformMode('scale');
+    expect(h.engine.nudgeSelectedAxis('x', 1)).toBe(true);
+    expect(h.canvases.getCanvas(canvas.id)!.scale[0]).toBeCloseTo(1.1, 5);
+    expect(h.canvases.getCanvas(canvas.id)!.scale[1]).toBeCloseTo(1.1, 5);
+    expect(h.canvases.getCanvas(canvas.id)!.scale[2]).toBeCloseTo(1.1, 5);
+
+    expect(h.engine.nudgeSelectedAxis('x', -1)).toBe(true);
+    expect(h.canvases.getCanvas(canvas.id)!.scale[0]).toBeCloseTo(1, 5);
+
+    // 4. Point light world-axis move + blocks rotate/scale
+    const point = h.lights.createLight('point', [1, 2, 3]);
+    h.engine.selectLight(point.id);
+    expect(h.engine.nudgeSelectedAxis('z', 1)).toBe(true);
+    expect(h.lights.getLight(point.id)!.position).toEqual([1, 2, 3.2]);
+    h.raw.transformMode = 'rotate';
+    expect(h.engine.nudgeSelectedAxis('x', 1)).toBe(false);
+    h.raw.transformMode = 'scale';
+    expect(h.engine.nudgeSelectedAxis('x', 1)).toBe(false);
+  });
 });
