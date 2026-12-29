@@ -1162,5 +1162,49 @@ describe('UniversalInputManager', () => {
         expect.objectContaining({ clientX: 185, clientY: 210, pressure: 0 }),
       );
     });
+
+    it('ignores Space keydown on buttons and inside open dialogs without preventDefault or orbit mode', () => {
+      manager.attach();
+
+      const button = document.createElement('button');
+      const innerSpan = document.createElement('span');
+      button.appendChild(innerSpan);
+      document.body.appendChild(button);
+
+      const dialog = document.createElement('div');
+      dialog.setAttribute('role', 'dialog');
+      const dialogChild = document.createElement('div');
+      dialog.appendChild(dialogChild);
+      document.body.appendChild(dialog);
+
+      try {
+        for (const target of [button, innerSpan, dialog, dialogChild]) {
+          const spaceEvent = new KeyboardEvent('keydown', {
+            code: 'Space',
+            bubbles: true,
+            cancelable: true,
+          });
+          target.dispatchEvent(spaceEvent);
+          expect(spaceEvent.defaultPrevented).toBe(false);
+
+          // Left-drag must still draw instead of entering Space-orbit mode.
+          el.dispatchEvent(
+            makePointerEvent('pointerdown', { pointerId: 1, button: 0, clientX: 10, clientY: 10 }),
+          );
+          el.dispatchEvent(
+            makePointerEvent('pointermove', { pointerId: 1, clientX: 25, clientY: 20 }),
+          );
+          el.dispatchEvent(
+            makePointerEvent('pointerup', { pointerId: 1, button: 0, clientX: 25, clientY: 20 }),
+          );
+        }
+
+        expect(callbacks.onOrbit).not.toHaveBeenCalled();
+        expect(callbacks.onDrawStart).toHaveBeenCalledTimes(4);
+      } finally {
+        button.remove();
+        dialog.remove();
+      }
+    });
   });
 });

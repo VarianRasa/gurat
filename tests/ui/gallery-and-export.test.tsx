@@ -614,4 +614,44 @@ describe('App assembly, persistence & shortcuts', () => {
     expect(screen.queryByText('Saved')).toBeNull();
     saveSpy.mockRestore();
   });
+
+  it('preserves an existing local sketch and assigns a new unique ID when importing a colliding .gurat file', async () => {
+    const seedStore = new ProjectStore('gurat-db');
+    const existing = createDefaultProject('shared-id-1', 'Local Original');
+    existing.updatedAt = 2_000;
+    await seedStore.saveProject(existing, null);
+    seedStore.close();
+
+    const importedColliding = createDefaultProject('shared-id-1', 'Imported Copy');
+    importedColliding.updatedAt = 1_000;
+    const openSpy = vi
+      .spyOn(ProjectStore.prototype, 'openProjectFromDisk')
+      .mockResolvedValue({ ok: true, project: importedColliding });
+
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByText('Local Original')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /open project gallery/i }));
+    fireEvent.click(screen.getByRole('button', { name: /import \.gurat/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Imported Copy')).toBeTruthy();
+    });
+
+    const checkStore = new ProjectStore('gurat-db');
+    const allProjects = await checkStore.listProjects();
+    const preserved = await checkStore.loadProject('shared-id-1');
+    checkStore.close();
+
+    expect(preserved).not.toBeNull();
+    expect(preserved?.name).toBe('Local Original');
+    expect(allProjects).toHaveLength(2);
+    const importedSummary = allProjects.find((p) => p.name === 'Imported Copy');
+    expect(importedSummary).toBeDefined();
+    expect(importedSummary?.id).not.toBe('shared-id-1');
+
+    openSpy.mockRestore();
+  });
 });

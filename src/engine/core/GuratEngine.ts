@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import {
+  TransformControls,
+  type TransformControlsMode,
+} from 'three/examples/jsm/controls/TransformControls.js';
 import { getBrushPreset } from '../brushes/BrushPresets';
 import { BrushTextureFactory } from '../brushes/BrushTextureFactory';
 import {
@@ -111,8 +115,23 @@ const _boxSize = new THREE.Vector3();
 const _baseQuat = new THREE.Quaternion();
 const _eulerQuat = new THREE.Quaternion();
 const _euler = new THREE.Euler(0, 0, 0, 'XYZ');
+const _gizmoQuatInv = new THREE.Quaternion();
+const _gizmoDeltaQuat = new THREE.Quaternion();
+const _gizmoEuler = new THREE.Euler(0, 0, 0, 'XYZ');
 const _xAxis = new THREE.Vector3(1, 0, 0);
 const _yAxis = new THREE.Vector3(0, 1, 0);
+
+function toTransformControlsMode(mode: TransformMode): TransformControlsMode {
+  if (mode === 'rotate') return 'rotate';
+  if (mode === 'scale') return 'scale';
+  return 'translate';
+}
+
+function safeGizmoScale(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  const sign = value < 0 ? -1 : 1;
+  return sign * clamp(Math.abs(value), 0.05, 20);
+}
 
 function cloneVec3(v: Vec3): Vec3 {
   return [v[0], v[1], v[2]];
@@ -294,7 +313,9 @@ export class GuratEngine {
   private readonly selectionTintMat: THREE.MeshBasicMaterial;
   private readonly selectionBoxLines: THREE.LineSegments;
   private readonly selectionBoxTint: THREE.Mesh;
-  private readonly axisGizmo = new THREE.AxesHelper(1.25);
+  private readonly gizmoProxy = new THREE.Object3D();
+  private readonly transformControls: TransformControls;
+  private readonly transformControlsHelper: THREE.Object3D;
 
   private projectId = 'default';
   private projectName = 'Untitled Sketch';
@@ -327,6 +348,15 @@ export class GuratEngine {
   private joystickRotateAccum: Vec3 = [0, 0, 0];
   private joystickScaleAccum = 1;
   private activeGuideTransform: ActiveGuideTransformSession | null = null;
+  private gizmoDragging = false;
+  private readonly gizmoDragStartPos = new THREE.Vector3();
+  private readonly gizmoDragStartQuat = new THREE.Quaternion();
+  private readonly gizmoDragStartScale = new THREE.Vector3(1, 1, 1);
+  private gizmoDragGuideStart: ActiveGuideTransformSession | null = null;
+
+  private readonly onGizmoDraggingChanged = (event: { value: unknown }): void =>
+    this.handleGizmoDraggingChanged(Boolean(event.value));
+  private readonly onGizmoObjectChange = (): void => this.handleGizmoObjectChange();
 
   private resizeObserver: ResizeObserver | null = null;
   private rafId: number | null = null;
@@ -494,15 +524,27 @@ export class GuratEngine {
     this.selectionBoxLines.renderOrder = 20;
     this.selectionBoxTint = new THREE.Mesh(this.selectionBoxGeo, this.selectionTintMat);
     this.selectionBoxTint.renderOrder = 19;
-    this.axisGizmo.visible = false;
-    this.axisGizmo.renderOrder = 21;
-    this.selectionOverlay.add(this.selectionBoxTint, this.selectionBoxLines, this.axisGizmo);
+    this.selectionOverlay.add(this.selectionBoxTint, this.selectionBoxLines);
+
+    // Interactive TransformControls attached to a world-aligned proxy inside overlaysRoot
+    // so exports/thumbnails hide it automatically. Register before UniversalInputManager
+    // so gizmo pointerdown sets dragging-changed before input routing sees the event.
+    this.gizmoProxy.name = 'gurat-gizmo-proxy';
+    this.transformControls = new TransformControls(this.cameraRig.camera, this.renderer.domElement);
+    this.transformControls.enabled = false;
+    this.transformControls.setMode(toTransformControlsMode(this.transformMode));
+    this.transformControls.addEventListener('dragging-changed', this.onGizmoDraggingChanged);
+    this.transformControls.addEventListener('objectChange', this.onGizmoObjectChange);
+    this.transformControlsHelper = this.transformControls.getHelper();
+    this.transformControlsHelper.name = 'gurat-transform-controls';
 
     this.overlaysRoot.add(
       this.primaryPreviewMesh,
       this.mirrorPreviewMesh,
       this.guidePreviewLine,
       this.selectionOverlay,
+      this.gizmoProxy,
+      this.transformControlsHelper,
     );
     this.scene.add(this.overlaysRoot);
 
@@ -595,6 +637,7 @@ export class GuratEngine {
   setTool(tool: ToolId): void {
     this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
+    this.tools.commitEraseSession();
     this.isDrawingGuide = false;
     this.tools.setTool(tool);
     this.updateSelectionOverlay();
@@ -1047,6 +1090,8 @@ export class GuratEngine {
       this.endJoystickTransform();
     }
     this.transformMode = mode;
+    this.transformControls.setMode(toTransformControlsMode(mode));
+    this.updateSelectionOverlay();
     this.emitSnapshot();
   }
 
@@ -1160,34 +1205,7 @@ export class GuratEngine {
     if (this.activeGuideTransform) {
       const { id, before } = this.activeGuideTransform;
       this.activeGuideTransform = null;
-      const current = this.guides.getGuide(id);
-      if (!current) return;
-
-      const after = {
-        position: cloneVec3(current.position),
-        rotation: cloneVec3(current.rotation),
-        scale: cloneVec3(current.scale),
-      };
-      const changed =
-        !vec3Close(before.position, after.position) ||
-        !vec3Close(before.rotation, after.rotation) ||
-        !vec3Close(before.scale, after.scale);
-
-      if (changed) {
-        this.history.pushExecuted({
-          label: `Transform Guide (${this.transformMode})`,
-          execute: () => {
-            this.guides.transformGuide(id, after.position, after.rotation, after.scale);
-            this.updateSelectionOverlay();
-          },
-          undo: () => {
-            this.guides.transformGuide(id, before.position, before.rotation, before.scale);
-            this.updateSelectionOverlay();
-          },
-        });
-        this.emitSnapshot();
-        this.events.emit('mutated', undefined);
-      }
+      this.commitGuideTransformSession(id, before);
       return;
     }
 
@@ -1261,6 +1279,7 @@ export class GuratEngine {
   undo(): void {
     this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
+    this.tools.commitEraseSession();
     if (!this.history.undo()) return;
     this.pruneSelection();
     this.syncStrokeVisibility();
@@ -1273,6 +1292,7 @@ export class GuratEngine {
   redo(): void {
     this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
+    this.tools.commitEraseSession();
     if (!this.history.redo()) return;
     this.pruneSelection();
     this.syncStrokeVisibility();
@@ -1347,6 +1367,7 @@ export class GuratEngine {
   hydrateProject(project: GuratProject): void {
     this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
+    this.tools.commitEraseSession();
     this.isDrawingGuide = false;
     this.selectedGuideId = null;
     this.tools.clearClipboard();
@@ -1398,6 +1419,12 @@ export class GuratEngine {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
 
+    this.transformControls.removeEventListener('dragging-changed', this.onGizmoDraggingChanged);
+    this.transformControls.removeEventListener('objectChange', this.onGizmoObjectChange);
+    this.transformControls.detach();
+    this.transformControls.dispose();
+    this.overlaysRoot.remove(this.transformControlsHelper, this.gizmoProxy);
+
     this.input.detach();
 
     for (const mesh of this.strokeMeshes.values()) {
@@ -1416,7 +1443,6 @@ export class GuratEngine {
     this.selectionEdgesGeo.dispose();
     this.selectionEdgesMat.dispose();
     this.selectionTintMat.dispose();
-    this.axisGizmo.dispose();
 
     this.shadowPlaneGeo.dispose();
     this.shadowPlaneMat.dispose();
@@ -1460,6 +1486,7 @@ export class GuratEngine {
     } else if (tool === 'shape') {
       this.beginShapeDraw(sample);
     } else if (tool === 'erase' || tool === 'vacuum') {
+      this.tools.beginEraseSession();
       this.applyEraseOrVacuum(sample, tool);
     } else if (tool === 'select') {
       this.handleSelectAt(sample);
@@ -1497,6 +1524,10 @@ export class GuratEngine {
       this.endStrokeDraw();
     } else if (tool === 'shape') {
       this.endShapeDraw(sample);
+    } else if (tool === 'erase' || tool === 'vacuum') {
+      if (this.tools.commitEraseSession()) {
+        this.emitSnapshot();
+      }
     }
   }
 
@@ -1765,13 +1796,17 @@ export class GuratEngine {
   }
 
   private applyEraseOrVacuum(sample: DrawPointerSample, tool: 'erase' | 'vacuum'): void {
-    const worldPt = this.resolveEraseWorldPoint(sample);
-    if (!worldPt) return;
-    const radius = Math.max(this.brushSize * 1.8, 0.12);
+    const resolved = this.resolveEraseHit(sample);
+    if (!resolved) return;
+    const baseRadius = Math.max(this.brushSize * 1.8, 0.12);
+    const effectiveRadius =
+      resolved.hitStroke !== null
+        ? Math.max(baseRadius, resolved.hitStroke.size * 1.25)
+        : baseRadius;
     const changed =
       tool === 'erase'
-        ? this.tools.applyEraseAt(worldPt, radius)
-        : this.tools.applyVacuumAt(worldPt, radius);
+        ? this.tools.applyEraseAt(resolved.worldPt, effectiveRadius)
+        : this.tools.applyVacuumAt(resolved.worldPt, effectiveRadius);
 
     if (changed) {
       this.updateSelectionOverlay();
@@ -1780,11 +1815,18 @@ export class GuratEngine {
     }
   }
 
-  private resolveEraseWorldPoint(sample: DrawPointerSample): Vec3 | null {
+  private resolveEraseHit(
+    sample: DrawPointerSample,
+  ): { worldPt: Vec3; hitStroke: StrokeData | null } | null {
     const ray = this.sampleToRay(sample.clientX, sample.clientY);
     const strokeHit = this.pickAccessibleStrokeMesh(ray);
     if (strokeHit) {
-      return [strokeHit.point.x, strokeHit.point.y, strokeHit.point.z];
+      const hitId = strokeHit.object.userData.strokeId as string | undefined;
+      const hitStroke = hitId ? this.strokes.get(hitId) ?? null : null;
+      return {
+        worldPt: [strokeHit.point.x, strokeHit.point.y, strokeHit.point.z],
+        hitStroke,
+      };
     }
 
     const fallback = this.guides.raycastSurface(
@@ -1794,7 +1836,7 @@ export class GuratEngine {
       false,
       null,
     );
-    return fallback ? fallback.position : null;
+    return fallback ? { worldPt: fallback.position, hitStroke: null } : null;
   }
 
   private handleSelectAt(sample: DrawPointerSample): void {
@@ -1944,7 +1986,169 @@ export class GuratEngine {
     this.guidePreviewLine.visible = count >= 2;
   }
 
+  private handleGizmoDraggingChanged(dragging: boolean): void {
+    if (this.disposed) return;
+
+    if (dragging) {
+      this.gizmoDragging = true;
+      this.input.setExternalDragActive(true);
+      this.gizmoDragStartPos.copy(this.gizmoProxy.position);
+      this.gizmoDragStartQuat.copy(this.gizmoProxy.quaternion);
+      this.gizmoDragStartScale.copy(this.gizmoProxy.scale);
+
+      if (this.selectedGuideId !== null) {
+        const guide = this.guides.getGuide(this.selectedGuideId);
+        this.gizmoDragGuideStart = guide
+          ? {
+              id: guide.id,
+              before: {
+                position: cloneVec3(guide.position),
+                rotation: cloneVec3(guide.rotation),
+                scale: cloneVec3(guide.scale),
+              },
+            }
+          : null;
+      } else {
+        this.gizmoDragGuideStart = null;
+        this.tools.beginTransformSession();
+      }
+      return;
+    }
+
+    if (!this.gizmoDragging) return;
+    this.gizmoDragging = false;
+    this.input.setExternalDragActive(false);
+
+    if (this.gizmoDragGuideStart) {
+      const { id, before } = this.gizmoDragGuideStart;
+      this.gizmoDragGuideStart = null;
+      this.commitGuideTransformSession(id, before);
+    } else if (this.tools.commitTransformSession(`Transform Selected (${this.transformMode})`)) {
+      this.emitSnapshot();
+      this.events.emit('mutated', undefined);
+    }
+    this.updateSelectionOverlay();
+  }
+
+  private handleGizmoObjectChange(): void {
+    if (this.disposed || !this.gizmoDragging) return;
+
+    const startPos = this.gizmoDragStartPos;
+    const startPivot: Vec3 = [startPos.x, startPos.y, startPos.z];
+
+    let delta: Vec3;
+    let deltaQuat: THREE.Quaternion | null = null;
+    if (this.transformMode === 'move') {
+      delta = [
+        this.gizmoProxy.position.x - startPos.x,
+        this.gizmoProxy.position.y - startPos.y,
+        this.gizmoProxy.position.z - startPos.z,
+      ];
+    } else if (this.transformMode === 'rotate') {
+      _gizmoQuatInv.copy(this.gizmoDragStartQuat).invert();
+      deltaQuat = _gizmoDeltaQuat.copy(this.gizmoProxy.quaternion).multiply(_gizmoQuatInv);
+      _gizmoEuler.setFromQuaternion(deltaQuat, 'XYZ');
+      delta = [_gizmoEuler.x, _gizmoEuler.y, _gizmoEuler.z];
+    } else {
+      delta = [
+        safeGizmoScale(this.gizmoProxy.scale.x / (this.gizmoDragStartScale.x || 1)),
+        safeGizmoScale(this.gizmoProxy.scale.y / (this.gizmoDragStartScale.y || 1)),
+        safeGizmoScale(this.gizmoProxy.scale.z / (this.gizmoDragStartScale.z || 1)),
+      ];
+    }
+
+    if (this.gizmoDragGuideStart) {
+      const { id, before } = this.gizmoDragGuideStart;
+      if (this.transformMode === 'move') {
+        this.guides.transformGuide(
+          id,
+          [
+            before.position[0] + delta[0],
+            before.position[1] + delta[1],
+            before.position[2] + delta[2],
+          ],
+          before.rotation,
+          before.scale,
+        );
+      } else if (this.transformMode === 'rotate' && deltaQuat) {
+        _euler.set(before.rotation[0], before.rotation[1], before.rotation[2], 'XYZ');
+        _baseQuat.setFromEuler(_euler);
+        _eulerQuat.copy(deltaQuat).multiply(_baseQuat);
+        _euler.setFromQuaternion(_eulerQuat, 'XYZ');
+        this.guides.transformGuide(
+          id,
+          before.position,
+          [_euler.x, _euler.y, _euler.z],
+          before.scale,
+        );
+      } else {
+        this.guides.transformGuide(
+          id,
+          before.position,
+          before.rotation,
+          [
+            before.scale[0] * delta[0],
+            before.scale[1] * delta[1],
+            before.scale[2] * delta[2],
+          ],
+        );
+      }
+      this.updateSelectionOverlay();
+      return;
+    }
+
+    this.tools.previewTransformSelected(this.transformMode, delta, startPivot);
+    this.updateSelectionOverlay();
+  }
+
+  private commitGuideTransformSession(
+    id: string,
+    before: ActiveGuideTransformSession['before'],
+  ): void {
+    const current = this.guides.getGuide(id);
+    if (!current) return;
+
+    const after = {
+      position: cloneVec3(current.position),
+      rotation: cloneVec3(current.rotation),
+      scale: cloneVec3(current.scale),
+    };
+    const changed =
+      !vec3Close(before.position, after.position) ||
+      !vec3Close(before.rotation, after.rotation) ||
+      !vec3Close(before.scale, after.scale);
+
+    if (changed) {
+      this.history.pushExecuted({
+        label: `Transform Guide (${this.transformMode})`,
+        execute: () => {
+          this.guides.transformGuide(id, after.position, after.rotation, after.scale);
+          this.updateSelectionOverlay();
+        },
+        undo: () => {
+          this.guides.transformGuide(id, before.position, before.rotation, before.scale);
+          this.updateSelectionOverlay();
+        },
+      });
+      this.emitSnapshot();
+      this.events.emit('mutated', undefined);
+    }
+  }
+
   private cancelActiveJoystickTransform(): void {
+    if (this.gizmoDragging) {
+      this.gizmoDragging = false;
+      this.input.setExternalDragActive(false);
+      if (this.gizmoDragGuideStart) {
+        const { id, before } = this.gizmoDragGuideStart;
+        this.gizmoDragGuideStart = null;
+        if (this.guides.getGuide(id)) {
+          this.guides.transformGuide(id, before.position, before.rotation, before.scale);
+        }
+      }
+      this.transformControls.reset();
+      this.transformControls.pointerUp(null);
+    }
     if (this.activeGuideTransform) {
       const { id, before } = this.activeGuideTransform;
       this.activeGuideTransform = null;
@@ -2115,7 +2319,10 @@ export class GuratEngine {
 
     if (!hasBounds) {
       this.selectionOverlay.visible = false;
-      this.axisGizmo.visible = false;
+      this.transformControls.enabled = false;
+      if (this.transformControls.object !== undefined) {
+        this.transformControls.detach();
+      }
       return;
     }
 
@@ -2131,9 +2338,22 @@ export class GuratEngine {
     this.selectionBoxTint.position.copy(_boxCenter);
     this.selectionBoxTint.scale.set(sx, sy, sz);
 
-    this.axisGizmo.visible = this.showGizmo;
     if (this.showGizmo) {
-      this.axisGizmo.position.copy(_boxCenter);
+      this.transformControls.setMode(toTransformControlsMode(this.transformMode));
+      if (!this.gizmoDragging) {
+        this.gizmoProxy.position.copy(_boxCenter);
+        this.gizmoProxy.quaternion.identity();
+        this.gizmoProxy.scale.set(1, 1, 1);
+      }
+      this.transformControls.enabled = true;
+      if (this.transformControls.object !== this.gizmoProxy) {
+        this.transformControls.attach(this.gizmoProxy);
+      }
+    } else {
+      this.transformControls.enabled = false;
+      if (this.transformControls.object !== undefined) {
+        this.transformControls.detach();
+      }
     }
     this.selectionOverlay.visible = true;
   }

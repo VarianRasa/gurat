@@ -77,10 +77,13 @@ function getEventTimestamp(e: PointerEvent): number {
     : Date.now();
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+const SPACE_IGNORED_SELECTOR =
+  'input, textarea, select, [contenteditable="true"], [contenteditable=""], button, a, [role="button"], [role="switch"], [role="tab"], [role="menuitem"], [role="slider"], [role="dialog"]';
+
+function shouldIgnoreSpaceTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  return target.closest(SPACE_IGNORED_SELECTOR) !== null;
 }
 
 function toDrawSample(e: PointerEvent, pointerType: PointerKind): DrawPointerSample {
@@ -115,6 +118,7 @@ export class UniversalInputManager {
   private touchOrbitMode = false;
   private stylusMode = false;
   private spaceHeld = false;
+  private externalDragActive = false;
   private attached = false;
   private previousTouchAction = '';
 
@@ -149,7 +153,7 @@ export class UniversalInputManager {
     e.preventDefault();
   };
   private readonly onKeyDownBound = (e: KeyboardEvent): void => {
-    if (e.code !== 'Space' || isEditableTarget(e.target)) return;
+    if (e.code !== 'Space' || shouldIgnoreSpaceTarget(e.target)) return;
     e.preventDefault();
     this.setSpaceHeld(true);
   };
@@ -190,6 +194,15 @@ export class UniversalInputManager {
     this.spaceHeld = held;
   }
 
+  setExternalDragActive(active: boolean): void {
+    this.externalDragActive = active;
+    if (active) {
+      this.activeMouseAction = null;
+      this.activePenAction = null;
+      this.cancelTouchState(false);
+    }
+  }
+
   attach(): void {
     if (this.attached) return;
     this.attached = true;
@@ -220,6 +233,7 @@ export class UniversalInputManager {
     this.activePenAction = null;
     this.penInContact = false;
     this.spaceHeld = false;
+    this.externalDragActive = false;
 
     if (!this.attached) return;
     this.attached = false;
@@ -240,6 +254,7 @@ export class UniversalInputManager {
   }
 
   handlePointerDown(e: PointerEvent): void {
+    if (this.externalDragActive) return;
     const pointerType = normalizePointerType(e.pointerType);
     const timestamp = getEventTimestamp(e);
 
@@ -338,6 +353,7 @@ export class UniversalInputManager {
   }
 
   handlePointerMove(e: PointerEvent): void {
+    if (this.externalDragActive) return;
     const pointerType = normalizePointerType(e.pointerType);
     const timestamp = getEventTimestamp(e);
 
@@ -604,6 +620,7 @@ export class UniversalInputManager {
     if (typeof e.preventDefault === 'function') {
       e.preventDefault();
     }
+    if (this.externalDragActive) return;
 
     if (this.navigationMode === 'mouse') {
       this.callbacks.onZoom(e.deltaY);
@@ -734,6 +751,7 @@ export class UniversalInputManager {
 
   private resetActiveStateOnBlur(): void {
     this.spaceHeld = false;
+    this.externalDragActive = false;
     this.penInContact = false;
 
     if (this.activeMouseAction) {

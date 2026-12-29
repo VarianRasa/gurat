@@ -550,4 +550,72 @@ describe('ToolController', () => {
     expect(controller.pasteClipboard()).toEqual([]);
     expect(strokes.size).toBe(1);
   });
+
+  it('batches multiple erase and vacuum steps inside beginEraseSession/commitEraseSession into a single Undo command', () => {
+    const { controller, history, strokes } = createHarness();
+    const s1 = makeLineStroke('s1', [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    const s2 = makeLineStroke('s2', [0, 1, 2, 3, 4], { y: 2 });
+    strokes.set(s1.id, s1);
+    strokes.set(s2.id, s2);
+    controller.setSelection(['s1', 's2']);
+
+    const undoBefore = history.getUndoCount();
+    controller.beginEraseSession();
+    // Split s1 into two segments
+    expect(controller.applyEraseAt([5, 0, 0], 1.2)).toBe(true);
+    expect(strokes.size).toBe(3);
+    // Split the left segment of s1 a second time (same root id)
+    expect(controller.applyEraseAt([2, 0, 0], 0.5)).toBe(true);
+    // Vacuum s2 in the same swipe
+    expect(controller.applyVacuumAt([2, 2, 0], 0.5)).toBe(true);
+    expect(strokes.has('s2')).toBe(false);
+    // No history entry pushed until commit
+    expect(history.getUndoCount()).toBe(undoBefore);
+
+    expect(controller.commitEraseSession()).toBe(true);
+    expect(history.getUndoCount()).toBe(undoBefore + 1);
+
+    const postSwipeIds = Array.from(strokes.keys()).sort();
+    // Single undo restores original untouched s1 and s2 plus selection cleanly
+    expect(history.undo()).toBe(true);
+    expect(Array.from(strokes.keys()).sort()).toEqual(['s1', 's2']);
+    expect(strokes.get('s1')!.points).toHaveLength(11);
+    expect(strokes.get('s2')!.points).toHaveLength(5);
+    expect(controller.getSelection()).toEqual(['s1', 's2']);
+
+    // Redo reapplies the entire swipe atomically
+    expect(history.redo()).toBe(true);
+    expect(Array.from(strokes.keys()).sort()).toEqual(postSwipeIds);
+    expect(strokes.has('s2')).toBe(false);
+
+    // Empty session commits nothing
+    const undoAfter = history.getUndoCount();
+    controller.beginEraseSession();
+    expect(controller.applyEraseAt([100, 100, 100], 0.5)).toBe(false);
+    expect(controller.commitEraseSession()).toBe(false);
+    expect(history.getUndoCount()).toBe(undoAfter);
+  });
+
+  it('falls back to activeGroupId when duplicating or pasting strokes whose source group is locked or hidden', () => {
+    const { controller, stage, strokes } = createHarness();
+    const g2 = stage.createGroup('Source');
+    const source = makeLineStroke('src-1', [0, 1, 2], { groupId: g2.id });
+    strokes.set(source.id, source);
+    controller.setSelection(['src-1']);
+    expect(controller.copySelected()).toBe(1);
+
+    // Lock source group and switch active group to group-1
+    stage.setGroupLocked(g2.id, true);
+    stage.setActiveGroup('group-1');
+    const pasted = controller.pasteClipboard([1, 0, 0]);
+    expect(pasted).toHaveLength(1);
+    expect(pasted[0].groupId).toBe('group-1');
+
+    // Also test hidden group fallback
+    stage.setGroupLocked(g2.id, false);
+    stage.setGroupVisibility(g2.id, false);
+    const pastedHidden = controller.pasteClipboard([2, 0, 0]);
+    expect(pastedHidden).toHaveLength(1);
+    expect(pastedHidden[0].groupId).toBe('group-1');
+  });
 });

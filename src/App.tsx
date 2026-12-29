@@ -235,12 +235,15 @@ export default function App() {
       window.removeEventListener('pagehide', onPageHide);
 
       if (hadPending) {
-        void store.flushAutoSave().finally(() => {
-          store.close();
-          if (projectStoreRef.current === store) {
-            projectStoreRef.current = null;
-          }
-        });
+        void store
+          .flushAutoSave()
+          .finally(() => {
+            store.close();
+            if (projectStoreRef.current === store) {
+              projectStoreRef.current = null;
+            }
+          })
+          .catch(() => {});
       } else {
         store.close();
         if (projectStoreRef.current === store) {
@@ -462,8 +465,21 @@ export default function App() {
         return;
       }
 
-      const imported = { ...result.project, updatedAt: Date.now() };
+      let imported = { ...result.project, updatedAt: Date.now() };
       if (storageAvailableRef.current) {
+        try {
+          const existingProjects = await store.listProjects();
+          const existingIds = new Set(existingProjects.map((project) => project.id));
+          if (existingIds.has(imported.id)) {
+            let freshId = createProjectId();
+            while (existingIds.has(freshId)) {
+              freshId = createProjectId();
+            }
+            imported = { ...imported, id: freshId };
+          }
+        } catch {
+          // Proceed to saveProject so real storage failures surface through the error banner below.
+        }
         try {
           await store.saveProject(imported, null);
         } catch (err) {

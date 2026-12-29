@@ -688,6 +688,46 @@ describe('ProjectStore', () => {
     const corruptOpened = await store.openProjectFromDisk();
     expect(corruptOpened).not.toBeNull();
     expect(corruptOpened?.ok).toBe(false);
+
+    // Opening a file whose ID already exists in IndexedDB must not clobber the existing handle.
+    const existingProj = createDefaultProject('existing-handle-id', 'Local Original');
+    await store.saveProject(existingProj);
+    const origWrites: string[] = [];
+    const origHandle = {
+      name: 'original.gurat',
+      getFile: vi.fn(),
+      createWritable: vi.fn(async () => ({
+        write: async (data: string) => {
+          origWrites.push(data);
+        },
+        close: vi.fn(async () => {}),
+      })),
+    };
+    showSaveFilePicker.mockResolvedValueOnce(origHandle);
+    expect(await store.saveProjectToDisk(existingProj)).toBe(true);
+    expect(origWrites).toHaveLength(1);
+
+    const impWrites: string[] = [];
+    const collidingHandle = {
+      name: 'imported.gurat',
+      getFile: vi.fn(async () => ({
+        text: async () => serializeGuratProject(createDefaultProject('existing-handle-id', 'Imported Copy')),
+      })),
+      createWritable: vi.fn(async () => ({
+        write: async (data: string) => {
+          impWrites.push(data);
+        },
+        close: vi.fn(async () => {}),
+      })),
+    };
+    showOpenFilePicker.mockResolvedValueOnce([collidingHandle]);
+    const collidingOpened = await store.openProjectFromDisk();
+    expect(collidingOpened?.ok).toBe(true);
+
+    // Saving the existing local project must still write to origHandle, not collidingHandle.
+    expect(await store.saveProjectToDisk(existingProj)).toBe(true);
+    expect(origWrites).toHaveLength(2);
+    expect(impWrites).toHaveLength(0);
   });
 
   it('falls back to sanitized Blob download and file input when FS Access API is unavailable', async () => {

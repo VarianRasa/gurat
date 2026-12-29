@@ -485,7 +485,17 @@ export class ProjectStore {
       const text = await file.text();
       const result = deserializeGuratProject(text);
       if (result.ok) {
-        this.fileHandles.set(result.project.id, handle);
+        let shouldRemember = true;
+        try {
+          if (await this.getRecord(result.project.id)) {
+            shouldRemember = false;
+          }
+        } catch {
+          shouldRemember = !this.fileHandles.has(result.project.id);
+        }
+        if (shouldRemember) {
+          this.fileHandles.set(result.project.id, handle);
+        }
       }
       return result;
     }

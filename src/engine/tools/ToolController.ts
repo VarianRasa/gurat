@@ -51,6 +51,16 @@ interface TransformSession {
   mirrorBasis: MirrorBasis | null;
 }
 
+interface EraseSession {
+  prevSelection: string[];
+  before: Map<string, StrokeData>;
+  createdIds: Set<string>;
+  changed: boolean;
+  hadErase: boolean;
+  hadVacuum: boolean;
+  hadMirror: boolean;
+}
+
 const DEFAULT_OFFSET: Vec3 = [0.25, 0, 0.25];
 const MIRROR_DEDUPE_EPS_SQ = 1e-18;
 const MIRROR_MATCH_EPS_SQ = 1e-6;
@@ -317,6 +327,7 @@ export class ToolController {
   private selection: string[] = [];
   private clipboard: StrokeData[] = [];
   private transformSession: TransformSession | null = null;
+  private eraseSession: EraseSession | null = null;
   private nextIdSeq = 1;
 
   constructor(host: ToolControllerHost) {
@@ -328,6 +339,7 @@ export class ToolController {
   }
 
   setTool(tool: ToolId): void {
+    this.commitEraseSession();
     this.transformSession = null;
     this.tool = tool;
   }
@@ -473,6 +485,84 @@ export class ToolController {
     return snapshots.map(cloneStroke);
   }
 
+  beginEraseSession(): void {
+    if (this.eraseSession) {
+      this.commitEraseSession();
+    }
+    this.transformSession = null;
+    this.eraseSession = {
+      prevSelection: [...this.selection],
+      before: new Map(),
+      createdIds: new Set(),
+      changed: false,
+      hadErase: false,
+      hadVacuum: false,
+      hadMirror: this.mirror.enabled,
+    };
+  }
+
+  commitEraseSession(label?: string): boolean {
+    const session = this.eraseSession;
+    this.eraseSession = null;
+    if (!session || !session.changed) {
+      return false;
+    }
+
+    const beforeSnapshots = Array.from(session.before.values(), cloneStroke);
+    const liveStrokes = this.host.getStrokes();
+    const afterSnapshots: StrokeData[] = [];
+    const seenAfter = new Set<string>();
+    for (const id of session.before.keys()) {
+      const live = liveStrokes.get(id);
+      if (live) {
+        seenAfter.add(id);
+        afterSnapshots.push(cloneStroke(live));
+      }
+    }
+    for (const id of session.createdIds) {
+      if (seenAfter.has(id)) continue;
+      const live = liveStrokes.get(id);
+      if (live) {
+        seenAfter.add(id);
+        afterSnapshots.push(cloneStroke(live));
+      }
+    }
+
+    const prevSelection = [...session.prevSelection];
+    const nextSelection = [...this.selection];
+    const baseLabel =
+      session.hadErase && session.hadVacuum
+        ? 'Erase & Vacuum'
+        : session.hadVacuum
+          ? 'Vacuum'
+          : 'Erase';
+    const resolvedLabel = label ?? (session.hadMirror ? `${baseLabel} (Mirrored)` : baseLabel);
+
+    this.host.history.pushExecuted({
+      label: resolvedLabel,
+      execute: () => {
+        for (const s of beforeSnapshots) {
+          this.host.removeStroke(s.id);
+        }
+        for (const s of afterSnapshots) {
+          this.host.addStroke(cloneStroke(s));
+        }
+        this.selection = [...nextSelection];
+      },
+      undo: () => {
+        for (const s of afterSnapshots) {
+          this.host.removeStroke(s.id);
+        }
+        for (const s of beforeSnapshots) {
+          this.host.addStroke(cloneStroke(s));
+        }
+        this.selection = [...prevSelection];
+      },
+    });
+
+    return true;
+  }
+
   applyEraseAt(worldPos: Vec3, radius: number): boolean {
     this.transformSession = null;
     if (!Number.isFinite(radius) || radius < 0) {
@@ -530,6 +620,29 @@ export class ToolController {
     }
     const nextSelection = prevSelection.filter((id) => !removedIds.has(id) || survivingIds.has(id));
 
+    if (this.eraseSession) {
+      const session = this.eraseSession;
+      session.changed = true;
+      session.hadErase = true;
+      session.hadMirror = session.hadMirror || this.mirror.enabled;
+      for (const change of changes) {
+        const beforeId = change.before.id;
+        if (!session.before.has(beforeId) && !session.createdIds.has(beforeId)) {
+          session.before.set(beforeId, cloneStroke(change.before));
+        }
+        this.host.removeStroke(beforeId);
+        session.createdIds.delete(beforeId);
+        for (const seg of change.after) {
+          this.host.addStroke(cloneStroke(seg));
+          if (!session.before.has(seg.id)) {
+            session.createdIds.add(seg.id);
+          }
+        }
+      }
+      this.selection = [...nextSelection];
+      return true;
+    }
+
     this.host.history.execute({
       label: this.mirror.enabled ? 'Erase (Mirrored)' : 'Erase',
       execute: () => {
@@ -579,6 +692,22 @@ export class ToolController {
     const prevSelection = [...this.selection];
     const removedIds = new Set(removed.map((s) => s.id));
     const nextSelection = prevSelection.filter((id) => !removedIds.has(id));
+
+    if (this.eraseSession) {
+      const session = this.eraseSession;
+      session.changed = true;
+      session.hadVacuum = true;
+      session.hadMirror = session.hadMirror || this.mirror.enabled;
+      for (const s of removed) {
+        if (!session.before.has(s.id) && !session.createdIds.has(s.id)) {
+          session.before.set(s.id, cloneStroke(s));
+        }
+        session.createdIds.delete(s.id);
+        this.host.removeStroke(s.id);
+      }
+      this.selection = [...nextSelection];
+      return true;
+    }
 
     this.host.history.execute({
       label: this.mirror.enabled ? 'Vacuum (Mirrored)' : 'Vacuum',
@@ -890,7 +1019,9 @@ export class ToolController {
     const activeGroupId = this.host.stage.getActiveGroupId();
     const created: StrokeData[] = sources.map((source) => {
       const newId = this.allocateId('stroke', reserved);
-      const targetGroupId = this.host.stage.getGroup(source.groupId) ? source.groupId : activeGroupId;
+      const targetGroupId = this.host.stage.isGroupEditable(source.groupId)
+        ? source.groupId
+        : activeGroupId;
       return translateStroke(source, offset, newId, targetGroupId);
     });
 

@@ -175,6 +175,14 @@ export function ColorMaterialPopover() {
   }, [snapshot.selectedStrokeIds.length]);
 
   useEffect(() => {
+    if (openPopover !== 'color') {
+      svPointerIdRef.current = null;
+      pendingSliderPatchRef.current = null;
+      pendingSvColorRef.current = null;
+    }
+  }, [openPopover]);
+
+  useEffect(() => {
     setHexDraft(snapshot.material.color);
     const hsv = hexToHsv(snapshot.material.color);
     if (hsv.s > 0.02) {
