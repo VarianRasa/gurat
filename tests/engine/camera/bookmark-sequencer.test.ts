@@ -290,6 +290,65 @@ describe('BookmarkSequencer — Review Focus #5 (Shortest-Angle Wrap & Transient
     expect(seq.getTransientEnvironment()).toBeNull();
     expect(seq.isPlaying()).toBe(false);
   });
+
+  it('cross-fades smoothly without snapping when jumping or resuming from an active transient override', () => {
+    const seq = new BookmarkSequencer();
+    const dayBaseEnv = makeEnv({
+      backgroundColor: '#ffffff',
+      lightAzimuth: -3.0,
+      sunMode: 'sun',
+      bloomEnabled: false,
+    });
+    const camNight = makeCamera({ azimuth: 3.0 });
+    const camDay = makeCamera({ azimuth: -3.0 });
+
+    const nightBm = seq.addBookmark({
+      name: 'Night',
+      camera: camNight,
+      thumbnailDataUrl: null,
+      transitionMs: 1000,
+      environmentOverride: {
+        backgroundColor: '#000000',
+        lightAzimuth: 3.0,
+        sunMode: 'moon',
+        bloomEnabled: true,
+      },
+    });
+    seq.addBookmark({
+      name: 'Day (Default)',
+      camera: camDay,
+      thumbnailDataUrl: null,
+      transitionMs: 1000,
+    });
+
+    // Arrive at Night so transientEnv holds the Night override.
+    expect(seq.flyToBookmark(nightBm.id, camDay, dayBaseEnv)).toBe(true);
+    const atNight = seq.tick(1.0);
+    expect(atNight?.transientEnv?.backgroundColor).toBe('#000000');
+
+    // Step to un-overridden Day bookmark: must smoothly cross-fade instead of snapping to null.
+    expect(seq.stepNext(camNight, dayBaseEnv)).toBe(true);
+    const earlyFade = seq.tick(0.25);
+    expect(earlyFade?.transientEnv).not.toBeNull();
+    // cubicInOut(0.25) = 0.0625 -> 16 = 0x10 (not snapped to #ffffff / null)
+    expect(earlyFade?.transientEnv?.backgroundColor).toBe('#101010');
+    expect(Math.abs(earlyFade!.transientEnv!.lightAzimuth!)).toBeGreaterThan(3.0);
+    expect(earlyFade?.transientEnv?.sunMode).toBe('moon');
+
+    // Pause mid-fade and resume play(): must continue smoothly from the active transient mood.
+    seq.pause();
+    const pausedBg = seq.getTransientEnvironment()?.backgroundColor;
+    expect(pausedBg).toBe('#101010');
+
+    expect(seq.play(earlyFade!.camera, dayBaseEnv)).toBe(true);
+    const resumedEarly = seq.tick(0.1);
+    expect(resumedEarly?.transientEnv).not.toBeNull();
+    expect(resumedEarly?.transientEnv?.backgroundColor).not.toBe('#ffffff');
+    expect(resumedEarly?.transientEnv?.sunMode).toBe('moon');
+    expect(resumedEarly?.transientEnv?.bloomEnabled).toBe(true);
+    // Still close to the paused #101010 rather than resetting to #ffffff.
+    expect(parseInt(resumedEarly!.transientEnv!.backgroundColor!.slice(1, 3), 16)).toBeLessThan(64);
+  });
 });
 
 describe('BookmarkSequencer — CRUD, Reorder, Playback Guards & Serialization', () => {

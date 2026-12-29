@@ -385,26 +385,14 @@ export class BookmarkSequencer {
     const idx = this.bookmarks.findIndex((bm) => bm.id === id);
     if (idx === -1) return false;
 
-    const target = this.bookmarks[idx];
-    const fromEnv = cloneEnvironment(currentEnv);
-    const toOverride = cloneDefinedOverride(target.environmentOverride);
-    const toEnv = toOverride ? { ...fromEnv, ...toOverride } : cloneEnvironment(fromEnv);
+    const baseEnv = cloneEnvironment(currentEnv);
+    const fromOverride = cloneDefinedOverride(this.transientEnv ?? undefined);
+    const fromEnv = fromOverride ? { ...baseEnv, ...fromOverride } : cloneEnvironment(baseEnv);
 
     this.mode = 'fly';
     this.playQueue = [];
-    this.baseEnv = fromEnv;
-    this.activeIndex = idx;
-    this.transition = {
-      targetIndex: idx,
-      fromCamera: cloneCamera(currentCamera),
-      toCamera: cloneCamera(target.camera),
-      fromEnv,
-      toEnv,
-      fromOverride: undefined,
-      toOverride,
-      elapsedMs: 0,
-      durationMs: target.transitionMs,
-    };
+    this.baseEnv = baseEnv;
+    this.beginSegment(idx, currentCamera, fromEnv, fromOverride);
     return true;
   }
 
@@ -413,9 +401,12 @@ export class BookmarkSequencer {
     if (len === 0) return false;
 
     this.baseEnv = cloneEnvironment(currentEnv);
+    const activeTransient = cloneDefinedOverride(this.transientEnv ?? undefined);
     let fromCamera = cloneCamera(currentCamera);
-    let fromEnv = cloneEnvironment(currentEnv);
-    let fromOverride: EnvironmentOverride | undefined;
+    let fromOverride = activeTransient;
+    let fromEnv = fromOverride
+      ? { ...this.baseEnv, ...fromOverride }
+      : cloneEnvironment(this.baseEnv);
 
     const queue: number[] = [];
     if (len === 1) {
@@ -424,8 +415,10 @@ export class BookmarkSequencer {
       const first = this.bookmarks[0];
       if (camerasRoughlyEqual(currentCamera, first.camera)) {
         fromCamera = cloneCamera(first.camera);
-        fromOverride = cloneDefinedOverride(first.environmentOverride);
-        fromEnv = fromOverride ? { ...this.baseEnv, ...fromOverride } : cloneEnvironment(this.baseEnv);
+        fromOverride = activeTransient ?? cloneDefinedOverride(first.environmentOverride);
+        fromEnv = fromOverride
+          ? { ...this.baseEnv, ...fromOverride }
+          : cloneEnvironment(this.baseEnv);
         for (let i = 1; i < len; i++) queue.push(i);
       } else {
         for (let i = 0; i < len; i++) queue.push(i);
@@ -434,8 +427,10 @@ export class BookmarkSequencer {
       const currentShot = this.bookmarks[this.activeIndex];
       if (camerasRoughlyEqual(currentCamera, currentShot.camera)) {
         fromCamera = cloneCamera(currentShot.camera);
-        fromOverride = cloneDefinedOverride(currentShot.environmentOverride);
-        fromEnv = fromOverride ? { ...this.baseEnv, ...fromOverride } : cloneEnvironment(this.baseEnv);
+        fromOverride = activeTransient ?? cloneDefinedOverride(currentShot.environmentOverride);
+        fromEnv = fromOverride
+          ? { ...this.baseEnv, ...fromOverride }
+          : cloneEnvironment(this.baseEnv);
         for (let i = this.activeIndex + 1; i < len; i++) queue.push(i);
       } else {
         for (let i = this.activeIndex; i < len; i++) queue.push(i);
