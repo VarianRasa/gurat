@@ -138,7 +138,7 @@ export function TopBar({
     <>
       <header
         ref={headerRef}
-        className="pointer-events-none fixed inset-x-0 top-0 z-30 flex flex-wrap items-start justify-between gap-2 p-3 sm:gap-3 sm:p-4"
+        className="pointer-events-none fixed inset-x-0 top-0 z-40 flex flex-wrap items-start justify-between gap-2 p-3 sm:gap-3 sm:p-4"
       >
       {/* Top-left floating document pill */}
       <div className="studio-pill pointer-events-auto flex max-w-full items-center gap-1 rounded-full px-1.5 py-1">

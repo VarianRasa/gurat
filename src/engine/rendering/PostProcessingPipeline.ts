@@ -135,7 +135,7 @@ float guratLinearizeDepth( float rawDepth ) {
 }
 
 void main() {
-	vec4 center = texture2D( tDiffuse, vUv );
+	vec4 center = textureLod( tDiffuse, vUv, 0.0 );
 	if ( uDofAperture <= 1e-6 ) {
 		gl_FragColor = center;
 		return;
@@ -145,7 +145,7 @@ void main() {
 	float minDim = min( res.x, res.y );
 	float maxRadiusPx = minDim * 0.028;
 
-	float centerDepth = guratLinearizeDepth( texture2D( tDepth, vUv ).x );
+	float centerDepth = guratLinearizeDepth( textureLod( tDepth, vUv, 0.0 ).x );
 	float cocPx = clamp( abs( centerDepth - uDofFocus ) * uDofAperture * minDim, 0.0, maxRadiusPx );
 	if ( cocPx < 0.5 ) {
 		gl_FragColor = center;
@@ -165,8 +165,8 @@ void main() {
 		float theta = fi * GOLDEN_ANGLE;
 		vec2 offset = vec2( cos( theta ), sin( theta ) ) * r * radiusUv;
 		vec2 sampleUv = clamp( vUv + offset, vec2( 0.0 ), vec2( 1.0 ) );
-		vec4 sampleColor = texture2D( tDiffuse, sampleUv );
-		float sampleDepth = guratLinearizeDepth( texture2D( tDepth, sampleUv ).x );
+		vec4 sampleColor = textureLod( tDiffuse, sampleUv, 0.0 );
+		float sampleDepth = guratLinearizeDepth( textureLod( tDepth, sampleUv, 0.0 ).x );
 		float sampleCocPx = abs( sampleDepth - uDofFocus ) * uDofAperture * minDim;
 		float weight = sampleDepth >= centerDepth
 			? smoothstep( 0.0, cocPx, sampleCocPx + 0.5 ) * 0.75 + 0.25

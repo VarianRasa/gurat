@@ -65,6 +65,10 @@ function applyThemeToDocument(theme: ThemeMode): void {
   }
 }
 
+function isNarrowViewport(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth < 768;
+}
+
 export const useGuratStore = create<GuratStoreState>((set, get) => ({
   engine: null,
   snapshot: createDefaultEngineSnapshot(),
@@ -130,6 +134,15 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   },
 
   setStageOpen(stageOpen) {
+    if (stageOpen && isNarrowViewport()) {
+      set((state) => ({
+        stageOpen: true,
+        canvasesRailOpen: false,
+        layersCanvasId: null,
+        ...(state.openPopover === 'new-canvas' ? { openPopover: 'none' as const } : {}),
+      }));
+      return;
+    }
     set({ stageOpen });
   },
 
@@ -138,8 +151,10 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   },
 
   setCanvasesRailOpen(canvasesRailOpen) {
+    const closeStage = canvasesRailOpen && isNarrowViewport();
     set((state) => ({
       canvasesRailOpen,
+      ...(closeStage ? { stageOpen: false } : {}),
       ...(canvasesRailOpen
         ? {}
         : {

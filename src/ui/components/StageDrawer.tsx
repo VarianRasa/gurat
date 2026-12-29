@@ -205,7 +205,7 @@ export function StageDrawer() {
   return (
     <aside
       aria-label="Stage panel"
-      className="studio-popover fixed bottom-20 right-3 top-[calc(var(--gurat-topbar-h,68px)+8px)] z-20 flex w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-[22px] sm:bottom-[124px] sm:right-4"
+      className="studio-popover studio-drawer-panel fixed bottom-20 right-3 top-[calc(var(--gurat-topbar-h,68px)+8px)] z-30 flex w-[min(340px,calc(100vw-24px))] flex-col overflow-hidden rounded-[22px] sm:bottom-[124px] sm:right-4 md:bottom-[216px] md:z-20 md:max-h-[calc(100vh-216px)]"
     >
       {/* Header with all 3 Stage tabs: Groups | Resources | Back */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--studio-divider)] px-2.5 py-2">

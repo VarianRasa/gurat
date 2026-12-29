@@ -92,7 +92,7 @@ export function BookmarksBar() {
       ? '0/0'
       : `${Math.max(1, activeBookmarkIndex + 1)}/${bookmarks.length}`;
 
-  const bottomClass = hasSelection ? 'bottom-[108px]' : 'bottom-[120px] sm:bottom-[72px]';
+  const bottomClass = hasSelection ? 'bottom-[192px]' : 'bottom-[120px] sm:bottom-[76px]';
   const maxWidthClass = stageOpen
     ? 'max-w-[calc(100vw-24px)] sm:max-w-[calc(100vw-376px)]'
     : 'max-w-[calc(100vw-24px)] sm:max-w-[calc(100vw-180px)]';

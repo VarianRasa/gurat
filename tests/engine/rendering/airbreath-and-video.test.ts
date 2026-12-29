@@ -328,6 +328,8 @@ describe('PostProcessingPipeline Airbreath DoF & Pixelation', () => {
     expect(dofFrag).toContain('uDofAperture');
     expect(dofFrag).toContain('12');
     expect(dofFrag).toContain('2.39996323');
+    expect(dofFrag).toContain('textureLod( tDiffuse, sampleUv, 0.0 )');
+    expect(dofFrag).toContain('textureLod( tDepth, sampleUv, 0.0 )');
     expect(dofFrag).not.toContain('ACES');
 
     // Orthographic camera updates uIsOrthographic

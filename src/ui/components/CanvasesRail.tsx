@@ -178,11 +178,11 @@ export function CanvasesRail() {
   return (
     <aside
       aria-label="Canvases rail"
-      className="pointer-events-none fixed left-[74px] top-[calc(var(--gurat-topbar-h,68px)+8px)] z-20 flex max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] flex-col items-start gap-2 sm:left-[80px] sm:flex-row"
+      className="pointer-events-none fixed left-[74px] top-[calc(var(--gurat-topbar-h,68px)+8px)] z-30 flex max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] flex-col items-start gap-2 sm:left-[80px] sm:flex-row md:z-20"
     >
       {/* Expanded thumbnail rail */}
       <div
-        className={`studio-popover pointer-events-auto relative max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] min-h-0 w-[148px] shrink-0 flex-col gap-2 rounded-[22px] p-2 ${
+        className={`studio-popover studio-drawer-panel pointer-events-auto relative max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] min-h-0 w-[148px] shrink-0 flex-col gap-2 rounded-[22px] p-2 ${
           layersCanvas ? 'hidden sm:flex' : 'flex'
         }`}
       >
@@ -316,7 +316,7 @@ export function CanvasesRail() {
       {layersCanvas ? (
         <section
           aria-label={`Layers for ${layersCanvas.name}`}
-          className="studio-popover studio-scrollbar pointer-events-auto flex min-h-0 max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] w-[min(276px,calc(100vw-88px))] min-w-[224px] flex-1 flex-col gap-2.5 overflow-y-auto rounded-[22px] p-3 sm:w-[min(276px,calc(100vw-244px))] sm:flex-none"
+          className="studio-popover studio-drawer-panel studio-scrollbar pointer-events-auto flex min-h-0 max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] w-[min(304px,calc(100vw-86px))] min-w-[224px] flex-1 flex-col gap-2.5 overflow-y-auto rounded-[22px] p-2.5 sm:w-[min(304px,calc(100vw-244px))] sm:flex-none"
         >
           {/* Canvas header */}
           <div className="flex items-center justify-between gap-1">
@@ -349,7 +349,7 @@ export function CanvasesRail() {
           </div>
 
           {/* Canvas-level actions */}
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-nowrap items-center justify-between gap-1">
             <button
               type="button"
               onClick={() =>
@@ -357,7 +357,7 @@ export function CanvasesRail() {
               }
               aria-label="Clip to Bounds"
               aria-pressed={layersCanvas.clipToBounds}
-              className={`studio-chip gap-1 px-2.5 text-[11px] ${
+              className={`studio-chip shrink-0 gap-1 px-2 text-[11px] ${
                 layersCanvas.clipToBounds ? 'studio-chip-active' : ''
               }`}
             >
@@ -368,7 +368,7 @@ export function CanvasesRail() {
               type="button"
               onClick={() => engine?.selectCanvasForTransform(layersCanvas.id)}
               aria-label="Transform Canvas"
-              className="studio-chip gap-1 px-2.5 text-[11px]"
+              className="studio-chip shrink-0 gap-1 px-2 text-[11px]"
             >
               <Move className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
               <span>Transform</span>
@@ -377,7 +377,7 @@ export function CanvasesRail() {
               type="button"
               onClick={() => engine?.setCanvasVisible(layersCanvas.id, !layersCanvas.visible)}
               aria-label={`${layersCanvas.visible ? 'Hide' : 'Show'} ${layersCanvas.name}`}
-              className="studio-btn h-10 w-10"
+              className="studio-btn h-10 w-10 shrink-0"
             >
               {layersCanvas.visible ? (
                 <Eye className="h-3.5 w-3.5" strokeWidth={1.7} />
@@ -389,7 +389,7 @@ export function CanvasesRail() {
               type="button"
               onClick={() => engine?.setCanvasLocked(layersCanvas.id, !layersCanvas.locked)}
               aria-label={`${layersCanvas.locked ? 'Unlock' : 'Lock'} ${layersCanvas.name}`}
-              className={`studio-btn h-10 w-10 ${
+              className={`studio-btn h-10 w-10 shrink-0 ${
                 layersCanvas.locked ? 'text-[var(--studio-accent)]' : ''
               }`}
             >
@@ -407,7 +407,7 @@ export function CanvasesRail() {
               }}
               aria-label="Delete Canvas"
               title="Delete Canvas"
-              className="studio-btn studio-btn-danger h-10 w-10"
+              className="studio-btn studio-btn-danger h-10 w-10 shrink-0"
             >
               <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
             </button>

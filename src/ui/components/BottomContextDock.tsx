@@ -382,7 +382,7 @@ export function BottomContextDock() {
         aria-label={dockTab === 'liquify' ? 'Liquify controls' : 'Transform controls'}
         className="pointer-events-none fixed inset-x-0 bottom-4 z-20 flex justify-center px-3"
       >
-        <div className="studio-pill pointer-events-auto flex max-w-[calc(100vw-24px)] flex-col items-center gap-2 rounded-[26px] px-3 py-2">
+        <div className="studio-pill studio-drawer-panel pointer-events-auto flex max-w-[calc(100vw-24px)] flex-col items-center gap-1.5 rounded-[26px] px-2.5 py-2">
           {/* Top row: Transform | Liquify segmented toggle + selection badge */}
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <div
@@ -399,7 +399,7 @@ export function BottomContextDock() {
                     engine?.setTool('select');
                   }
                 }}
-                className={`min-h-10 rounded-lg px-3 text-[11.5px] font-medium tracking-tight transition-colors ${
+                className={`min-h-10 rounded-lg px-2.5 text-[11.5px] font-medium tracking-tight transition-colors ${
                   dockTab === 'transform'
                     ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
                     : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
@@ -412,7 +412,7 @@ export function BottomContextDock() {
                 role="tab"
                 aria-selected={dockTab === 'liquify'}
                 onClick={() => engine?.setTool('liquify')}
-                className={`flex min-h-10 items-center justify-center gap-1 rounded-lg px-3 text-[11.5px] font-medium tracking-tight transition-colors ${
+                className={`flex min-h-10 items-center justify-center gap-1 rounded-lg px-2.5 text-[11.5px] font-medium tracking-tight transition-colors ${
                   dockTab === 'liquify'
                     ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
                     : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
@@ -501,7 +501,7 @@ export function BottomContextDock() {
               Select strokes, guides, canvases, or lights to transform.
             </p>
           ) : (
-            <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
               {/* Transform mode & pad switcher */}
               <div className="flex flex-col items-start gap-1">
                 <div role="group" aria-label="Transform mode" className="flex items-center gap-1">
@@ -519,7 +519,7 @@ export function BottomContextDock() {
                         aria-label={mode.label}
                         aria-pressed={isActive}
                         title={disabled ? `${mode.label} is not available for this selection` : mode.label}
-                        className={`studio-chip gap-1.5 px-2.5 ${
+                        className={`studio-chip gap-1 px-2 ${
                           isActive ? 'studio-chip-active' : ''
                         }`}
                       >
@@ -551,10 +551,10 @@ export function BottomContextDock() {
                             engine?.setTransformMode('rotate');
                           }
                         }}
-                        className={`min-h-10 rounded-lg px-2 text-[10.5px] font-medium transition-colors ${
+                        className={`min-h-10 rounded-lg px-2 text-[10.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-[0.38] ${
                           effectivePadMode === pad.id
                             ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
-                            : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
+                            : 'text-[var(--studio-fg-muted)] enabled:hover:text-[var(--studio-fg)]'
                         }`}
                       >
                         {pad.label}
@@ -672,7 +672,7 @@ export function BottomContextDock() {
                       type="button"
                       aria-label="Nudge -X"
                       onClick={() => nudgeStep('x', -1)}
-                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-x)]/30 bg-[var(--studio-axis-x-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-x)] transition-opacity hover:opacity-85"
+                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-x)]/30 bg-[var(--studio-axis-x-bg)] px-1.5 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-x)] transition-opacity hover:opacity-85"
                     >
                       -X
                     </button>
@@ -680,7 +680,7 @@ export function BottomContextDock() {
                       type="button"
                       aria-label="Nudge +X"
                       onClick={() => nudgeStep('x', 1)}
-                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-x)]/30 bg-[var(--studio-axis-x-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-x)] transition-opacity hover:opacity-85"
+                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-x)]/30 bg-[var(--studio-axis-x-bg)] px-1.5 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-x)] transition-opacity hover:opacity-85"
                     >
                       +X
                     </button>
@@ -688,7 +688,7 @@ export function BottomContextDock() {
                       type="button"
                       aria-label="Nudge +Y"
                       onClick={() => nudgeStep('y', 1)}
-                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-y)]/30 bg-[var(--studio-axis-y-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-y)] transition-opacity hover:opacity-85"
+                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-y)]/30 bg-[var(--studio-axis-y-bg)] px-1.5 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-y)] transition-opacity hover:opacity-85"
                     >
                       +Y
                     </button>
@@ -696,7 +696,7 @@ export function BottomContextDock() {
                       type="button"
                       aria-label="Nudge -Y"
                       onClick={() => nudgeStep('y', -1)}
-                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-y)]/30 bg-[var(--studio-axis-y-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-y)] transition-opacity hover:opacity-85"
+                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-y)]/30 bg-[var(--studio-axis-y-bg)] px-1.5 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-y)] transition-opacity hover:opacity-85"
                     >
                       -Y
                     </button>
@@ -704,7 +704,7 @@ export function BottomContextDock() {
                       type="button"
                       aria-label="Nudge -Z"
                       onClick={() => nudgeStep('z', -1)}
-                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-z)]/30 bg-[var(--studio-axis-z-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-z)] transition-opacity hover:opacity-85"
+                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-z)]/30 bg-[var(--studio-axis-z-bg)] px-1.5 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-z)] transition-opacity hover:opacity-85"
                     >
                       -Z
                     </button>
@@ -712,7 +712,7 @@ export function BottomContextDock() {
                       type="button"
                       aria-label="Nudge +Z"
                       onClick={() => nudgeStep('z', 1)}
-                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-z)]/30 bg-[var(--studio-axis-z-bg)] px-2 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-z)] transition-opacity hover:opacity-85"
+                      className="flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-[var(--studio-axis-z)]/30 bg-[var(--studio-axis-z-bg)] px-1.5 text-[11px] font-semibold tabular-nums text-[var(--studio-axis-z)] transition-opacity hover:opacity-85"
                     >
                       +Z
                     </button>
@@ -783,7 +783,7 @@ export function BottomContextDock() {
               )}
 
               {/* Z-Depth slider */}
-              <div className="flex w-[88px] flex-col gap-0.5 sm:w-[96px]">
+              <div className="flex w-[84px] flex-col gap-0.5 sm:w-[90px]">
                 <div className="flex items-center justify-between text-[10px] font-medium text-[var(--studio-fg-muted)]">
                   <span>Z Depth</span>
                   <span className="tabular-nums">{depthValue.toFixed(1)}</span>

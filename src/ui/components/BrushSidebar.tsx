@@ -198,12 +198,22 @@ export function BrushSidebar() {
     }
   };
 
+  const showContextualBar =
+    snapshot.selectedStrokeIds.length > 0 ||
+    snapshot.selectedGuideId !== null ||
+    snapshot.selectedCanvasId !== null ||
+    snapshot.selectedFillIds.length > 0 ||
+    snapshot.selectedLightId !== null ||
+    snapshot.activeTool === 'liquify';
+
   return (
     <aside
       aria-label="Brush controls"
-      className="pointer-events-none fixed left-3 top-1/2 z-20 -translate-y-1/2 sm:left-4"
+      className={`pointer-events-none fixed left-3 top-[calc(var(--gurat-topbar-h,112px)+10px)] z-20 sm:left-4 md:top-1/2 md:-translate-y-1/2 ${
+        showContextualBar ? 'max-md:hidden' : ''
+      }`}
     >
-      <div className="studio-pill studio-scrollbar pointer-events-auto flex max-h-[calc(100vh-140px)] w-[54px] flex-col items-center gap-1.5 overflow-y-auto rounded-[27px] px-1.5 py-2">
+      <div className="studio-pill studio-scrollbar pointer-events-auto flex max-h-[calc(100vh-var(--gurat-topbar-h,112px)-186px)] w-[54px] flex-col items-center gap-1.5 overflow-y-auto rounded-[27px] px-1.5 py-2 md:max-h-[calc(100vh-140px)]">
         {/* Brush Library trigger */}
         <button
           type="button"

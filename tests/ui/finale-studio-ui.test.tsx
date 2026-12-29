@@ -18,6 +18,7 @@ import { BottomContextDock } from '../../src/ui/components/BottomContextDock';
 import { StageDrawer } from '../../src/ui/components/StageDrawer';
 import { CanvasesRail } from '../../src/ui/components/CanvasesRail';
 import { BookmarksBar } from '../../src/ui/components/BookmarksBar';
+import { BrushSidebar } from '../../src/ui/components/BrushSidebar';
 import { ExportModal } from '../../src/ui/components/ExportModal';
 
 function makeGuide(overrides: Partial<GuideData>): GuideData {
@@ -456,7 +457,7 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
     render(<BookmarksBar />);
     const region = screen.getByRole('region', { name: /camera bookmarks/i });
     expect(region.className).toContain('hidden md:flex');
-    expect(region.className).toContain('bottom-[108px]');
+    expect(region.className).toContain('bottom-[192px]');
 
     act(() => {
       emitSnapshot({
@@ -465,7 +466,7 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
       });
     });
     expect(region.className).toContain('hidden md:flex');
-    expect(region.className).toContain('bottom-[108px]');
+    expect(region.className).toContain('bottom-[192px]');
 
     act(() => {
       emitSnapshot({
@@ -474,8 +475,81 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
       });
     });
     expect(region.className).not.toContain('hidden md:flex');
-    expect(region.className).not.toContain('bottom-[108px]');
-    expect(region.className).toContain('bottom-[120px] sm:bottom-[72px]');
+    expect(region.className).not.toContain('bottom-[192px]');
+    expect(region.className).toContain('bottom-[120px] sm:bottom-[76px]');
+  });
+
+  it('QA polish: enforces narrow-viewport drawer exclusivity, mobile surface/z-index, BrushSidebar hiding, FocalLengthPill outside-click, and single-row Canvases actions', () => {
+    const prevWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    try {
+      const canvas = makeCanvas();
+      const { engine, emitSnapshot } = createFinaleMockEngine({
+        canvases: [canvas],
+        activeCanvasId: canvas.id,
+        focalLengthMm: 35,
+      });
+      detach = useGuratStore.getState().attachEngine(engine);
+
+      // Mutually exclusive drawers on < 768px
+      act(() => {
+        useGuratStore.getState().setCanvasesRailOpen(true);
+      });
+      expect(useGuratStore.getState().canvasesRailOpen).toBe(true);
+      act(() => {
+        useGuratStore.getState().setStageOpen(true);
+      });
+      expect(useGuratStore.getState().stageOpen).toBe(true);
+      expect(useGuratStore.getState().canvasesRailOpen).toBe(false);
+
+      act(() => {
+        useGuratStore.getState().setCanvasesRailOpen(true);
+      });
+      expect(useGuratStore.getState().canvasesRailOpen).toBe(true);
+      expect(useGuratStore.getState().stageOpen).toBe(false);
+
+      render(
+        <>
+          <TopBar onOpenGallery={vi.fn()} onOpenExport={vi.fn()} onQuickSave={vi.fn()} />
+          <BrushSidebar />
+          <CanvasesRail />
+          <StageDrawer />
+        </>,
+      );
+
+      // CanvasesRail layers action row stays on one line
+      fireEvent.click(screen.getByRole('button', { name: /canvas 1/i }));
+      const clipBtn = screen.getByRole('button', { name: /clip to bounds/i });
+      expect(clipBtn.parentElement?.className).toContain('flex-nowrap');
+
+      // Switch to StageDrawer and verify opaque mobile panel & desktop clearance classes
+      act(() => {
+        useGuratStore.getState().setStageOpen(true);
+      });
+      const stageDrawer = screen.getByLabelText(/stage panel/i);
+      expect(stageDrawer.className).toContain('studio-drawer-panel');
+      expect(stageDrawer.className).toContain('z-30');
+      expect(stageDrawer.className).toContain('md:z-20');
+      expect(stageDrawer.className).toContain('md:bottom-[216px]');
+      expect(stageDrawer.className).toContain('md:max-h-[calc(100vh-216px)]');
+
+      // BrushSidebar hides on <md while contextual bar is active
+      const brushRail = screen.getByLabelText(/brush controls/i);
+      expect(brushRail.className).not.toContain('max-md:hidden');
+      act(() => {
+        emitSnapshot({ activeTool: 'liquify' });
+      });
+      expect(brushRail.className).toContain('max-md:hidden');
+
+      // FocalLengthPill closes on outside pointerdown
+      const lensBtn = screen.getByRole('button', { name: /focal length 35mm/i });
+      fireEvent.click(lensBtn);
+      expect(useGuratStore.getState().openPopover).toBe('lens');
+      fireEvent.pointerDown(screen.getByRole('button', { name: /^draw$/i }));
+      expect(useGuratStore.getState().openPopover).toBe('none');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth });
+    }
   });
 
   it('stale engine detach does not cancel a newer engine toast timer', () => {
