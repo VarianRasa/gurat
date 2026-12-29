@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
-import type { GroupData, StrokeData } from '../core/types';
+import type {
+  FillPolygonData,
+  GroupData,
+  StrokeData,
+  StrokeMaterialConfig,
+} from '../core/types';
+import type { PostProcessingPipeline } from '../rendering/PostProcessingPipeline';
 
 export interface ImageExportOptions {
   format: 'png' | 'jpeg';
@@ -8,6 +14,7 @@ export interface ImageExportOptions {
   transparentBackground: boolean;
   hideObjects?: THREE.Object3D[];
   maxWidth?: number;
+  postProcess?: PostProcessingPipeline;
 }
 
 const CUTOUT_ALPHA_TEST = 0.45;
@@ -20,9 +27,9 @@ function clamp01(value: number): number {
   return value;
 }
 
-function createExportMaterial(stroke: StrokeData): THREE.Material {
-  const { color, mode } = stroke.material;
-  const opacity = clamp01(stroke.material.opacity);
+function createExportMaterial(materialConfig: StrokeMaterialConfig): THREE.Material {
+  const { color, mode } = materialConfig;
+  const opacity = clamp01(materialConfig.opacity);
   const transparent = opacity < 0.999;
 
   if (mode === 'shadeless') {
@@ -87,10 +94,43 @@ function hasExportableGeometry(geometry: THREE.BufferGeometry): boolean {
   return true;
 }
 
+function isObjectEffectivelyVisible(obj: THREE.Object3D): boolean {
+  let current: THREE.Object3D | null = obj;
+  while (current !== null) {
+    if (!current.visible) return false;
+    current = current.parent;
+  }
+  return true;
+}
+
+function appendExportMesh(
+  name: string,
+  materialConfig: StrokeMaterialConfig,
+  sourceMesh: THREE.Mesh,
+  groupNode: THREE.Group,
+  tempGeometries: THREE.BufferGeometry[],
+  tempMaterials: THREE.Material[],
+): void {
+  // Clone geometry and attach clean PBR/Unlit material (no GLSL hooks or DataTextures)
+  // so exported .glb files open reliably across Blender, Unity, and Three.js.
+  const geometry = sourceMesh.geometry.clone();
+  const material = createExportMaterial(materialConfig);
+  tempGeometries.push(geometry);
+  tempMaterials.push(material);
+
+  sourceMesh.updateWorldMatrix(true, false);
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = name;
+  sourceMesh.matrixWorld.decompose(mesh.position, mesh.quaternion, mesh.scale);
+  groupNode.add(mesh);
+}
+
 export async function exportSceneToGLB(
   strokes: StrokeData[],
   groups: GroupData[],
   getMesh: (id: string) => THREE.Mesh | undefined,
+  fills?: FillPolygonData[],
+  getFillMesh?: (id: string) => THREE.Mesh | undefined,
 ): Promise<ArrayBuffer> {
   const exportScene = new THREE.Scene();
   exportScene.name = 'GuratScene';
@@ -111,24 +151,39 @@ export async function exportSceneToGLB(
   for (const stroke of strokes) {
     if (!visibleGroupIds.has(stroke.groupId)) continue;
     const sourceMesh = getMesh(stroke.id);
-    if (!sourceMesh || !hasExportableGeometry(sourceMesh.geometry)) continue;
+    if (!sourceMesh || !isObjectEffectivelyVisible(sourceMesh)) continue;
+    if (!hasExportableGeometry(sourceMesh.geometry)) continue;
 
     const groupNode = groupNodes.get(stroke.groupId);
     if (!groupNode) continue;
+    appendExportMesh(
+      stroke.id,
+      stroke.material,
+      sourceMesh,
+      groupNode,
+      tempGeometries,
+      tempMaterials,
+    );
+  }
 
-    // Clone geometry and attach clean PBR/Unlit material (no GLSL hooks or DataTextures)
-    // so exported .glb files open reliably across Blender, Unity, and Three.js.
-    const geometry = sourceMesh.geometry.clone();
-    const material = createExportMaterial(stroke);
-    tempGeometries.push(geometry);
-    tempMaterials.push(material);
+  if (fills && getFillMesh) {
+    for (const fill of fills) {
+      if (!visibleGroupIds.has(fill.groupId)) continue;
+      const sourceMesh = getFillMesh(fill.id);
+      if (!sourceMesh || !isObjectEffectivelyVisible(sourceMesh)) continue;
+      if (!hasExportableGeometry(sourceMesh.geometry)) continue;
 
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.name = stroke.id;
-    mesh.position.copy(sourceMesh.position);
-    mesh.rotation.copy(sourceMesh.rotation);
-    mesh.scale.copy(sourceMesh.scale);
-    groupNode.add(mesh);
+      const groupNode = groupNodes.get(fill.groupId);
+      if (!groupNode) continue;
+      appendExportMesh(
+        fill.id,
+        fill.material,
+        sourceMesh,
+        groupNode,
+        tempGeometries,
+        tempMaterials,
+      );
+    }
   }
 
   for (const node of groupNodes.values()) {
@@ -192,7 +247,16 @@ export function exportCanvasToImage(
       renderer.setSize(prevSize.x, prevSize.y, false);
     }
 
-    renderer.render(scene, camera);
+    if (opts.postProcess) {
+      if (prevSize.x > 0 && prevSize.y > 0) {
+        opts.postProcess.resize(prevSize.x, prevSize.y, safeScale);
+      }
+      opts.postProcess.render(scene, camera, {
+        skipPaperGrain: useTransparency,
+      });
+    } else {
+      renderer.render(scene, camera);
+    }
 
     const mimeType = opts.format === 'jpeg' ? 'image/jpeg' : 'image/png';
     const quality = opts.format === 'jpeg' ? JPEG_QUALITY : undefined;
@@ -230,7 +294,12 @@ export function exportCanvasToImage(
     renderer.setPixelRatio(prevPixelRatio);
     if (prevSize.x > 0 && prevSize.y > 0) {
       renderer.setSize(prevSize.x, prevSize.y, false);
-      renderer.render(scene, camera);
+      if (opts.postProcess) {
+        opts.postProcess.resize(prevSize.x, prevSize.y, prevPixelRatio);
+        opts.postProcess.render(scene, camera);
+      } else {
+        renderer.render(scene, camera);
+      }
     }
   }
 }
