@@ -25,6 +25,8 @@ export function BookmarksBar() {
   const selectedGuideId = useGuratStore((s) => s.snapshot.selectedGuideId);
   const selectedCanvasId = useGuratStore((s) => s.snapshot.selectedCanvasId);
   const selectedFillIds = useGuratStore((s) => s.snapshot.selectedFillIds);
+  const selectedLightId = useGuratStore((s) => s.snapshot.selectedLightId);
+  const activeTool = useGuratStore((s) => s.snapshot.activeTool);
   const stageOpen = useGuratStore((s) => s.stageOpen);
   const bookmarksOpen = useGuratStore((s) => s.bookmarksOpen);
   const setBookmarksOpen = useGuratStore((s) => s.setBookmarksOpen);
@@ -46,7 +48,9 @@ export function BookmarksBar() {
     selectedStrokeIds.length > 0 ||
     selectedGuideId !== null ||
     selectedCanvasId !== null ||
-    selectedFillIds.length > 0;
+    selectedFillIds.length > 0 ||
+    selectedLightId !== null ||
+    activeTool === 'liquify';
 
   const visibilityClass = hasSelection
     ? 'hidden md:flex'

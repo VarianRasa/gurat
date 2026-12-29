@@ -1540,6 +1540,10 @@ export class GuratEngine {
     if (!this.lights.getLight(id)) return;
     const before = this.lights.serialize();
     if (!this.lights.updateLight(id, patch)) return;
+    const updated = this.lights.getLight(id);
+    if (updated && id === this.selectedLightId) {
+      this.normalizeTransformModeForLight(updated.kind);
+    }
     const after = this.lights.serialize();
     const sel = this.captureSelectionSnapshot();
     this.recordLightCommand('Update Light', before, after, sel, sel);
@@ -2102,6 +2106,21 @@ export class GuratEngine {
     this.events.emit('mutated', undefined);
   }
 
+  private getEffectiveHingeAnglesSnapshot(): Record<string, number> {
+    const base = this.canvases.getHingeAnglesSnapshot();
+    const transient = this.bookmarks.getTransientHingeAngles();
+    if (!transient) return base;
+    for (const key of Object.keys(base)) {
+      if (
+        Object.prototype.hasOwnProperty.call(transient, key) &&
+        Number.isFinite(transient[key])
+      ) {
+        base[key] = transient[key];
+      }
+    }
+    return base;
+  }
+
   captureBookmark(name?: string, includeLighting = true): void {
     const existingCount = this.bookmarks.getBookmarks().length;
     const resolvedName = name?.trim() || `Shot ${existingCount + 1}`;
@@ -2116,7 +2135,7 @@ export class GuratEngine {
           bloomEnabled: env.bloomEnabled,
         }
       : undefined;
-    const hingeAngles = this.canvases.getHingeAnglesSnapshot();
+    const hingeAngles = this.getEffectiveHingeAnglesSnapshot();
 
     this.bookmarks.addBookmark({
       name: resolvedName,
@@ -2226,7 +2245,7 @@ export class GuratEngine {
         bloomEnabled: env.bloomEnabled,
       };
     }
-    const hingeAngles = this.canvases.getHingeAnglesSnapshot();
+    const hingeAngles = this.getEffectiveHingeAnglesSnapshot();
     if (Object.keys(hingeAngles).length > 0) {
       patch.hingeAngles = hingeAngles;
     } else {
@@ -2452,8 +2471,19 @@ export class GuratEngine {
     if (this.joystickActive) {
       this.endJoystickTransform();
     }
-    this.transformMode = mode;
-    this.transformControls.setMode(toTransformControlsMode(mode));
+    let nextMode: TransformMode = mode;
+    if (this.selectedLightId) {
+      const light = this.lights.getLight(this.selectedLightId);
+      if (light) {
+        if (light.kind === 'point' && nextMode !== 'move') {
+          nextMode = 'move';
+        } else if (light.kind === 'spot' && nextMode === 'scale') {
+          nextMode = 'move';
+        }
+      }
+    }
+    this.transformMode = nextMode;
+    this.transformControls.setMode(toTransformControlsMode(nextMode));
     this.updateSelectionOverlay();
     this.emitSnapshot();
   }
@@ -3082,6 +3112,7 @@ export class GuratEngine {
       if (preparedState && prevCamera !== null) {
         this.cameraRig.setState(prevCamera);
       }
+      const resetForSequence = preparedBookmarks && opts.mode === 'sequence';
       if (preparedBookmarks) {
         if (opts.mode === 'sequence') {
           this.bookmarks.hydrate(savedBookmarks);
@@ -3090,7 +3121,12 @@ export class GuratEngine {
           this.bookmarks.pause();
         }
       }
-      if (preparedState) {
+      if (resetForSequence) {
+        this.hadTransientBookmarkEnv = false;
+        this.hadTransientBookmarkHinges = false;
+        this.applyEnvironmentToScene(undefined, false);
+        this.canvases.applyTransientHingeAngles(null);
+      } else if (preparedState) {
         this.hadTransientBookmarkEnv = prevHadTransientEnv;
         this.hadTransientBookmarkHinges = prevHadTransientHinges;
         this.applyEnvironmentToScene(prevTransientEnv, false);
@@ -5542,13 +5578,15 @@ export class GuratEngine {
   }
 
   private applySelectionSnapshot(sel: SelectionSnapshot): void {
-    const validLightId = sel.lightId && this.lights.getLight(sel.lightId) ? sel.lightId : null;
+    const validLight = sel.lightId ? (this.lights.getLight(sel.lightId) ?? null) : null;
+    const validLightId = validLight ? validLight.id : null;
     this.selectedLightId = validLightId;
     this.lights.setSelectedLightId(validLightId);
-    if (validLightId !== null) {
+    if (validLight !== null) {
       this.selectedCanvasId = null;
       this.selectedGuideId = null;
       this.tools.clearSelection();
+      this.normalizeTransformModeForLight(validLight.kind);
     } else {
       const validCanvasId =
         sel.canvasId && this.canvases.getCanvas(sel.canvasId) ? sel.canvasId : null;

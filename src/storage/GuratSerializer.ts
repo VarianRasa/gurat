@@ -763,11 +763,17 @@ function parseBookmark(
     return `Bookmark "${raw.id}" has invalid "thumbnailDataUrl".`;
   }
 
+  const thumbnailDataUrl =
+    typeof raw.thumbnailDataUrl === 'string' &&
+    SAFE_REFERENCE_IMAGE_DATA_URL.test(raw.thumbnailDataUrl)
+      ? raw.thumbnailDataUrl
+      : null;
+
   const bookmark: CameraBookmark = {
     id: raw.id,
     name: typeof raw.name === 'string' ? raw.name : 'Shot',
     camera: hydrateCamera(raw.camera, defaultCamera),
-    thumbnailDataUrl: typeof raw.thumbnailDataUrl === 'string' ? raw.thumbnailDataUrl : null,
+    thumbnailDataUrl,
     transitionMs:
       isFiniteNumber(raw.transitionMs) && raw.transitionMs >= 0
         ? Math.round(raw.transitionMs)

@@ -853,6 +853,57 @@ describe('GuratSerializer', () => {
       }
     }
   });
+
+  it('strips unsafe bookmarks[].thumbnailDataUrl values while preserving valid base64 PNG/JPG/WebP URLs', () => {
+    const unsafeUrls = [
+      'https://evil.example/thumb.png',
+      'http://evil.example/thumb.jpg',
+      'data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+',
+      'javascript:alert(1)',
+      '',
+    ];
+
+    for (const url of unsafeUrls) {
+      const project = createDefaultProject('bm-sec', 'Bookmark Security');
+      project.bookmarks = [
+        {
+          id: 'bm-1',
+          name: 'Shot 1',
+          camera: { ...project.camera, target: [...project.camera.target] },
+          thumbnailDataUrl: url,
+          transitionMs: 1000,
+        },
+      ];
+      const result = deserializeGuratProject(JSON.stringify(project));
+      expect(result.ok, `expected load with stripped thumbnail for ${url}`).toBe(true);
+      if (result.ok) {
+        expect(result.project.bookmarks[0].thumbnailDataUrl).toBeNull();
+      }
+    }
+
+    const safeUrls = [
+      'data:image/png;base64,iVBORw0KGgo=',
+      'data:image/jpeg;base64,/9j/4AAQ',
+      'data:image/webp;base64,UklGRh4A',
+    ];
+    for (const url of safeUrls) {
+      const project = createDefaultProject('bm-safe', 'Bookmark Safe');
+      project.bookmarks = [
+        {
+          id: 'bm-1',
+          name: 'Shot 1',
+          camera: { ...project.camera, target: [...project.camera.target] },
+          thumbnailDataUrl: url,
+          transitionMs: 1000,
+        },
+      ];
+      const result = deserializeGuratProject(JSON.stringify(project));
+      expect(result.ok).toBe(true);
+      if (result.ok) {
+        expect(result.project.bookmarks[0].thumbnailDataUrl).toBe(url);
+      }
+    }
+  });
 });
 
 describe('ProjectStore', () => {

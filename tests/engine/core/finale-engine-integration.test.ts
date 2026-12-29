@@ -1061,6 +1061,7 @@ describe('GuratEngine Finale Wave 2B + Phase 3 integration', () => {
     expect(setModeSpy).toHaveBeenCalledWith('translate');
 
     // Point light forces scale -> move
+    h.engine.selectLight(null);
     h.engine.setTransformMode('scale');
     setModeSpy.mockClear();
     h.engine.selectLight(point.id);
@@ -1068,11 +1069,13 @@ describe('GuratEngine Finale Wave 2B + Phase 3 integration', () => {
     expect(setModeSpy).toHaveBeenCalledWith('translate');
 
     // Spot light allows rotate, forces scale -> move
+    h.engine.selectLight(null);
     h.engine.setTransformMode('rotate');
     setModeSpy.mockClear();
     h.engine.selectLight(spot.id);
     expect(h.engine.getSnapshot().transformMode).toBe('rotate');
 
+    h.engine.selectLight(null);
     h.engine.setTransformMode('scale');
     setModeSpy.mockClear();
     h.engine.selectLight(spot.id);
@@ -1170,5 +1173,133 @@ describe('GuratEngine Finale Wave 2B + Phase 3 integration', () => {
     expect(h.engine.nudgeSelectedAxis('x', 1)).toBe(false);
     h.raw.transformMode = 'scale';
     expect(h.engine.nudgeSelectedAxis('x', 1)).toBe(false);
+  });
+
+  it('normalizes light transformMode on undo/redo, kind change, and setTransformMode', () => {
+    const h = createRealHarness();
+    const setModeSpy = (h.raw.transformControls as { setMode: ReturnType<typeof vi.fn> }).setMode;
+
+    // 1. Undoing delete of a point light while in rotate/scale normalizes mode back to move.
+    const point = h.engine.addSceneLight('point');
+    expect(point).not.toBeNull();
+    h.engine.deleteSceneLight(point!.id);
+    expect(h.engine.getSnapshot().selectedLightId).toBeNull();
+
+    h.engine.setTransformMode('scale');
+    setModeSpy.mockClear();
+    h.engine.undo();
+    expect(h.engine.getSnapshot().selectedLightId).toBe(point!.id);
+    expect(h.engine.getSnapshot().transformMode).toBe('move');
+    expect(setModeSpy).toHaveBeenCalledWith('translate');
+
+    h.engine.deleteSceneLight(point!.id);
+    h.engine.setTransformMode('rotate');
+    setModeSpy.mockClear();
+    h.engine.undo();
+    expect(h.engine.getSnapshot().transformMode).toBe('move');
+    expect(setModeSpy).toHaveBeenCalledWith('translate');
+
+    // 2. Direct setTransformMode guards unsupported modes for point & spot lights.
+    setModeSpy.mockClear();
+    h.engine.setTransformMode('rotate');
+    expect(h.engine.getSnapshot().transformMode).toBe('move');
+    expect(setModeSpy).toHaveBeenCalledWith('translate');
+
+    setModeSpy.mockClear();
+    h.engine.setTransformMode('scale');
+    expect(h.engine.getSnapshot().transformMode).toBe('move');
+    expect(setModeSpy).toHaveBeenCalledWith('translate');
+
+    const spot = h.engine.addSceneLight('spot');
+    expect(spot).not.toBeNull();
+    h.engine.setTransformMode('rotate');
+    expect(h.engine.getSnapshot().transformMode).toBe('rotate');
+
+    setModeSpy.mockClear();
+    h.engine.setTransformMode('scale');
+    expect(h.engine.getSnapshot().transformMode).toBe('move');
+    expect(setModeSpy).toHaveBeenCalledWith('translate');
+
+    // 3. Updating a selected spot light's kind to point while in rotate normalizes to move.
+    h.engine.setTransformMode('rotate');
+    setModeSpy.mockClear();
+    h.engine.updateSceneLight(spot!.id, { kind: 'point' });
+    expect(h.engine.getSnapshot().transformMode).toBe('move');
+    expect(setModeSpy).toHaveBeenCalledWith('translate');
+  });
+
+  it('resets transient bookmark env/hinges on sequence recordVideo restore and aligns captured hingeAngles', async () => {
+    const h = createRealHarness();
+    const canvas = h.canvases.createViewAlignedCanvas(h.camera, new THREE.Vector3(0, 0, 0));
+    h.engine.setCanvasHingePreset(canvas.id, 'left');
+    h.engine.setCanvasHingeAngle(canvas.id, 0);
+    h.engine.updateEnvironment({ backgroundColor: '#ffffff' });
+    h.engine.captureBookmark('Closed', true);
+
+    h.engine.setCanvasHingeAngle(canvas.id, Math.PI / 2);
+    h.engine.updateEnvironment({ backgroundColor: '#111827' });
+    h.engine.captureBookmark('Open', true);
+
+    const [closedBm, openBm] = h.bookmarks.getBookmarks();
+    h.bookmarks.updateBookmark(closedBm.id, { transitionMs: 100 });
+    h.bookmarks.updateBookmark(openBm.id, { transitionMs: 100 });
+
+    // Fly partially toward Closed so transient hinge angle differs from persisted Open (PI/2).
+    h.engine.flyToBookmark(closedBm.id);
+    const frame = h.bookmarks.tick(0.05);
+    expect(frame?.transientHingeAngles?.[canvas.id]).toBeDefined();
+    expect(frame!.transientHingeAngles![canvas.id]).toBeLessThan(Math.PI / 2);
+    h.raw.hadTransientBookmarkEnv = true;
+    h.raw.hadTransientBookmarkHinges = true;
+
+    const expectedTransientAngle = h.bookmarks.getTransientHingeAngles()![canvas.id];
+    h.engine.captureBookmark('Mid Shot', false);
+    const midShot = h.bookmarks.getBookmarks()[2];
+    expect(midShot.hingeAngles?.[canvas.id]).toBeCloseTo(expectedTransientAngle, 5);
+
+    h.engine.updateBookmarkToCurrentView(midShot.id);
+    expect(h.bookmarks.getBookmark(midShot.id)?.hingeAngles?.[canvas.id]).toBeCloseTo(
+      expectedTransientAngle,
+      5,
+    );
+
+    const prevCanvas = h.raw.renderer as { domElement: HTMLCanvasElement };
+    const fakeStream = { getTracks: () => [{ stop: vi.fn() }] } as unknown as MediaStream;
+    (prevCanvas.domElement as unknown as { captureStream: () => MediaStream }).captureStream =
+      vi.fn(() => fakeStream);
+
+    class FakeMediaRecorder {
+      static isTypeSupported = () => true;
+      state: 'inactive' | 'recording' = 'inactive';
+      mimeType = 'video/webm';
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start() {
+        this.state = 'recording';
+      }
+      stop() {
+        this.state = 'inactive';
+        this.ondataavailable?.({ data: new Blob(['seq'], { type: 'video/webm' }) });
+        this.onstop?.();
+      }
+    }
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+    const hingeSpy = vi.spyOn(h.canvases, 'applyTransientHingeAngles');
+
+    try {
+      const blob = await h.engine.recordVideo({ mode: 'sequence', fps: 20, durationSec: 0.2 });
+      expect(blob.size).toBeGreaterThan(0);
+      expect(h.raw.hadTransientBookmarkEnv).toBe(false);
+      expect(h.raw.hadTransientBookmarkHinges).toBe(false);
+      expect(h.bookmarks.getTransientEnvironment()).toBeNull();
+      expect(h.bookmarks.getTransientHingeAngles()).toBeNull();
+      expect(hingeSpy).toHaveBeenLastCalledWith(null);
+      expect(`#${((h.raw.scene as THREE.Scene).background as THREE.Color).getHexString()}`).toBe(
+        '#111827',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

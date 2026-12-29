@@ -65,9 +65,16 @@ function normalizePositionsToCube(positions: number[], targetSize = TARGET_BOUND
 export function loadReferenceImageFile(
   file: File,
 ): Promise<{ name: string; dataUrl: string; aspect: number }> {
-  const mimeOk = ALLOWED_IMAGE_MIME.has(file.type.toLowerCase());
-  const extOk = IMAGE_EXT_PATTERN.test(file.name);
-  if (!mimeOk && !extOk) {
+  const normalizedType = file.type.trim().toLowerCase();
+  if (normalizedType !== '') {
+    if (!ALLOWED_IMAGE_MIME.has(normalizedType)) {
+      return Promise.reject(
+        new Error(
+          `Unsupported reference image format: "${file.name}" (${normalizedType}). Use PNG, JPG, or WebP.`,
+        ),
+      );
+    }
+  } else if (!IMAGE_EXT_PATTERN.test(file.name)) {
     return Promise.reject(
       new Error(`Unsupported reference image format: "${file.name}". Use PNG, JPG, or WebP.`),
     );
@@ -82,6 +89,14 @@ export function loadReferenceImageFile(
       const dataUrl = typeof reader.result === 'string' ? reader.result : '';
       if (!dataUrl) {
         reject(new Error(`Image file "${file.name}" produced empty data.`));
+        return;
+      }
+      if (!SAFE_REFERENCE_IMAGE_DATA_URL.test(dataUrl)) {
+        reject(
+          new Error(
+            `Unsupported reference image data for "${file.name}". Use a base64 PNG, JPG, or WebP image.`,
+          ),
+        );
         return;
       }
       const img = new Image();

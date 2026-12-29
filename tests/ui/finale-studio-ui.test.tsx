@@ -17,6 +17,7 @@ import { TopBar } from '../../src/ui/components/TopBar';
 import { BottomContextDock } from '../../src/ui/components/BottomContextDock';
 import { StageDrawer } from '../../src/ui/components/StageDrawer';
 import { CanvasesRail } from '../../src/ui/components/CanvasesRail';
+import { BookmarksBar } from '../../src/ui/components/BookmarksBar';
 import { ExportModal } from '../../src/ui/components/ExportModal';
 
 function makeGuide(overrides: Partial<GuideData>): GuideData {
@@ -425,6 +426,56 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
     expect(scaleBtn.className).not.toContain('studio-chip-active');
     expect(screen.getByRole('button', { name: /delete selection/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /clear selection/i })).toBeTruthy();
+  });
+
+  it('BookmarksBar hides on mobile and lifts on desktop when a light is selected or Liquify is active', () => {
+    const light = makeLight();
+    const bookmark = {
+      id: 'bm-1',
+      name: 'Shot 1',
+      camera: {
+        target: [0, 0, 0] as [number, number, number],
+        azimuth: 0,
+        polar: 1,
+        distance: 5,
+        fov: 37.8,
+      },
+      thumbnailDataUrl: null,
+      transitionMs: 1200,
+    };
+
+    const { engine, emitSnapshot } = createFinaleMockEngine({
+      bookmarks: [bookmark],
+      lights: [light],
+      selectedLightId: light.id,
+      selectedStrokeIds: [],
+      activeTool: 'select',
+    });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    render(<BookmarksBar />);
+    const region = screen.getByRole('region', { name: /camera bookmarks/i });
+    expect(region.className).toContain('hidden md:flex');
+    expect(region.className).toContain('bottom-[108px]');
+
+    act(() => {
+      emitSnapshot({
+        selectedLightId: null,
+        activeTool: 'liquify',
+      });
+    });
+    expect(region.className).toContain('hidden md:flex');
+    expect(region.className).toContain('bottom-[108px]');
+
+    act(() => {
+      emitSnapshot({
+        selectedLightId: null,
+        activeTool: 'draw',
+      });
+    });
+    expect(region.className).not.toContain('hidden md:flex');
+    expect(region.className).not.toContain('bottom-[108px]');
+    expect(region.className).toContain('bottom-[120px] sm:bottom-[72px]');
   });
 
   it('stale engine detach does not cancel a newer engine toast timer', () => {

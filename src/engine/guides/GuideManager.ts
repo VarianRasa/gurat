@@ -391,6 +391,11 @@ export class GuideManager {
     name?: string,
     opacity = DEFAULT_REF_OPACITY,
   ): GuideData {
+    if (typeof dataUrl !== 'string' || !SAFE_REFERENCE_IMAGE_DATA_URL.test(dataUrl)) {
+      throw new Error(
+        'Invalid reference image data URL. Use a base64 PNG, JPG, or WebP data URL.',
+      );
+    }
     const seq = this.allocateGuideSeq();
     const id = `guide-${seq}`;
     const trimmed = name?.trim();

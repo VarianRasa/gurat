@@ -281,6 +281,31 @@ f -6 -5 -4
     expect(loaded.name).toBe('tri');
     expect(loaded.indices).toHaveLength(3);
   });
+
+  it('rejects mislabeled image MIME types and unsafe data URLs in loadReferenceImageFile', async () => {
+    const mislabeledSvg = new File(['<svg xmlns="http://www.w3.org/2000/svg"></svg>'], 'evil.png', {
+      type: 'image/svg+xml',
+    });
+    await expect(loadReferenceImageFile(mislabeledSvg)).rejects.toThrow(/unsupported reference image/i);
+
+    const OriginalFileReader = globalThis.FileReader;
+    class FakeFileReader {
+      result: string | null = null;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      readAsDataURL() {
+        this.result = 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=';
+        this.onload?.();
+      }
+    }
+    vi.stubGlobal('FileReader', FakeFileReader);
+    try {
+      const emptyMimeEvil = new File(['<svg></svg>'], 'evil.png', { type: '' });
+      await expect(loadReferenceImageFile(emptyMimeEvil)).rejects.toThrow(/unsupported reference image data/i);
+    } finally {
+      vi.stubGlobal('FileReader', OriginalFileReader);
+    }
+  });
 });
 
 describe('GuideManager advanced 3D guides', () => {
@@ -552,9 +577,32 @@ describe('GuideManager advanced 3D guides', () => {
     vi.stubGlobal('Image', SpyImage);
     try {
       for (const url of unsafeUrls) {
-        const ref = manager.createReferenceImageGuide(url, 1, [0, 0, 0], 'Unsafe Ref');
-        expect(manager.getGuideMesh(ref.id)).toBeDefined();
+        expect(() => manager.createReferenceImageGuide(url, 1, [0, 0, 0], 'Unsafe Ref')).toThrow();
       }
+      expect(manager.getGuides()).toHaveLength(0);
+      expect(assignedSrcs).toEqual([]);
+
+      // Hydrating a crafted unsafe guide still refuses to assign img.src
+      manager.hydrate({
+        guides: [
+          {
+            id: 'guide-crafted',
+            name: 'Crafted Unsafe',
+            type: 'reference-image',
+            visible: true,
+            position: [0, 0, 0],
+            rotation: [0, 0, 0],
+            scale: [1, 1, 1],
+            referenceImageDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+            referenceAspect: 1,
+            referenceOpacity: 0.75,
+          },
+        ],
+        activeGuideId: null,
+        defaultPlaneMode: 'ground',
+        guideLock: false,
+        isolate: false,
+      });
       expect(assignedSrcs).toEqual([]);
 
       // Safe PNG data URL is still allowed through
