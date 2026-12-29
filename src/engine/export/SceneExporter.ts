@@ -7,6 +7,7 @@ export interface ImageExportOptions {
   scale: 1 | 2 | 4;
   transparentBackground: boolean;
   hideObjects?: THREE.Object3D[];
+  maxWidth?: number;
 }
 
 const CUTOUT_ALPHA_TEST = 0.45;
@@ -194,10 +195,32 @@ export function exportCanvasToImage(
     renderer.render(scene, camera);
 
     const mimeType = opts.format === 'jpeg' ? 'image/jpeg' : 'image/png';
-    return renderer.domElement.toDataURL(
-      mimeType,
-      opts.format === 'jpeg' ? JPEG_QUALITY : undefined,
-    );
+    const quality = opts.format === 'jpeg' ? JPEG_QUALITY : undefined;
+    const sourceCanvas = renderer.domElement;
+
+    if (
+      opts.maxWidth !== undefined &&
+      Number.isFinite(opts.maxWidth) &&
+      opts.maxWidth > 0 &&
+      sourceCanvas.width > opts.maxWidth &&
+      sourceCanvas.height > 0
+    ) {
+      const targetWidth = Math.max(1, Math.round(opts.maxWidth));
+      const targetHeight = Math.max(
+        1,
+        Math.round(targetWidth * (sourceCanvas.height / sourceCanvas.width)),
+      );
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = targetWidth;
+      outCanvas.height = targetHeight;
+      const ctx = outCanvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(sourceCanvas, 0, 0, targetWidth, targetHeight);
+        return outCanvas.toDataURL(mimeType, quality);
+      }
+    }
+
+    return sourceCanvas.toDataURL(mimeType, quality);
   } finally {
     for (const entry of prevVisibilities) {
       entry.obj.visible = entry.visible;

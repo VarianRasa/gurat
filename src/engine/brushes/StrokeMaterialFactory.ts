@@ -304,6 +304,11 @@ varying vec2 vGuratUv;
     }
   }
 
+  releaseMaterial(material: THREE.Material): void {
+    this.materials.delete(material);
+    material.dispose();
+  }
+
   dispose(): void {
     for (const material of this.materials) {
       material.dispose();

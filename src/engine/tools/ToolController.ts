@@ -605,6 +605,14 @@ export class ToolController {
     return this.clipboard.length;
   }
 
+  getClipboardCount(): number {
+    return this.clipboard.length;
+  }
+
+  clearClipboard(): void {
+    this.clipboard = [];
+  }
+
   pasteClipboard(offset: Vec3 = DEFAULT_OFFSET): StrokeData[] {
     if (this.clipboard.length === 0) {
       return [];

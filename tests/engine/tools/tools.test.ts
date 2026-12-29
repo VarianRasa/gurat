@@ -534,4 +534,20 @@ describe('ToolController', () => {
     controller.previewTransformSelected('move', [0, 9, 0]);
     expectVec3Close(strokes.get('m-left')!.points[0].position, [-1, 2, 0]);
   });
+
+  it('tracks clipboard count and clears clipboard cleanly via getClipboardCount/clearClipboard', () => {
+    const { controller, strokes } = createHarness();
+    const s = makeLineStroke('clip-1', [0, 1, 2]);
+    controller.commitDrawnStroke(s);
+
+    expect(controller.getClipboardCount()).toBe(0);
+    controller.setSelection(['clip-1']);
+    expect(controller.copySelected()).toBe(1);
+    expect(controller.getClipboardCount()).toBe(1);
+
+    controller.clearClipboard();
+    expect(controller.getClipboardCount()).toBe(0);
+    expect(controller.pasteClipboard()).toEqual([]);
+    expect(strokes.size).toBe(1);
+  });
 });

@@ -478,4 +478,22 @@ describe('StrokeMaterialFactory', () => {
     expect(spy2).toHaveBeenCalledTimes(1);
     textures.dispose();
   });
+
+  it('releaseMaterial removes disposed materials from internal tracking so dispose does not re-dispose them', () => {
+    const textures = new BrushTextureFactory(64);
+    const factory = new StrokeMaterialFactory(textures);
+    const m1 = factory.createMaterial(createDefaultMaterial(), 'solid');
+    const m2 = factory.createMaterial({ ...createDefaultMaterial(), mode: 'glow' }, 'solid');
+    const spy1 = vi.spyOn(m1, 'dispose');
+    const spy2 = vi.spyOn(m2, 'dispose');
+
+    factory.releaseMaterial(m1);
+    expect(spy1).toHaveBeenCalledTimes(1);
+    expect(spy2).toHaveBeenCalledTimes(0);
+
+    factory.dispose();
+    expect(spy1).toHaveBeenCalledTimes(1);
+    expect(spy2).toHaveBeenCalledTimes(1);
+    textures.dispose();
+  });
 });

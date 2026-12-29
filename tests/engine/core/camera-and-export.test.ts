@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildStrokeGeometry } from '../../../src/engine/brushes/StrokeGeometryBuilder';
 import { CameraRig } from '../../../src/engine/core/CameraRig';
 import { createDefaultEngineSnapshot } from '../../../src/engine/core/GuratEngine';
@@ -342,5 +342,108 @@ describe('exportCanvasToImage', () => {
     });
     expect(guideOverlay.visible).toBe(true);
     expect(pixelRatio).toBe(1);
+  });
+
+  it('downscales via maxWidth before restoring overlays and skips full-res toDataURL encoding', () => {
+    const scene = new THREE.Scene();
+    const initialBg = new THREE.Color('#ffffff');
+    scene.background = initialBg;
+    const camera = new THREE.PerspectiveCamera(45, 4 / 3, 0.1, 100);
+    const guideOverlay = new THREE.Group();
+    guideOverlay.visible = true;
+
+    const sourceToDataURL = vi.fn(() => 'data:image/jpeg;base64,fullres');
+    const sourceCanvas = {
+      width: 800,
+      height: 600,
+      toDataURL: sourceToDataURL,
+    };
+
+    const drawEvents: Array<{
+      overlayVisible: boolean;
+      src: unknown;
+      dx: number;
+      dy: number;
+      dw: number;
+      dh: number;
+    }> = [];
+    const fakeThumbCanvas = {
+      width: 0,
+      height: 0,
+      getContext: (type: string) =>
+        type === '2d'
+          ? {
+              drawImage: (src: unknown, dx: number, dy: number, dw: number, dh: number) => {
+                drawEvents.push({
+                  overlayVisible: guideOverlay.visible,
+                  src,
+                  dx,
+                  dy,
+                  dw,
+                  dh,
+                });
+              },
+            }
+          : null,
+      toDataURL: (mime: string) => `data:${mime};base64,thumb`,
+    };
+
+    const prevDocument = globalThis.document;
+    const createElementSpy = vi.fn((tag: string) => {
+      if (tag === 'canvas') return fakeThumbCanvas;
+      throw new Error(`Unexpected tag: ${tag}`);
+    });
+    if (prevDocument) {
+      vi.spyOn(prevDocument, 'createElement').mockImplementation(
+        createElementSpy as unknown as typeof document.createElement,
+      );
+    } else {
+      vi.stubGlobal('document', { createElement: createElementSpy });
+    }
+
+    let renderCount = 0;
+    const fakeRenderer = {
+      domElement: sourceCanvas,
+      getSize: (target: THREE.Vector2) => target.set(800, 600),
+      setSize: () => {},
+      getPixelRatio: () => 1,
+      setPixelRatio: () => {},
+      getClearColor: (target: THREE.Color) => target.set(0xffffff),
+      getClearAlpha: () => 1,
+      setClearColor: () => {},
+      render: () => {
+        renderCount++;
+      },
+    } as unknown as THREE.WebGLRenderer;
+
+    try {
+      const thumb = exportCanvasToImage(fakeRenderer, scene, camera, {
+        format: 'jpeg',
+        scale: 1,
+        transparentBackground: false,
+        hideObjects: [guideOverlay],
+        maxWidth: 320,
+      });
+
+      expect(thumb).toBe('data:image/jpeg;base64,thumb');
+      expect(sourceToDataURL).not.toHaveBeenCalled();
+      expect(fakeThumbCanvas.width).toBe(320);
+      expect(fakeThumbCanvas.height).toBe(240);
+      expect(drawEvents).toEqual([
+        {
+          overlayVisible: false,
+          src: sourceCanvas,
+          dx: 0,
+          dy: 0,
+          dw: 320,
+          dh: 240,
+        },
+      ]);
+      expect(guideOverlay.visible).toBe(true);
+      expect(renderCount).toBe(2);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -307,7 +307,6 @@ export class GuratEngine {
   private selectedGuideId: string | null = null;
   private transformMode: TransformMode = 'move';
   private showGizmo = false;
-  private clipboardCount = 0;
   private stylusDetected = false;
 
   private strokeIdSeq = 1;
@@ -577,7 +576,7 @@ export class GuratEngine {
       selectedGuideId: this.selectedGuideId,
       transformMode: this.transformMode,
       showGizmo: this.showGizmo,
-      clipboardCount: this.clipboardCount,
+      clipboardCount: this.tools.getClipboardCount(),
       navigationMode: this.input.getNavigationMode(),
       touchOrbitMode: this.input.isTouchOrbitMode(),
       stylusDetected: this.stylusDetected,
@@ -594,9 +593,11 @@ export class GuratEngine {
   }
 
   setTool(tool: ToolId): void {
+    this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
     this.isDrawingGuide = false;
     this.tools.setTool(tool);
+    this.updateSelectionOverlay();
     this.emitSnapshot();
   }
 
@@ -779,6 +780,7 @@ export class GuratEngine {
 
   deleteGuide(id: string): void {
     if (!this.guides.getGuide(id)) return;
+    this.cancelActiveJoystickTransform();
     const before = this.guides.serialize();
     const prevSelected = this.selectedGuideId;
     const deleted = this.guides.deleteGuide(id);
@@ -812,6 +814,7 @@ export class GuratEngine {
     if (id !== null && !this.guides.getGuide(id)) {
       return;
     }
+    this.cancelActiveJoystickTransform();
     this.selectedGuideId = id;
     if (id !== null) {
       this.tools.clearSelection();
@@ -1018,6 +1021,7 @@ export class GuratEngine {
 
   selectGroupStrokes(id: string): void {
     if (!this.stage.getGroup(id)) return;
+    this.cancelActiveJoystickTransform();
     this.selectedGuideId = null;
     this.tools.selectGroup(id);
     this.updateSelectionOverlay();
@@ -1196,7 +1200,7 @@ export class GuratEngine {
   }
 
   copySelected(): void {
-    this.clipboardCount = this.tools.copySelected();
+    this.tools.copySelected();
     this.emitSnapshot();
   }
 
@@ -1222,6 +1226,7 @@ export class GuratEngine {
   }
 
   deleteSelected(): void {
+    this.cancelActiveJoystickTransform();
     if (this.selectedGuideId !== null) {
       this.deleteGuide(this.selectedGuideId);
       return;
@@ -1234,6 +1239,7 @@ export class GuratEngine {
   }
 
   clearSelection(): void {
+    this.cancelActiveJoystickTransform();
     this.selectedGuideId = null;
     this.tools.clearSelection();
     this.updateSelectionOverlay();
@@ -1253,6 +1259,7 @@ export class GuratEngine {
   }
 
   undo(): void {
+    this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
     if (!this.history.undo()) return;
     this.pruneSelection();
@@ -1264,6 +1271,7 @@ export class GuratEngine {
   }
 
   redo(): void {
+    this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
     if (!this.history.redo()) return;
     this.pruneSelection();
@@ -1302,23 +1310,12 @@ export class GuratEngine {
   captureThumbnail(): string | null {
     if (this.disposed) return null;
     try {
-      const fullDataUrl = this.exportImage({
+      return this.exportImage({
         format: 'jpeg',
         scale: 1,
         transparentBackground: false,
+        maxWidth: THUMBNAIL_MAX_WIDTH,
       });
-      const sourceCanvas = this.renderer.domElement;
-      if (sourceCanvas.width <= THUMBNAIL_MAX_WIDTH || sourceCanvas.height <= 0) {
-        return fullDataUrl;
-      }
-      const thumbCanvas = document.createElement('canvas');
-      const aspect = sourceCanvas.height / sourceCanvas.width;
-      thumbCanvas.width = THUMBNAIL_MAX_WIDTH;
-      thumbCanvas.height = Math.max(1, Math.round(THUMBNAIL_MAX_WIDTH * aspect));
-      const ctx = thumbCanvas.getContext('2d');
-      if (!ctx) return fullDataUrl;
-      ctx.drawImage(sourceCanvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
-      return thumbCanvas.toDataURL('image/jpeg', 0.8);
     } catch {
       return null;
     }
@@ -1348,12 +1345,11 @@ export class GuratEngine {
   }
 
   hydrateProject(project: GuratProject): void {
+    this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
-    this.joystickActive = false;
-    this.activeGuideTransform = null;
     this.isDrawingGuide = false;
     this.selectedGuideId = null;
-    this.clipboardCount = 0;
+    this.tools.clearClipboard();
     this.tools.clearSelection();
     this.history.clear();
 
@@ -1786,19 +1782,6 @@ export class GuratEngine {
 
   private resolveEraseWorldPoint(sample: DrawPointerSample): Vec3 | null {
     const ray = this.sampleToRay(sample.clientX, sample.clientY);
-    if (this.guides.getActiveGuideId() !== null) {
-      const guideHit = this.guides.raycastSurface(
-        ray,
-        this.cameraRig.camera,
-        this.cameraRig.getTarget(),
-        false,
-        null,
-      );
-      if (guideHit && guideHit.guideId !== null) {
-        return guideHit.position;
-      }
-    }
-
     const strokeHit = this.pickAccessibleStrokeMesh(ray);
     if (strokeHit) {
       return [strokeHit.point.x, strokeHit.point.y, strokeHit.point.z];
@@ -1961,6 +1944,21 @@ export class GuratEngine {
     this.guidePreviewLine.visible = count >= 2;
   }
 
+  private cancelActiveJoystickTransform(): void {
+    if (this.activeGuideTransform) {
+      const { id, before } = this.activeGuideTransform;
+      this.activeGuideTransform = null;
+      if (this.guides.getGuide(id)) {
+        this.guides.transformGuide(id, before.position, before.rotation, before.scale);
+      }
+    }
+    this.joystickActive = false;
+    this.joystickMoveAccum = [0, 0, 0];
+    this.joystickRotateAccum = [0, 0, 0];
+    this.joystickScaleAccum = 1;
+    this.tools.cancelTransformSession();
+  }
+
   private cancelTransientDrawings(): void {
     this.activeStroke = null;
     this.activeStrokeStartedOnGuideId = null;
@@ -2000,9 +1998,9 @@ export class GuratEngine {
     mesh.geometry.dispose();
     const mat = mesh.material;
     if (Array.isArray(mat)) {
-      for (const m of mat) m.dispose();
+      for (const m of mat) this.materialFactory.releaseMaterial(m);
     } else {
-      mat.dispose();
+      this.materialFactory.releaseMaterial(mat);
     }
     this.strokeMeshes.delete(id);
   }
@@ -2041,7 +2039,7 @@ export class GuratEngine {
       current.userData.guratGrainId !== grainId
     ) {
       const next = this.materialFactory.createMaterial(config, grainId);
-      current.dispose();
+      this.materialFactory.releaseMaterial(current);
       return next;
     }
     this.materialFactory.updateMaterial(current, config);
