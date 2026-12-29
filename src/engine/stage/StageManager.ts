@@ -1,0 +1,400 @@
+import type { EnvironmentConfig, GroupData } from '../core/types';
+
+export interface EnvironmentPreset {
+  id: string;
+  name: string;
+  backgroundColor: string;
+  gridOpacity: number;
+  lightAzimuth: number;
+  lightElevation: number;
+  shadowsEnabled: boolean;
+}
+
+export const ENVIRONMENT_PRESETS: readonly EnvironmentPreset[] = Object.freeze([
+  Object.freeze({
+    id: 'paper-white',
+    name: 'Paper White',
+    backgroundColor: '#f5f5f7',
+    gridOpacity: 0.35,
+    lightAzimuth: Math.PI / 4,
+    lightElevation: Math.PI / 3,
+    shadowsEnabled: true,
+  }),
+  Object.freeze({
+    id: 'warm-sketch',
+    name: 'Warm Sketch',
+    backgroundColor: '#f4efe6',
+    gridOpacity: 0.32,
+    lightAzimuth: Math.PI / 5,
+    lightElevation: (Math.PI * 5) / 14,
+    shadowsEnabled: true,
+  }),
+  Object.freeze({
+    id: 'soft-mist',
+    name: 'Soft Mist',
+    backgroundColor: '#e8edf2',
+    gridOpacity: 0.3,
+    lightAzimuth: Math.PI / 3,
+    lightElevation: Math.PI / 3,
+    shadowsEnabled: true,
+  }),
+  Object.freeze({
+    id: 'studio-neutral',
+    name: 'Studio Neutral',
+    backgroundColor: '#d9dce1',
+    gridOpacity: 0.38,
+    lightAzimuth: Math.PI / 4,
+    lightElevation: Math.PI / 3,
+    shadowsEnabled: true,
+  }),
+  Object.freeze({
+    id: 'dark-slate',
+    name: 'Dark Slate',
+    backgroundColor: '#1e2430',
+    gridOpacity: 0.28,
+    lightAzimuth: Math.PI / 4,
+    lightElevation: Math.PI / 3,
+    shadowsEnabled: true,
+  }),
+  Object.freeze({
+    id: 'midnight',
+    name: 'Midnight',
+    backgroundColor: '#0f1117',
+    gridOpacity: 0.22,
+    lightAzimuth: (Math.PI * 2) / 5,
+    lightElevation: Math.PI / 3,
+    shadowsEnabled: true,
+  }),
+]);
+
+const GROUP_COLORS: readonly string[] = [
+  '#3b82f6',
+  '#10b981',
+  '#f59e0b',
+  '#ef4444',
+  '#8b5cf6',
+  '#ec4899',
+  '#06b6d4',
+  '#84cc16',
+];
+
+const DEFAULT_PRESET = ENVIRONMENT_PRESETS[0];
+
+function clampOpacity(value: number, fallback: number): number {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(0, Math.min(1, value));
+}
+
+function createDefaultEnvironment(): EnvironmentConfig {
+  return {
+    presetId: DEFAULT_PRESET.id,
+    backgroundColor: DEFAULT_PRESET.backgroundColor,
+    showGrid: true,
+    gridOpacity: DEFAULT_PRESET.gridOpacity,
+    lightAzimuth: DEFAULT_PRESET.lightAzimuth,
+    lightElevation: DEFAULT_PRESET.lightElevation,
+    shadowsEnabled: DEFAULT_PRESET.shadowsEnabled,
+  };
+}
+
+function createDefaultGroup(): GroupData {
+  return {
+    id: 'group-1',
+    name: 'Group 1',
+    color: GROUP_COLORS[0],
+    visible: true,
+    locked: false,
+    parentId: null,
+  };
+}
+
+export class StageManager {
+  private groups: GroupData[];
+  private activeGroupId: string;
+  private soloGroupId: string | null = null;
+  private environment: EnvironmentConfig;
+  private nextGroupSeq = 2;
+
+  constructor() {
+    const initial = createDefaultGroup();
+    this.groups = [initial];
+    this.activeGroupId = initial.id;
+    this.environment = createDefaultEnvironment();
+  }
+
+  getGroups(): GroupData[] {
+    return this.groups.map((group) => ({ ...group }));
+  }
+
+  getGroup(id: string): GroupData | undefined {
+    const found = this.groups.find((group) => group.id === id);
+    return found ? { ...found } : undefined;
+  }
+
+  getActiveGroupId(): string {
+    return this.activeGroupId;
+  }
+
+  setActiveGroup(id: string): void {
+    if (this.groups.some((group) => group.id === id)) {
+      this.activeGroupId = id;
+    }
+  }
+
+  createGroup(name?: string, color?: string): GroupData {
+    const seq = this.allocateGroupSeq();
+    const id = `group-${seq}`;
+    const trimmedName = name?.trim();
+    const trimmedColor = color?.trim();
+    const group: GroupData = {
+      id,
+      name: trimmedName && trimmedName.length > 0 ? trimmedName : `Group ${seq}`,
+      color:
+        trimmedColor && trimmedColor.length > 0
+          ? trimmedColor
+          : GROUP_COLORS[(seq - 1) % GROUP_COLORS.length],
+      visible: true,
+      locked: false,
+      parentId: null,
+    };
+    this.groups.push(group);
+    this.activeGroupId = group.id;
+    return { ...group };
+  }
+
+  renameGroup(id: string, name: string): void {
+    const group = this.groups.find((item) => item.id === id);
+    const trimmed = name.trim();
+    if (group && trimmed.length > 0) {
+      group.name = trimmed;
+    }
+  }
+
+  setGroupColor(id: string, color: string): void {
+    const group = this.groups.find((item) => item.id === id);
+    const trimmed = color.trim();
+    if (group && trimmed.length > 0) {
+      group.color = trimmed;
+    }
+  }
+
+  setGroupVisibility(id: string, visible: boolean): void {
+    const group = this.groups.find((item) => item.id === id);
+    if (group) {
+      group.visible = visible;
+    }
+  }
+
+  setGroupLocked(id: string, locked: boolean): void {
+    const group = this.groups.find((item) => item.id === id);
+    if (group) {
+      group.locked = locked;
+    }
+  }
+
+  getSoloGroupId(): string | null {
+    return this.soloGroupId;
+  }
+
+  toggleSoloGroup(id: string): void {
+    if (!this.groups.some((group) => group.id === id)) {
+      return;
+    }
+    this.soloGroupId = this.soloGroupId === id ? null : id;
+  }
+
+  reorderGroup(id: string, targetIndex: number): void {
+    if (!Number.isFinite(targetIndex)) {
+      return;
+    }
+    const currentIndex = this.groups.findIndex((group) => group.id === id);
+    if (currentIndex === -1) {
+      return;
+    }
+    const clampedIndex = Math.max(0, Math.min(this.groups.length - 1, Math.trunc(targetIndex)));
+    if (clampedIndex === currentIndex) {
+      return;
+    }
+    const [moved] = this.groups.splice(currentIndex, 1);
+    this.groups.splice(clampedIndex, 0, moved);
+  }
+
+  duplicateGroup(id: string): GroupData | null {
+    const index = this.groups.findIndex((group) => group.id === id);
+    if (index === -1) {
+      return null;
+    }
+    const source = this.groups[index];
+    const seq = this.allocateGroupSeq();
+    const copy: GroupData = {
+      ...source,
+      id: `group-${seq}`,
+      name: `${source.name} Copy`,
+    };
+    this.groups.splice(index + 1, 0, copy);
+    this.activeGroupId = copy.id;
+    return { ...copy };
+  }
+
+  deleteGroup(id: string): boolean {
+    if (this.groups.length <= 1) {
+      return false;
+    }
+    const index = this.groups.findIndex((group) => group.id === id);
+    if (index === -1) {
+      return false;
+    }
+    this.groups.splice(index, 1);
+    if (this.soloGroupId === id) {
+      this.soloGroupId = null;
+    }
+    if (this.activeGroupId === id) {
+      const nextIndex = Math.max(0, index - 1);
+      this.activeGroupId = this.groups[nextIndex].id;
+    }
+    return true;
+  }
+
+  mergeGroupDown(id: string, reassignStrokes: (fromId: string, toId: string) => void): boolean {
+    const index = this.groups.findIndex((group) => group.id === id);
+    if (index <= 0) {
+      return false;
+    }
+    const target = this.groups[index - 1];
+    reassignStrokes(id, target.id);
+    this.groups.splice(index, 1);
+    if (this.soloGroupId === id) {
+      this.soloGroupId = null;
+    }
+    if (this.activeGroupId === id) {
+      this.activeGroupId = target.id;
+    }
+    return true;
+  }
+
+  isGroupEditable(id: string): boolean {
+    const group = this.groups.find((item) => item.id === id);
+    if (!group || group.locked) {
+      return false;
+    }
+    return this.isGroupVisible(id);
+  }
+
+  isGroupVisible(id: string): boolean {
+    const group = this.groups.find((item) => item.id === id);
+    if (!group) {
+      return false;
+    }
+    if (this.soloGroupId !== null) {
+      return group.id === this.soloGroupId;
+    }
+    return group.visible;
+  }
+
+  getEnvironment(): EnvironmentConfig {
+    return { ...this.environment };
+  }
+
+  updateEnvironment(patch: Partial<EnvironmentConfig>): void {
+    if (patch.presetId !== undefined) {
+      this.environment.presetId = patch.presetId;
+    }
+    if (patch.backgroundColor !== undefined) {
+      this.environment.backgroundColor = patch.backgroundColor;
+    }
+    if (patch.showGrid !== undefined) {
+      this.environment.showGrid = patch.showGrid;
+    }
+    if (patch.gridOpacity !== undefined && Number.isFinite(patch.gridOpacity)) {
+      this.environment.gridOpacity = clampOpacity(patch.gridOpacity, this.environment.gridOpacity);
+    }
+    if (patch.lightAzimuth !== undefined && Number.isFinite(patch.lightAzimuth)) {
+      this.environment.lightAzimuth = patch.lightAzimuth;
+    }
+    if (patch.lightElevation !== undefined && Number.isFinite(patch.lightElevation)) {
+      this.environment.lightElevation = patch.lightElevation;
+    }
+    if (patch.shadowsEnabled !== undefined) {
+      this.environment.shadowsEnabled = patch.shadowsEnabled;
+    }
+  }
+
+  applyPreset(presetId: string): void {
+    const preset = ENVIRONMENT_PRESETS.find((item) => item.id === presetId);
+    if (!preset) {
+      return;
+    }
+    this.environment = {
+      presetId: preset.id,
+      backgroundColor: preset.backgroundColor,
+      showGrid: this.environment.showGrid,
+      gridOpacity: preset.gridOpacity,
+      lightAzimuth: preset.lightAzimuth,
+      lightElevation: preset.lightElevation,
+      shadowsEnabled: preset.shadowsEnabled,
+    };
+  }
+
+  serialize(): { groups: GroupData[]; activeGroupId: string; environment: EnvironmentConfig } {
+    return {
+      groups: this.getGroups(),
+      activeGroupId: this.activeGroupId,
+      environment: this.getEnvironment(),
+    };
+  }
+
+  hydrate(data: { groups: GroupData[]; activeGroupId: string; environment: EnvironmentConfig }): void {
+    if (data.groups.length === 0) {
+      const fallback = createDefaultGroup();
+      this.groups = [fallback];
+      this.activeGroupId = fallback.id;
+    } else {
+      this.groups = data.groups.map((group) => ({
+        ...group,
+        parentId: group.parentId ?? null,
+      }));
+      const hasActive = this.groups.some((group) => group.id === data.activeGroupId);
+      this.activeGroupId = hasActive ? data.activeGroupId : this.groups[0].id;
+    }
+
+    this.soloGroupId = null;
+
+    const defaults = createDefaultEnvironment();
+    this.environment = {
+      presetId: data.environment.presetId,
+      backgroundColor: data.environment.backgroundColor,
+      showGrid: data.environment.showGrid,
+      gridOpacity: clampOpacity(data.environment.gridOpacity, defaults.gridOpacity),
+      lightAzimuth: Number.isFinite(data.environment.lightAzimuth)
+        ? data.environment.lightAzimuth
+        : defaults.lightAzimuth,
+      lightElevation: Number.isFinite(data.environment.lightElevation)
+        ? data.environment.lightElevation
+        : defaults.lightElevation,
+      shadowsEnabled: data.environment.shadowsEnabled,
+    };
+
+    let maxSeq = 1;
+    for (const group of this.groups) {
+      const match = /^group-(\d+)$/.exec(group.id);
+      if (match) {
+        const parsed = Number.parseInt(match[1], 10);
+        if (parsed > maxSeq) {
+          maxSeq = parsed;
+        }
+      }
+    }
+    this.nextGroupSeq = maxSeq + 1;
+  }
+
+  private allocateGroupSeq(): number {
+    while (this.groups.some((group) => group.id === `group-${this.nextGroupSeq}`)) {
+      this.nextGroupSeq++;
+    }
+    const seq = this.nextGroupSeq;
+    this.nextGroupSeq++;
+    return seq;
+  }
+}
