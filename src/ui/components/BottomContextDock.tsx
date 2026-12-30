@@ -12,6 +12,7 @@ import {
   FlipVertical2,
   Focus,
   Frame,
+  Lasso,
   Layers,
   Lock,
   Maximize2,
@@ -20,6 +21,7 @@ import {
   RotateCw,
   Spline,
   Square,
+  SquareDashed,
   SquareStack,
   Trash2,
   Triangle,
@@ -29,6 +31,7 @@ import {
 } from 'lucide-react';
 import type { GuideData, PrimitiveKind } from '../../engine/core/types';
 import type { LiquifyMode } from '../../engine/tools/LiquifyMath';
+import type { SelectMarqueeMode } from '../../engine/tools/SelectionMarquee';
 import type { TransformMode } from '../../engine/tools/ToolController';
 import { useGuratStore, type TransformPadMode } from '../store/useGuratStore';
 
@@ -66,6 +69,26 @@ const LIQUIFY_MODES: Array<{ id: LiquifyMode; label: string }> = [
   { id: 'push', label: 'Push' },
   { id: 'pinch', label: 'Pinch' },
   { id: 'comb', label: 'Comb' },
+];
+
+const SELECT_DRAG_MODES: Array<{
+  id: SelectMarqueeMode;
+  label: string;
+  title: string;
+  icon: React.ReactNode;
+}> = [
+  {
+    id: 'lasso',
+    label: 'Lasso',
+    title: 'Lasso drag select (draw freeform loop around strokes)',
+    icon: <Lasso className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />,
+  },
+  {
+    id: 'box',
+    label: 'Box',
+    title: 'Box drag select (drag rectangle around strokes)',
+    icon: <SquareDashed className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />,
+  },
 ];
 
 const PUCK_MAX_OFFSET = 20;
@@ -426,9 +449,41 @@ export function BottomContextDock() {
               </button>
             </div>
 
-            <span className="px-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
-              {label}
-            </span>
+            <div className="flex items-center gap-2">
+              {snapshot.activeTool === 'select' ? (
+                <div
+                  role="group"
+                  aria-label="Drag selection mode"
+                  className="flex items-center gap-0.5 rounded-xl bg-[var(--studio-surface-subtle)] p-0.5"
+                >
+                  {SELECT_DRAG_MODES.map((m) => {
+                    const active = snapshot.selectDragMode === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        aria-label={`${m.label} select`}
+                        aria-pressed={active}
+                        title={m.title}
+                        onClick={() => engine?.setSelectDragMode?.(m.id)}
+                        className={`flex min-h-10 items-center gap-1 rounded-lg px-2 text-[11px] font-medium tracking-tight transition-colors ${
+                          active
+                            ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
+                            : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
+                        }`}
+                      >
+                        {m.icon}
+                        <span className="hidden sm:inline">{m.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              <span className="px-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                {label}
+              </span>
+            </div>
           </div>
 
           {dockTab === 'liquify' ? (
@@ -926,6 +981,39 @@ export function BottomContextDock() {
       className={`pointer-events-none fixed inset-x-0 bottom-4 z-20 flex flex-wrap items-center justify-center gap-2 px-3 xl:flex-nowrap ${hideOnMobileDrawer}`}
     >
       <div className="studio-pill pointer-events-auto relative flex max-w-[calc(100vw-88px)] flex-wrap items-center justify-center gap-0.5 rounded-3xl px-1.5 py-1 sm:max-w-[calc(100vw-24px)] xl:flex-nowrap xl:rounded-full">
+        {snapshot.activeTool === 'select' ? (
+          <>
+            <div
+              role="group"
+              aria-label="Drag selection mode"
+              className="flex items-center gap-0.5 rounded-full bg-[var(--studio-surface-subtle)] p-0.5"
+            >
+              {SELECT_DRAG_MODES.map((m) => {
+                const active = snapshot.selectDragMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    aria-label={`${m.label} select`}
+                    aria-pressed={active}
+                    title={m.title}
+                    onClick={() => engine?.setSelectDragMode?.(m.id)}
+                    className={`flex min-h-10 items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium tracking-tight transition-colors ${
+                      active
+                        ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
+                        : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
+                    }`}
+                  >
+                    {m.icon}
+                    <span className="hidden sm:inline">{m.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <span className="studio-divider-y mx-0.5" aria-hidden="true" />
+          </>
+        ) : null}
+
         {/* Draw 3D Guide */}
         <button
           type="button"

@@ -306,7 +306,7 @@ export function TopBar({
             onClick={() => engine?.setTool('select')}
             aria-label="Select"
             aria-pressed={snapshot.activeTool === 'select'}
-            title="Select (S)"
+            title="Select (S): click to pick or drag to multi-select"
             className={`studio-btn ${snapshot.activeTool === 'select' ? 'studio-btn-active' : ''}`}
           >
             <MousePointer2 className="h-4 w-4" strokeWidth={1.7} />
