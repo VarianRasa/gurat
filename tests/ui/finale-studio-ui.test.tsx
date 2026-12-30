@@ -476,7 +476,7 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
     });
     expect(region.className).not.toContain('hidden md:flex');
     expect(region.className).not.toContain('bottom-[192px]');
-    expect(region.className).toContain('bottom-[120px] sm:bottom-[76px]');
+    expect(region.className).toContain('bottom-[164px] sm:bottom-[76px]');
   });
 
   it('QA polish: enforces narrow-viewport drawer exclusivity, mobile surface/z-index, BrushSidebar hiding, FocalLengthPill outside-click, and single-row Canvases actions', () => {

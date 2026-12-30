@@ -428,4 +428,30 @@ describe('Studio HUD & Zustand bridge', () => {
     expect(engine.undo).toHaveBeenCalledTimes(1);
     expect(engine.redo).toHaveBeenCalledTimes(1);
   });
+
+  it('BottomContextDock exposes 3D, XY, YZ, and XZ all-axis drawing plane buttons', () => {
+    const { engine } = createMockEngine({ defaultPlaneMode: 'view' });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    render(<BottomContextDock />);
+
+    const viewBtn = screen.getByRole('button', { name: /drawing plane: 3d view/i });
+    const xyBtn = screen.getByRole('button', { name: /drawing plane: xy vertical wall/i });
+    const yzBtn = screen.getByRole('button', { name: /drawing plane: yz side wall/i });
+    const xzBtn = screen.getByRole('button', { name: /drawing plane: xz ground floor/i });
+
+    expect(viewBtn.getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.click(xyBtn);
+    expect(engine.setDefaultPlaneMode).toHaveBeenCalledWith('xy');
+    expect(xyBtn.getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.click(yzBtn);
+    expect(engine.setDefaultPlaneMode).toHaveBeenCalledWith('yz');
+    expect(yzBtn.getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.click(xzBtn);
+    expect(engine.setDefaultPlaneMode).toHaveBeenCalledWith('ground');
+    expect(xzBtn.getAttribute('aria-pressed')).toBe('true');
+  });
 });

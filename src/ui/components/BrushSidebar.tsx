@@ -213,7 +213,7 @@ export function BrushSidebar() {
         showContextualBar ? 'max-md:hidden' : ''
       }`}
     >
-      <div className="studio-pill studio-scrollbar pointer-events-auto flex max-h-[calc(100vh-var(--gurat-topbar-h,112px)-186px)] w-[54px] flex-col items-center gap-1.5 overflow-y-auto rounded-[27px] px-1.5 py-2 md:max-h-[calc(100vh-140px)]">
+      <div className="studio-pill studio-scrollbar pointer-events-auto flex max-h-[calc(100vh-var(--gurat-topbar-h,112px)-236px)] w-[54px] flex-col items-center gap-1.5 overflow-y-auto rounded-[27px] px-1.5 py-2 md:max-h-[calc(100vh-140px)]">
         {/* Brush Library trigger */}
         <button
           type="button"

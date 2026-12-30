@@ -69,7 +69,12 @@ const VALID_PRIMITIVE_KINDS: ReadonlySet<string> = new Set<PrimitiveKind>([
 ]);
 
 const VALID_MIRROR_AXES: ReadonlySet<string> = new Set(['x', 'y', 'z']);
-const VALID_PLANE_MODES: ReadonlySet<string> = new Set<DefaultPlaneMode>(['ground', 'view']);
+const VALID_PLANE_MODES: ReadonlySet<string> = new Set<DefaultPlaneMode>([
+  'ground',
+  'view',
+  'xy',
+  'yz',
+]);
 const VALID_SUN_MODES: ReadonlySet<string> = new Set<SunMode>(['sun', 'moon']);
 const VALID_LIGHT_KINDS: ReadonlySet<string> = new Set<SceneLightData['kind']>(['point', 'spot']);
 const VALID_BEND_AXES: ReadonlySet<string> = new Set(['x', 'y']);

@@ -662,6 +662,36 @@ export class GuideManager {
       };
     }
 
+    if (this.defaultPlaneMode === 'xy') {
+      _planeNormal.set(0, 0, 1);
+      _plane.setFromNormalAndCoplanarPoint(_planeNormal, orbitTarget);
+      if (!_worldRay.intersectPlane(_plane, _planeHit)) {
+        return null;
+      }
+      const normalZ = _worldRay.direction.z > 0 ? -1 : 1;
+      return {
+        position: toVec3(_planeHit),
+        normal: [0, 0, normalZ],
+        guideId: null,
+        clamped: false,
+      };
+    }
+
+    if (this.defaultPlaneMode === 'yz') {
+      _planeNormal.set(1, 0, 0);
+      _plane.setFromNormalAndCoplanarPoint(_planeNormal, orbitTarget);
+      if (!_worldRay.intersectPlane(_plane, _planeHit)) {
+        return null;
+      }
+      const normalX = _worldRay.direction.x > 0 ? -1 : 1;
+      return {
+        position: toVec3(_planeHit),
+        normal: [normalX, 0, 0],
+        guideId: null,
+        clamped: false,
+      };
+    }
+
     return this.intersectViewAlignedPlane(_worldRay, camera, orbitTarget);
   }
 

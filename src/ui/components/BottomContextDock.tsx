@@ -13,7 +13,6 @@ import {
   Focus,
   Frame,
   Lasso,
-  Layers,
   Lock,
   Maximize2,
   Move,
@@ -29,7 +28,11 @@ import {
   Waves,
   X,
 } from 'lucide-react';
-import type { GuideData, PrimitiveKind } from '../../engine/core/types';
+import type {
+  DefaultPlaneMode,
+  GuideData,
+  PrimitiveKind,
+} from '../../engine/core/types';
 import type { LiquifyMode } from '../../engine/tools/LiquifyMath';
 import type { SelectMarqueeMode } from '../../engine/tools/SelectionMarquee';
 import type { TransformMode } from '../../engine/tools/ToolController';
@@ -88,6 +91,38 @@ const SELECT_DRAG_MODES: Array<{
     label: 'Box',
     title: 'Box drag select (drag rectangle around strokes)',
     icon: <SquareDashed className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />,
+  },
+];
+
+const DRAWING_PLANES: Array<{
+  id: DefaultPlaneMode;
+  label: string;
+  ariaLabel: string;
+  title: string;
+}> = [
+  {
+    id: 'view',
+    label: '3D',
+    ariaLabel: 'Drawing plane: 3D View',
+    title: 'Free 3D View: follows camera angle across X, Y, Z and snaps depth to existing strokes',
+  },
+  {
+    id: 'xy',
+    label: 'XY',
+    ariaLabel: 'Drawing plane: XY vertical wall',
+    title: 'Vertical XY wall plane (draw across X and Y axes)',
+  },
+  {
+    id: 'yz',
+    label: 'YZ',
+    ariaLabel: 'Drawing plane: YZ side wall',
+    title: 'Vertical YZ side plane (draw across Y and Z axes)',
+  },
+  {
+    id: 'ground',
+    label: 'XZ',
+    ariaLabel: 'Drawing plane: XZ ground floor',
+    title: 'Horizontal XZ ground floor (Y = 0)',
   },
 ];
 
@@ -1102,31 +1137,33 @@ export function BottomContextDock() {
 
         {renderGuideModifierSliders(activeGuide)}
 
-        {/* 3D View / Ground plane switch */}
-        <button
-          type="button"
-          onClick={() =>
-            engine?.setDefaultPlaneMode(
-              snapshot.defaultPlaneMode === 'ground' ? 'view' : 'ground',
-            )
-          }
-          aria-label={`Default plane: ${
-            snapshot.defaultPlaneMode === 'ground' ? 'Ground' : '3D View'
-          }`}
-          title={
-            snapshot.defaultPlaneMode === 'ground'
-              ? 'Drawing on horizontal Ground plane (Y = 0). Click to switch to 3D View plane'
-              : 'Drawing in 3D View (follows camera angle across X, Y, Z). Click to lock to Ground floor'
-          }
-          className={`studio-btn gap-1.5 px-2.5 text-[12px] font-medium tracking-tight ${
-            snapshot.defaultPlaneMode === 'view' ? 'studio-btn-active' : ''
-          }`}
+        {/* All-axis drawing plane switcher: 3D | XY | YZ | XZ */}
+        <div
+          role="group"
+          aria-label="Drawing plane"
+          className="flex items-center gap-0.5 rounded-full bg-[var(--studio-surface-subtle)] p-0.5"
         >
-          <Layers className="h-4 w-4 shrink-0" strokeWidth={1.65} />
-          <span className="hidden sm:inline">
-            {snapshot.defaultPlaneMode === 'ground' ? 'Ground' : '3D View'}
-          </span>
-        </button>
+          {DRAWING_PLANES.map((plane) => {
+            const active = snapshot.defaultPlaneMode === plane.id;
+            return (
+              <button
+                key={plane.id}
+                type="button"
+                aria-label={plane.ariaLabel}
+                aria-pressed={active}
+                title={plane.title}
+                onClick={() => engine?.setDefaultPlaneMode(plane.id)}
+                className={`flex min-h-10 min-w-[34px] items-center justify-center rounded-full px-2 text-[11px] font-semibold tracking-tight transition-colors ${
+                  active
+                    ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
+                    : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
+                }`}
+              >
+                {plane.label}
+              </button>
+            );
+          })}
+        </div>
 
         {/* Saved Guides popover trigger */}
         <button

@@ -219,7 +219,7 @@ export type NavigationMode = 'mouse' | 'trackpad';
 
 export type ThemeMode = 'light' | 'dark';
 
-export type DefaultPlaneMode = 'ground' | 'view';
+export type DefaultPlaneMode = 'ground' | 'view' | 'xy' | 'yz';
 
 export interface GuratProject {
   schemaVersion: 3;
