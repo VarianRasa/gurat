@@ -399,4 +399,33 @@ describe('Studio HUD & Zustand bridge', () => {
     fireEvent.click(screen.getByRole('button', { name: /home view/i }));
     expect(engine.snapCamera).toHaveBeenCalledWith('home');
   });
+
+  it('TopBar renders always-accessible Undo and Redo buttons reflecting history state', () => {
+    const { engine, emitSnapshot } = createMockEngine({ canUndo: false, canRedo: false });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    render(
+      <TopBar
+        onOpenGallery={vi.fn()}
+        onOpenExport={vi.fn()}
+        onQuickSave={vi.fn()}
+      />,
+    );
+
+    const undoBtn = screen.getByRole('button', { name: /^undo$/i }) as HTMLButtonElement;
+    const redoBtn = screen.getByRole('button', { name: /^redo$/i }) as HTMLButtonElement;
+    expect(undoBtn.disabled).toBe(true);
+    expect(redoBtn.disabled).toBe(true);
+
+    act(() => {
+      emitSnapshot({ canUndo: true, canRedo: true });
+    });
+    expect(undoBtn.disabled).toBe(false);
+    expect(redoBtn.disabled).toBe(false);
+
+    fireEvent.click(undoBtn);
+    fireEvent.click(redoBtn);
+    expect(engine.undo).toHaveBeenCalledTimes(1);
+    expect(engine.redo).toHaveBeenCalledTimes(1);
+  });
 });

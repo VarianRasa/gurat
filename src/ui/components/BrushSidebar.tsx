@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { Activity, Brush, PenLine, Redo2, Undo2 } from 'lucide-react';
+import { Activity, Brush, PenLine } from 'lucide-react';
 import { getBrushPreset } from '../../engine/brushes/BrushPresets';
 import { useGuratStore } from '../store/useGuratStore';
 
@@ -304,30 +304,6 @@ export function BrushSidebar() {
               }}
             />
           </span>
-        </button>
-
-        <div className="studio-divider-x w-6 shrink-0" aria-hidden="true" />
-
-        {/* Undo / Redo */}
-        <button
-          type="button"
-          disabled={!snapshot.canUndo}
-          onClick={() => engine?.undo()}
-          aria-label="Undo"
-          title="Undo (Ctrl+Z)"
-          className="studio-btn shrink-0"
-        >
-          <Undo2 className="h-4 w-4" strokeWidth={1.7} />
-        </button>
-        <button
-          type="button"
-          disabled={!snapshot.canRedo}
-          onClick={() => engine?.redo()}
-          aria-label="Redo"
-          title="Redo (Ctrl+Shift+Z)"
-          className="studio-btn shrink-0"
-        >
-          <Redo2 className="h-4 w-4" strokeWidth={1.7} />
         </button>
       </div>
     </aside>
