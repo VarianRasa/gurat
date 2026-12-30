@@ -10,6 +10,7 @@ import {
   Film,
   FlipHorizontal2,
   FolderOpen,
+  Globe,
   Layers,
   Menu,
   Minus,
@@ -25,6 +26,8 @@ import {
   Shapes,
   Sun,
   Undo2,
+  UploadCloud,
+  User,
   Waves,
   Wind,
 } from 'lucide-react';
@@ -75,6 +78,10 @@ export function TopBar({
   const toggleTheme = useGuratStore((s) => s.toggleTheme);
   const toggleBookmarks = useGuratStore((s) => s.toggleBookmarks);
   const openSettings = useGuratStore((s) => s.openSettings);
+  const currentUser = useGuratStore((s) => s.currentUser);
+  const openCommunity = useGuratStore((s) => s.openCommunity);
+  const openPublishModal = useGuratStore((s) => s.openPublishModal);
+  const openAuthModal = useGuratStore((s) => s.openAuthModal);
 
   const isLeftHanded = handedness === 'left';
   const idPrefix = useId();
@@ -176,19 +183,19 @@ export function TopBar({
                 <Menu className="h-4 w-4 shrink-0" strokeWidth={1.8} />
               </button>
 
-              <span className="studio-divider-y" aria-hidden="true" />
+              <span className="studio-divider-y hidden sm:block" aria-hidden="true" />
 
               <button
                 type="button"
                 onClick={onOpenGallery}
                 title={`${snapshot.projectName} (Open Projects)`}
-                className="flex min-h-10 min-w-0 flex-col justify-center rounded-full px-1.5 text-left transition-colors hover:bg-[var(--studio-hover)] sm:px-2"
+                className="hidden min-h-10 min-w-0 flex-col justify-center rounded-full px-1.5 text-left transition-colors hover:bg-[var(--studio-hover)] sm:flex sm:px-2"
               >
-                <span className="max-w-[52px] truncate text-[12px] font-semibold leading-tight tracking-tight sm:max-w-[120px] sm:text-[12.5px] lg:max-w-[152px]">
+                <span className="max-w-[120px] truncate text-[12.5px] font-semibold leading-tight tracking-tight lg:max-w-[152px]">
                   {snapshot.projectName}
                 </span>
                 {saveStatus ? (
-                  <span className="max-w-[52px] truncate text-[10px] leading-tight text-[var(--studio-fg-muted)] sm:max-w-[120px] lg:max-w-[152px]">
+                  <span className="max-w-[120px] truncate text-[10px] leading-tight text-[var(--studio-fg-muted)] lg:max-w-[152px]">
                     {saveStatus}
                   </span>
                 ) : null}
@@ -243,6 +250,33 @@ export function TopBar({
                 >
                   <Download className="h-4 w-4 shrink-0" strokeWidth={1.7} />
                   <span>Export PNG / WebM / GLB</span>
+                </button>
+
+                <div className="studio-divider-x my-0.5" aria-hidden="true" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenPopover('none');
+                    openCommunity('artworks');
+                  }}
+                  className="studio-chip w-full justify-start gap-2.5 px-3"
+                >
+                  <Globe className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                  <span>Community Hub</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenPopover('none');
+                    openPublishModal('artwork');
+                  }}
+                  className="studio-chip w-full justify-start gap-2.5 px-3"
+                >
+                  <UploadCloud className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                  <span>Publish to Community</span>
                 </button>
 
                 <div className="studio-divider-x my-0.5" aria-hidden="true" />
@@ -432,6 +466,45 @@ export function TopBar({
           }`}
         >
           <div className="studio-pill flex items-center gap-0.5 rounded-full px-1 py-1 sm:px-1.5">
+            <button
+              type="button"
+              onClick={() => openCommunity('artworks')}
+              aria-label="Community"
+              title="Community Hub"
+              className="studio-btn shrink-0"
+            >
+              <Globe className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (currentUser) {
+                  openCommunity('dashboard');
+                } else {
+                  openAuthModal('login');
+                }
+              }}
+              aria-label="Account"
+              title={
+                currentUser
+                  ? `@${currentUser.username} (My Studio)`
+                  : 'Sign In / Account'
+              }
+              className="studio-btn shrink-0"
+            >
+              {currentUser ? (
+                <span
+                  aria-hidden="true"
+                  className="flex h-6 w-6 items-center justify-center rounded-full bg-[var(--studio-active-bg)] text-[11px] font-semibold text-[var(--studio-active-fg)]"
+                >
+                  {(currentUser.displayName.trim().charAt(0) || currentUser.username.charAt(0) || 'A').toUpperCase()}
+                </span>
+              ) : (
+                <User className="h-4 w-4" strokeWidth={1.75} />
+              )}
+            </button>
+
             <button
               type="button"
               onClick={toggleTheme}

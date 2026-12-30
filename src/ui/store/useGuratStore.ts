@@ -5,6 +5,11 @@ import {
   type GuratEngine,
 } from '../../engine/core/GuratEngine';
 import type { ThemeMode } from '../../engine/core/types';
+import type {
+  AuthProvidersInfo,
+  AuthUser,
+  CommunityTab,
+} from '../../services/communityApi';
 
 export type OpenPopover =
   | 'none'
@@ -95,6 +100,16 @@ export interface GuratStoreState {
   transformPadMode: TransformPadMode;
   customBrushModalOpen: boolean;
   editingBrushId: string | null;
+  currentUser: AuthUser | null;
+  authProviders: AuthProvidersInfo | null;
+  authModalOpen: boolean;
+  authModalMode: 'login' | 'register';
+  communityOpen: boolean;
+  communityInitialTab: CommunityTab;
+  communityCreatorUsername: string | null;
+  publishModalOpen: boolean;
+  publishInitialKind: 'artwork' | 'brush';
+  publishInitialBrushId: string | null;
   attachEngine(engine: GuratEngine): () => void;
   setOpenPopover(p: OpenPopover): void;
   togglePopover(p: Exclude<OpenPopover, 'none'>): void;
@@ -117,6 +132,14 @@ export interface GuratStoreState {
   openSettings(tab?: SettingsTab): void;
   openCustomBrushStudio(sourceBrushId?: string | null): void;
   closeCustomBrushStudio(): void;
+  setCurrentUser(user: AuthUser | null): void;
+  setAuthProviders(providers: AuthProvidersInfo | null): void;
+  openAuthModal(mode?: 'login' | 'register'): void;
+  closeAuthModal(): void;
+  openCommunity(tab?: CommunityTab, creatorUsername?: string | null): void;
+  closeCommunity(): void;
+  openPublishModal(kind?: 'artwork' | 'brush', brushId?: string | null): void;
+  closePublishModal(): void;
 }
 
 function applyThemeToDocument(theme: ThemeMode): void {
@@ -172,6 +195,16 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   transformPadMode: 'joystick',
   customBrushModalOpen: false,
   editingBrushId: null,
+  currentUser: null,
+  authProviders: null,
+  authModalOpen: false,
+  authModalMode: 'login',
+  communityOpen: false,
+  communityInitialTab: 'artworks',
+  communityCreatorUsername: null,
+  publishModalOpen: false,
+  publishInitialKind: 'artwork',
+  publishInitialBrushId: null,
 
   attachEngine(engine) {
     applyThemeToDocument(get().theme);
@@ -350,6 +383,55 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
     set({
       customBrushModalOpen: false,
       editingBrushId: null,
+    });
+  },
+
+  setCurrentUser(currentUser) {
+    set({ currentUser });
+  },
+
+  setAuthProviders(authProviders) {
+    set({ authProviders });
+  },
+
+  openAuthModal(mode = 'login') {
+    set({
+      authModalOpen: true,
+      authModalMode: mode,
+      openPopover: 'none',
+    });
+  },
+
+  closeAuthModal() {
+    set({ authModalOpen: false });
+  },
+
+  openCommunity(tab = 'artworks', creatorUsername = null) {
+    set({
+      communityOpen: true,
+      communityInitialTab: tab,
+      communityCreatorUsername: creatorUsername,
+      openPopover: 'none',
+    });
+  },
+
+  closeCommunity() {
+    set({ communityOpen: false });
+  },
+
+  openPublishModal(kind = 'artwork', brushId = null) {
+    set({
+      publishModalOpen: true,
+      publishInitialKind: kind,
+      publishInitialBrushId: brushId,
+      openPopover: 'none',
+    });
+  },
+
+  closePublishModal() {
+    set({
+      publishModalOpen: false,
+      publishInitialBrushId: null,
     });
   },
 }));
