@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import type { GrainTextureId } from '../core/types';
+import {
+  MAX_CUSTOM_TIP_DATA_URL_LENGTH,
+  SAFE_CUSTOM_TIP_DATA_URL,
+  type GrainTextureId,
+} from '../core/types';
 
 export type { GrainTextureId } from '../core/types';
 
@@ -7,6 +11,7 @@ const STAMP_TEXTURES: ReadonlySet<GrainTextureId> = new Set<GrainTextureId>([
   'leaf',
   'spray',
   'dot',
+  'cloud',
 ]);
 
 const GRAIN_SEEDS: Readonly<Record<GrainTextureId, number>> = {
@@ -19,6 +24,13 @@ const GRAIN_SEEDS: Readonly<Record<GrainTextureId, number>> = {
   leaf: 707,
   spray: 808,
   dot: 909,
+  pastel: 1013,
+  chalk: 1117,
+  'ink-wash': 1223,
+  sponge: 1327,
+  hatch: 1433,
+  fur: 1543,
+  cloud: 1657,
 };
 
 function createMulberry32(seed: number): () => number {
@@ -339,9 +351,202 @@ function fillDot(data: Uint8Array, size: number): void {
   }
 }
 
+function fillPastel(data: Uint8Array, size: number, seed: number): void {
+  const rng = createMulberry32(seed);
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const edgeDist = Math.min(v, 1 - v);
+    const band = smoothstep(0.03, 0.22, edgeDist);
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const velvet = periodicFbm(u, v, 6, 10, 3, seed + 11, true);
+      const fibers = periodicValueNoise(u, v, 5, 32, seed + 53, true);
+      const powder = rng();
+      const grain = smoothstep(0.2, 0.78, velvet * 0.55 + fibers * 0.25 + powder * 0.2);
+      const alpha = band * (0.28 + 0.68 * grain);
+      writeAlphaPixel(data, y * size + x, alpha);
+    }
+  }
+}
+
+function fillChalk(data: Uint8Array, size: number, seed: number): void {
+  const rng = createMulberry32(seed);
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const edgeDist = Math.min(v, 1 - v);
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const chip = periodicFbm(u, v, 10, 14, 3, seed + 13, true);
+      const edgeNoise = (chip - 0.5) * 0.16;
+      const band = smoothstep(0.05 + edgeNoise, 0.19 + edgeNoise, edgeDist);
+      const coarse = periodicFbm(u, v, 16, 20, 3, seed + 61, true);
+      const dust = rng();
+      const grit = smoothstep(0.38, 0.72, coarse * 0.72 + dust * 0.28);
+      const alpha = band * (0.04 + 0.94 * grit);
+      writeAlphaPixel(data, y * size + x, alpha);
+    }
+  }
+}
+
+function fillInkWash(data: Uint8Array, size: number, seed: number): void {
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const edgeDist = Math.min(v, 1 - v);
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const billow = periodicFbm(u, v, 3, 5, 4, seed + 23, true);
+      const warp = (billow - 0.5) * 0.18;
+      const d = edgeDist + warp;
+      const fade = smoothstep(0.01, 0.2, d);
+      const darkRim = smoothstep(0.04, 0.15, d) * (1 - smoothstep(0.15, 0.29, d)) * 0.34;
+      const mottle = periodicFbm(u, v, 7, 9, 3, seed + 89, true);
+      const alpha = fade * Math.min(0.96, 0.34 + 0.44 * mottle + darkRim);
+      writeAlphaPixel(data, y * size + x, alpha);
+    }
+  }
+}
+
+function fillSponge(data: Uint8Array, size: number, seed: number): void {
+  const rng = createMulberry32(seed);
+  const poreCount = 46;
+  const pores: Array<{ u: number; v: number; r: number; depth: number }> = [];
+  for (let i = 0; i < poreCount; i++) {
+    pores.push({
+      u: rng(),
+      v: rng(),
+      r: 0.04 + rng() * 0.085,
+      depth: 0.55 + rng() * 0.45,
+    });
+  }
+
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    for (let x = 0; x < size; x++) {
+      const u = (x + 0.5) / size;
+      const bodyNoise = periodicFbm(u, v, 6, 6, 3, seed + 31, true);
+      let density = 0.72 + 0.28 * bodyNoise;
+
+      for (let p = 0; p < pores.length; p++) {
+        const pore = pores[p];
+        let du = Math.abs(u - pore.u);
+        let dv = Math.abs(v - pore.v);
+        if (du > 0.5) du = 1 - du;
+        if (dv > 0.5) dv = 1 - dv;
+        const dist = Math.hypot(du, dv);
+        if (dist < pore.r) {
+          const cavity = 1 - smoothstep(pore.r * 0.35, pore.r, dist);
+          density -= cavity * pore.depth * 0.88;
+        }
+      }
+
+      const alpha = smoothstep(0.14, 0.62, density);
+      writeAlphaPixel(data, y * size + x, alpha);
+    }
+  }
+}
+
+function fillHatch(data: Uint8Array, size: number, seed: number): void {
+  const lineFreq = 10;
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const edgeDist = Math.min(v, 1 - v);
+    const outerFade = smoothstep(0.02, 0.14, edgeDist);
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const wobble = (periodicValueNoise(u, v, 4, 8, seed + 47, true) - 0.5) * 0.18;
+      const phase = (u + v + wobble) * lineFreq;
+      const distToLine = Math.abs((phase - Math.floor(phase)) - 0.5);
+      const stroke = 1 - smoothstep(0.11, 0.2, distToLine);
+      const inkBreak = 0.7 + 0.3 * periodicFbm(u, v, 8, 12, 2, seed + 79, true);
+      writeAlphaPixel(data, y * size + x, outerFade * stroke * inkBreak);
+    }
+  }
+}
+
+function fillFur(data: Uint8Array, size: number, seed: number): void {
+  const rng = createMulberry32(seed);
+  const strandCount = 28;
+  const weights = new Float32Array(strandCount);
+  const drifts = new Float32Array(strandCount);
+  for (let s = 0; s < strandCount; s++) {
+    weights[s] = 0.5 + 0.5 * rng();
+    drifts[s] = (rng() - 0.5) * 0.35;
+  }
+
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const edgeDist = Math.min(v, 1 - v);
+    const envelope = smoothstep(0.02, 0.24, edgeDist);
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const wave = Math.sin(u * Math.PI * 2) * 0.035;
+      const shiftedV = v + wave;
+      const strandPos = ((shiftedV % 1) + 1) % 1 * strandCount;
+      const idx = Math.min(strandCount - 1, Math.floor(strandPos));
+      const local = strandPos - Math.floor(strandPos);
+      const taper = 0.55 + 0.45 * Math.sin((u + drifts[idx]) * Math.PI * 2);
+      const ridge = 1 - Math.abs(local * 2 - 1);
+      const hair = smoothstep(0.28, 0.85, ridge) * weights[idx] * Math.max(0.25, taper);
+      const softUndercoat = 0.16 * periodicFbm(u, v, 6, 16, 2, seed + 97, true);
+      writeAlphaPixel(data, y * size + x, envelope * Math.min(1, hair + softUndercoat));
+    }
+  }
+}
+
+function fillCloud(data: Uint8Array, size: number, seed: number): void {
+  const rng = createMulberry32(seed);
+  const lobes: Array<{ cx: number; cy: number; r: number; weight: number }> = [
+    { cx: 0.5, cy: 0.5, r: 0.27, weight: 0.92 },
+  ];
+  for (let i = 0; i < 10; i++) {
+    const angle = (i / 10) * Math.PI * 2 + rng() * 0.4;
+    const dist = 0.1 + rng() * 0.13;
+    lobes.push({
+      cx: 0.5 + Math.cos(angle) * dist,
+      cy: 0.5 + Math.sin(angle) * dist,
+      r: 0.13 + rng() * 0.1,
+      weight: 0.52 + rng() * 0.36,
+    });
+  }
+
+  for (let y = 0; y < size; y++) {
+    const isBorderY = y === 0 || y === size - 1;
+    const py = (y + 0.5) / size;
+    for (let x = 0; x < size; x++) {
+      if (isBorderY || x === 0 || x === size - 1) {
+        writeAlphaPixel(data, y * size + x, 0);
+        continue;
+      }
+      const px = (x + 0.5) / size;
+      let puff = 0;
+      for (let i = 0; i < lobes.length; i++) {
+        const lobe = lobes[i];
+        const d = Math.hypot(px - lobe.cx, py - lobe.cy);
+        if (d < lobe.r) {
+          const val = (1 - smoothstep(0.0, lobe.r, d)) * lobe.weight;
+          puff = Math.max(puff, val);
+        }
+      }
+      const wisp = 0.72 + 0.28 * periodicFbm(px, py, 5, 5, 3, seed + 131);
+      const borderFade = 1 - smoothstep(0.32, 0.47, Math.hypot(px - 0.5, py - 0.5));
+      writeAlphaPixel(data, y * size + x, puff * wisp * borderFade);
+    }
+  }
+}
+
+export function isValidCustomTipDataUrl(dataUrl: string): boolean {
+  return (
+    typeof dataUrl === 'string' &&
+    dataUrl.length > 0 &&
+    dataUrl.length <= MAX_CUSTOM_TIP_DATA_URL_LENGTH &&
+    SAFE_CUSTOM_TIP_DATA_URL.test(dataUrl)
+  );
+}
+
 export class BrushTextureFactory {
   private readonly size: number;
   private readonly cache = new Map<GrainTextureId, THREE.DataTexture>();
+  private readonly customTipCache = new Map<string, THREE.Texture>();
 
   constructor(size = 128) {
     this.size = Number.isFinite(size) ? Math.max(16, Math.floor(size)) : 128;
@@ -385,6 +590,27 @@ export class BrushTextureFactory {
       case 'dot':
         fillDot(data, size);
         break;
+      case 'pastel':
+        fillPastel(data, size, seed);
+        break;
+      case 'chalk':
+        fillChalk(data, size, seed);
+        break;
+      case 'ink-wash':
+        fillInkWash(data, size, seed);
+        break;
+      case 'sponge':
+        fillSponge(data, size, seed);
+        break;
+      case 'hatch':
+        fillHatch(data, size, seed);
+        break;
+      case 'fur':
+        fillFur(data, size, seed);
+        break;
+      case 'cloud':
+        fillCloud(data, size, seed);
+        break;
     }
 
     const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
@@ -401,10 +627,52 @@ export class BrushTextureFactory {
     return texture;
   }
 
+  getCustomTipTexture(dataUrl: string): THREE.Texture | null {
+    if (!isValidCustomTipDataUrl(dataUrl)) {
+      return null;
+    }
+    const cached = this.customTipCache.get(dataUrl);
+    if (cached) {
+      return cached;
+    }
+
+    const texture = new THREE.Texture();
+    texture.wrapS = THREE.ClampToEdgeWrapping;
+    texture.wrapT = THREE.ClampToEdgeWrapping;
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.generateMipmaps = false;
+    texture.colorSpace = THREE.SRGBColorSpace;
+
+    if (typeof Image !== 'undefined') {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (this.customTipCache.get(dataUrl) !== texture) return;
+        texture.image = img;
+        texture.needsUpdate = true;
+      };
+      img.onerror = () => {
+        if (this.customTipCache.get(dataUrl) === texture) {
+          this.customTipCache.delete(dataUrl);
+          texture.dispose();
+        }
+      };
+      img.src = dataUrl;
+    }
+
+    this.customTipCache.set(dataUrl, texture);
+    return texture;
+  }
+
   dispose(): void {
     for (const texture of this.cache.values()) {
       texture.dispose();
     }
     this.cache.clear();
+    for (const texture of this.customTipCache.values()) {
+      texture.dispose();
+    }
+    this.customTipCache.clear();
   }
 }

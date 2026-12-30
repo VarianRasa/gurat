@@ -11,7 +11,7 @@ import { useGuratStore } from '../store/useGuratStore';
 const CATEGORIES: Array<{ id: BrushCategory; label: string }> = [
   { id: 'sketch', label: 'Sketch' },
   { id: 'paint', label: 'Paint' },
-  { id: 'graphic', label: 'Graphic' },
+  { id: 'pattern', label: 'Graphic' },
   { id: 'nature', label: 'Nature' },
 ];
 

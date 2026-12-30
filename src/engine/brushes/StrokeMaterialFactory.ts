@@ -46,17 +46,18 @@ function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
-function buildPatternHeaderGlsl(isGlow: boolean): string {
+function buildPatternHeaderGlsl(isGlow: boolean, usePointOpacity: boolean): string {
   const glowVaryings = isGlow
     ? /* glsl */ `
 varying vec3 vGuratViewNormal;
 varying vec3 vGuratViewPos;
 `
     : '';
+  const opacityVarying = usePointOpacity ? '\nvarying float vPointOpacity;\n' : '';
 
   return /* glsl */ `
 varying vec2 vGuratUv;
-${glowVaryings}
+${opacityVarying}${glowVaryings}
 uniform float uPatternType;
 uniform float uPatternIntensity;
 uniform float uPatternAngle;
@@ -218,6 +219,7 @@ function applySurfaceState(
   mode: MaterialMode,
   opacity: number,
   grainId: GrainTextureId,
+  hasCustomTip = false,
 ): void {
   const wasTransparent = material.transparent;
   const clampedOpacity = clamp01(Number.isFinite(opacity) ? opacity : 1);
@@ -227,7 +229,7 @@ function applySurfaceState(
     material.transparent = clampedOpacity < 0.999;
     material.depthWrite = clampedOpacity >= 0.999;
   } else {
-    const isAlphaTextured = !OPAQUE_GRAIN_TEXTURES.has(grainId);
+    const isAlphaTextured = hasCustomTip || !OPAQUE_GRAIN_TEXTURES.has(grainId);
     material.transparent = clampedOpacity < 0.999 || isAlphaTextured;
     material.depthWrite = !material.transparent;
   }
@@ -254,11 +256,20 @@ export class StrokeMaterialFactory {
     return this.toonEnabledUniform.value >= 0.5;
   }
 
-  createMaterial(config: StrokeMaterialConfig, grainId: GrainTextureId): THREE.Material {
+  createMaterial(
+    config: StrokeMaterialConfig,
+    grainId: GrainTextureId,
+    customTipDataUrl?: string,
+    usePointOpacity = true,
+  ): THREE.Material {
     const mode = config.mode;
     const isLit = mode === 'shaded' || mode === 'cutout';
     const isGlow = mode === 'glow';
-    const texture = this.textures.getTexture(grainId);
+    const customTexture = customTipDataUrl
+      ? this.textures.getCustomTipTexture(customTipDataUrl)
+      : null;
+    const hasCustomTip = customTexture !== null;
+    const texture = customTexture ?? this.textures.getTexture(grainId);
 
     const uniforms: GuratMaterialUniforms = {
       uPatternType: { value: PATTERN_INDEX[config.pattern] ?? 0 },
@@ -287,13 +298,16 @@ export class StrokeMaterialFactory {
           toneMapped: false,
         });
 
-    applySurfaceState(material, mode, config.opacity, grainId);
+    applySurfaceState(material, mode, config.opacity, grainId, hasCustomTip);
 
     material.userData.guratMode = mode;
     material.userData.guratGrainId = grainId;
+    material.userData.guratCustomTipDataUrl = hasCustomTip ? customTipDataUrl : undefined;
+    material.userData.guratHasCustomTip = hasCustomTip;
     material.userData.guratUniforms = uniforms;
     material.userData.guratBaseColor = new THREE.Color(config.color);
-    material.customProgramCacheKey = () => `gurat-stroke-${mode}`;
+    material.customProgramCacheKey = () =>
+      `gurat-stroke-${mode}${usePointOpacity ? '' : '-fill'}`;
 
     material.onBeforeCompile = (shader) => {
       shader.uniforms.uPatternType = uniforms.uPatternType;
@@ -305,33 +319,41 @@ export class StrokeMaterialFactory {
         shader.uniforms.uToonEnabled = this.toonEnabledUniform;
       }
 
+      const opacityVertHeader = usePointOpacity
+        ? 'attribute float aOpacity;\nvarying float vPointOpacity;\n'
+        : '';
+      const opacityVertAssign = usePointOpacity ? '\tvPointOpacity = aOpacity;\n' : '';
       const vertexHeader = isGlow
         ? `
 varying vec2 vGuratUv;
-varying vec3 vGuratViewNormal;
+${opacityVertHeader}varying vec3 vGuratViewNormal;
 varying vec3 vGuratViewPos;
 `
         : `
 varying vec2 vGuratUv;
-`;
+${opacityVertHeader}`;
       const vertexAssign = isGlow
         ? `
 	vGuratUv = uv;
-	vGuratViewNormal = normalMatrix * normal;
+${opacityVertAssign}	vGuratViewNormal = normalMatrix * normal;
 	vGuratViewPos = -mvPosition.xyz;
 `
         : `
 	vGuratUv = uv;
-`;
+${opacityVertAssign}`;
 
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>\n${vertexHeader}`)
         .replace('#include <project_vertex>', `#include <project_vertex>\n${vertexAssign}`);
 
-      const fragHeader = `${buildPatternHeaderGlsl(isGlow)}${isLit ? TOON_HEADER_GLSL : ''}`;
+      const fragHeader = `${buildPatternHeaderGlsl(isGlow, usePointOpacity)}${isLit ? TOON_HEADER_GLSL : ''}`;
+      const opacityFragApply = usePointOpacity ? '\tdiffuseColor.a *= vPointOpacity;\n' : '';
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>\n${fragHeader}`)
-        .replace('#include <color_fragment>', `#include <color_fragment>\n${PATTERN_APPLY_GLSL}`);
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>\n${opacityFragApply}${PATTERN_APPLY_GLSL}`,
+        );
 
       if (isLit) {
         shader.fragmentShader = shader.fragmentShader
@@ -355,7 +377,7 @@ varying vec2 vGuratUv;
   }
 
   createFillMaterial(config: StrokeMaterialConfig): THREE.Material {
-    const material = this.createMaterial(config, 'solid');
+    const material = this.createMaterial(config, 'solid', undefined, false);
     material.polygonOffset = true;
     material.polygonOffsetFactor = 1;
     material.polygonOffsetUnits = 1;
@@ -375,7 +397,8 @@ varying vec2 vGuratUv;
 
     const mode = (material.userData.guratMode as MaterialMode | undefined) ?? config.mode;
     const grainId = (material.userData.guratGrainId as GrainTextureId | undefined) ?? 'solid';
-    applySurfaceState(stdOrBasic, mode, config.opacity, grainId);
+    const hasCustomTip = Boolean(material.userData.guratHasCustomTip);
+    applySurfaceState(stdOrBasic, mode, config.opacity, grainId, hasCustomTip);
 
     const uniforms = material.userData.guratUniforms as GuratMaterialUniforms | undefined;
     if (uniforms) {
@@ -407,9 +430,10 @@ varying vec2 vGuratUv;
 
     const mode = (material.userData.guratMode as MaterialMode | undefined) ?? 'shaded';
     const grainId = (material.userData.guratGrainId as GrainTextureId | undefined) ?? 'solid';
+    const hasCustomTip = Boolean(material.userData.guratHasCustomTip);
     const safeBaseOpacity = clamp01(Number.isFinite(baseOpacity) ? baseOpacity : 1);
     const safeMultiplier = clamp01(Number.isFinite(opacityMultiplier) ? opacityMultiplier : 1);
-    applySurfaceState(stdOrBasic, mode, safeBaseOpacity * safeMultiplier, grainId);
+    applySurfaceState(stdOrBasic, mode, safeBaseOpacity * safeMultiplier, grainId, hasCustomTip);
   }
 
   releaseMaterial(material: THREE.Material): void {

@@ -5,6 +5,7 @@ import {
   type CameraState,
   type CanvasLayerData,
   type CanvasPlaneData,
+  type CustomBrushDefinition,
   type DefaultPlaneMode,
   type EnvironmentConfig,
   type FillPolygonData,
@@ -26,6 +27,10 @@ import {
   type Vec3,
 } from '../engine/core/types';
 import { isValidSurfaceTextureId } from '../engine/stage/StageManager';
+import {
+  parseCustomBrushDefinition,
+  sanitizeCustomBrushForStorage,
+} from './BrushSerializer';
 
 export type DeserializeResult =
   | { ok: true; project: GuratProject }
@@ -456,6 +461,19 @@ export function serializeGuratProject(project: GuratProject): string {
       return out;
     }),
   };
+  if (Array.isArray(project.customBrushes) && project.customBrushes.length > 0) {
+    const sanitizedBrushes: CustomBrushDefinition[] = [];
+    for (const brush of project.customBrushes) {
+      try {
+        sanitizedBrushes.push(sanitizeCustomBrushForStorage(brush));
+      } catch {
+        // Skip invalid custom brush entries during serialization.
+      }
+    }
+    if (sanitizedBrushes.length > 0) {
+      compact.customBrushes = sanitizedBrushes;
+    }
+  }
   return JSON.stringify(compact);
 }
 
@@ -1069,6 +1087,9 @@ export function deserializeGuratProject(json: string): DeserializeResult {
   if (parsed.lights !== undefined && !Array.isArray(parsed.lights)) {
     return { ok: false, error: 'Invalid field "lights": expected an array.' };
   }
+  if (parsed.customBrushes !== undefined && !Array.isArray(parsed.customBrushes)) {
+    return { ok: false, error: 'Invalid field "customBrushes": expected an array.' };
+  }
 
   const isV1 = parsed.schemaVersion === 1;
   const defaults = createDefaultProject(parsed.id);
@@ -1152,6 +1173,17 @@ export function deserializeGuratProject(json: string): DeserializeResult {
     strokes.push(stroke);
   }
 
+  const customBrushes: CustomBrushDefinition[] = [];
+  if (Array.isArray(parsed.customBrushes)) {
+    for (let i = 0; i < parsed.customBrushes.length; i++) {
+      const brushRes = parseCustomBrushDefinition(parsed.customBrushes[i]);
+      if (!brushRes.ok) {
+        return { ok: false, error: `Custom brush at index ${i}: ${brushRes.error}` };
+      }
+      customBrushes.push(brushRes.brush);
+    }
+  }
+
   const project: GuratProject = {
     schemaVersion: 3,
     app: 'gurat',
@@ -1182,6 +1214,9 @@ export function deserializeGuratProject(json: string): DeserializeResult {
     lights,
     strokes,
   };
+  if (customBrushes.length > 0) {
+    project.customBrushes = customBrushes;
+  }
 
   return { ok: true, project };
 }

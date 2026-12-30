@@ -115,15 +115,17 @@ function assertValidGeometry(
 const FOUR_BUILDERS = ['tapered-ink', 'round-paint', 'soft-charcoal', 'foliage-leaves'] as const;
 
 describe('BrushPresets', () => {
-  it('defines 18 unique presets spanning all 4 categories and all 4 builders', () => {
-    expect(BRUSH_PRESETS.length).toBeGreaterThanOrEqual(16);
-    expect(BRUSH_PRESETS.length).toBe(18);
+  it('defines 48 unique presets spanning all 7 built-in categories and all 4 builders', () => {
+    expect(BRUSH_PRESETS.length).toBeGreaterThanOrEqual(48);
+    expect(BRUSH_PRESETS.length).toBe(48);
 
     const ids = BRUSH_PRESETS.map((p) => p.id);
-    expect(new Set(ids).size).toBe(18);
+    expect(new Set(ids).size).toBe(48);
 
     const categories = new Set<BrushCategory>(BRUSH_PRESETS.map((p) => p.category));
-    expect(categories).toEqual(new Set<BrushCategory>(['sketch', 'paint', 'graphic', 'nature']));
+    expect(categories).toEqual(
+      new Set<BrushCategory>(['sketch', 'ink', 'paint', 'marker', 'sculpt', 'nature', 'pattern']),
+    );
 
     const builders = new Set<BrushGeometryKind>(BRUSH_PRESETS.map((p) => p.builder));
     expect(builders).toEqual(
@@ -155,8 +157,8 @@ describe('BrushPresets', () => {
     }
   });
 
-  it('falls back cleanly to tapered-ink for unknown preset IDs', () => {
-    expect(getBrushPreset('does-not-exist').id).toBe('tapered-ink');
+  it('falls back cleanly to technical-pen for unknown preset IDs', () => {
+    expect(getBrushPreset('does-not-exist').id).toBe('technical-pen');
   });
 });
 

@@ -1,4 +1,5 @@
-import type { GuratProject } from '../engine/core/types';
+import type { CustomBrushDefinition, GuratProject } from '../engine/core/types';
+import { parseCustomBrushDefinition } from './BrushSerializer';
 import {
   deserializeGuratProject,
   serializeGuratProject,
@@ -45,8 +46,9 @@ interface WindowWithFileSystemAccess extends Window {
   }) => Promise<FileSystemFileHandleLike[]>;
 }
 
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'projects';
+const CUSTOM_BRUSHES_STORE_NAME = 'custom-brushes';
 const GURAT_FILE_TYPES = [
   {
     description: 'Gurat Project',
@@ -133,6 +135,9 @@ export class ProjectStore {
         const db = request.result;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
           db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(CUSTOM_BRUSHES_STORE_NAME)) {
+          db.createObjectStore(CUSTOM_BRUSHES_STORE_NAME, { keyPath: 'id' });
         }
       };
 
@@ -331,6 +336,79 @@ export class ProjectStore {
     };
     await this.saveProject(copy, record.thumbnailDataUrl ?? null);
     return copy;
+  }
+
+  async listCustomBrushes(): Promise<CustomBrushDefinition[]> {
+    const db = await this.getDb();
+    return new Promise<CustomBrushDefinition[]>((resolve, reject) => {
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction(CUSTOM_BRUSHES_STORE_NAME, 'readonly');
+      } catch (err) {
+        this.resetConnectionOnError(db, err);
+        reject(err);
+        return;
+      }
+      const req = tx.objectStore(CUSTOM_BRUSHES_STORE_NAME).getAll();
+      req.onsuccess = () => {
+        const rawList = Array.isArray(req.result) ? req.result : [];
+        const brushes: CustomBrushDefinition[] = [];
+        for (const item of rawList) {
+          const parsed = parseCustomBrushDefinition(item);
+          if (parsed.ok) {
+            brushes.push(parsed.brush);
+          }
+        }
+        brushes.sort((a, b) => {
+          const timeDiff = (b.createdAt ?? 0) - (a.createdAt ?? 0);
+          return timeDiff !== 0 ? timeDiff : a.name.localeCompare(b.name);
+        });
+        resolve(brushes);
+      };
+      req.onerror = () => reject(req.error ?? new Error('Failed to list custom brushes.'));
+    });
+  }
+
+  async saveCustomBrush(brush: CustomBrushDefinition): Promise<void> {
+    const parsed = parseCustomBrushDefinition(brush);
+    if (!parsed.ok) {
+      throw new Error(parsed.error);
+    }
+    const db = await this.getDb();
+    return new Promise<void>((resolve, reject) => {
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction(CUSTOM_BRUSHES_STORE_NAME, 'readwrite');
+      } catch (err) {
+        this.resetConnectionOnError(db, err);
+        reject(err);
+        return;
+      }
+      tx.objectStore(CUSTOM_BRUSHES_STORE_NAME).put(parsed.brush);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () =>
+        reject(tx.error ?? new Error(`Failed to save custom brush "${parsed.brush.id}".`));
+      tx.onabort = () =>
+        reject(tx.error ?? new Error(`Saving custom brush "${parsed.brush.id}" aborted.`));
+    });
+  }
+
+  async deleteCustomBrush(id: string): Promise<void> {
+    const db = await this.getDb();
+    return new Promise<void>((resolve, reject) => {
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction(CUSTOM_BRUSHES_STORE_NAME, 'readwrite');
+      } catch (err) {
+        this.resetConnectionOnError(db, err);
+        reject(err);
+        return;
+      }
+      tx.objectStore(CUSTOM_BRUSHES_STORE_NAME).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error(`Failed to delete custom brush "${id}".`));
+      tx.onabort = () => reject(tx.error ?? new Error(`Deleting custom brush "${id}" aborted.`));
+    });
   }
 
   scheduleAutoSave(
