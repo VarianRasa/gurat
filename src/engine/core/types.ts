@@ -232,12 +232,38 @@ export interface CanvasPlaneData {
   activeLayerId: string;
 }
 
+export type AnimationFps = 6 | 12 | 24;
+
+export interface AnimationConfig {
+  enabled: boolean;
+  frameCount: number;
+  fps: AnimationFps;
+  currentFrame: number;
+  loop: boolean;
+  onionSkinEnabled: boolean;
+  onionSkinBefore: number;
+  onionSkinAfter: number;
+  onionSkinOpacity: number;
+}
+
+export interface GroupModifiers {
+  boilEnabled: boolean;
+  boilAmplitude: number;
+  boilSpeed: number;
+  buildOnEnabled: boolean;
+  buildOnProgress: number;
+  outlineEnabled: boolean;
+  outlineWidth: number;
+  outlineColor: string;
+}
+
 export interface FillPolygonData {
   id: string;
   groupId: string;
   guideId: string | null;
   canvasId: string | null;
   canvasLayerId: string | null;
+  frameIndex?: number;
   planeOrigin: Vec3;
   planeNormal: Vec3;
   planeTangent: Vec3;
@@ -252,6 +278,7 @@ export interface StrokeData {
   guideId: string | null;
   canvasId?: string | null;
   canvasLayerId?: string | null;
+  frameIndex?: number;
   brushId: string;
   size: number;
   material: StrokeMaterialConfig;
@@ -302,6 +329,7 @@ export interface GroupData {
   parentId: string | null;
   opacity: number;
   isReference: boolean;
+  modifiers?: GroupModifiers;
 }
 
 export interface EnvironmentConfig {
@@ -427,6 +455,7 @@ export interface GuratProject {
   environment: EnvironmentConfig;
   mirror: MirrorPlaneConfig;
   radialSymmetry?: RadialSymmetryConfig;
+  animation?: AnimationConfig;
   groups: GroupData[];
   guides: GuideData[];
   canvases: CanvasPlaneData[];
@@ -435,6 +464,20 @@ export interface GuratProject {
   lights: SceneLightData[];
   strokes: StrokeData[];
   customBrushes?: CustomBrushDefinition[];
+}
+
+export function createDefaultAnimationConfig(): AnimationConfig {
+  return {
+    enabled: false,
+    frameCount: 24,
+    fps: 12,
+    currentFrame: 0,
+    loop: true,
+    onionSkinEnabled: true,
+    onionSkinBefore: 1,
+    onionSkinAfter: 1,
+    onionSkinOpacity: 0.25,
+  };
 }
 
 export function createDefaultMaterial(): StrokeMaterialConfig {

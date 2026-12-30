@@ -1,6 +1,7 @@
 import {
   createDefaultMaterial,
   createDefaultProject,
+  type AnimationConfig,
   type CameraBookmark,
   type CameraState,
   type CanvasLayerData,
@@ -10,6 +11,7 @@ import {
   type EnvironmentConfig,
   type FillPolygonData,
   type GroupData,
+  type GroupModifiers,
   type GuideData,
   type GuideType,
   type GuratProject,
@@ -27,7 +29,11 @@ import {
   type SurfaceTextureId,
   type Vec3,
 } from '../engine/core/types';
-import { isValidSurfaceTextureId } from '../engine/stage/StageManager';
+import { normalizeAnimationConfig } from '../engine/animation/TimelineManager';
+import {
+  isValidSurfaceTextureId,
+  normalizeGroupModifiers,
+} from '../engine/stage/StageManager';
 import {
   parseCustomBrushDefinition,
   sanitizeCustomBrushForStorage,
@@ -199,10 +205,42 @@ function roundFillPolygon(f: FillPolygonData): FillPolygonData {
     contour: f.contour.map((pt) => roundVec2(pt, [0, 0])),
     material: roundMaterial(f.material),
   };
+  if (typeof f.frameIndex === 'number' && Number.isInteger(f.frameIndex) && f.frameIndex >= 0) {
+    out.frameIndex = f.frameIndex;
+  }
   if (f.holes !== undefined) {
     out.holes = f.holes.map((ring) => ring.map((pt) => roundVec2(pt, [0, 0])));
   }
   return out;
+}
+
+function roundGroupModifiers(modifiers: GroupModifiers): GroupModifiers {
+  const normalized = normalizeGroupModifiers(modifiers);
+  return {
+    boilEnabled: normalized.boilEnabled,
+    boilAmplitude: round4(normalized.boilAmplitude, 0.025),
+    boilSpeed: round4(normalized.boilSpeed, 10),
+    buildOnEnabled: normalized.buildOnEnabled,
+    buildOnProgress: roundOpacity4(normalized.buildOnProgress, 1),
+    outlineEnabled: normalized.outlineEnabled,
+    outlineWidth: round4(normalized.outlineWidth, 1.32),
+    outlineColor: normalized.outlineColor,
+  };
+}
+
+function roundAnimationConfig(config: AnimationConfig): AnimationConfig {
+  const normalized = normalizeAnimationConfig(config);
+  return {
+    enabled: normalized.enabled,
+    frameCount: normalized.frameCount,
+    fps: normalized.fps,
+    currentFrame: normalized.currentFrame,
+    loop: normalized.loop,
+    onionSkinEnabled: normalized.onionSkinEnabled,
+    onionSkinBefore: normalized.onionSkinBefore,
+    onionSkinAfter: normalized.onionSkinAfter,
+    onionSkinOpacity: round4(normalized.onionSkinOpacity, 0.25),
+  };
 }
 
 function roundEnvironmentOverride(
@@ -448,16 +486,25 @@ export function serializeGuratProject(project: GuratProject): string {
           },
         }
       : {}),
-    groups: project.groups.map((grp) => ({
-      id: grp.id,
-      name: grp.name,
-      color: grp.color,
-      visible: grp.visible,
-      locked: grp.locked,
-      parentId: grp.parentId,
-      opacity: roundOpacity4(grp.opacity, 1),
-      isReference: Boolean(grp.isReference),
-    })),
+    ...(project.animation !== undefined
+      ? { animation: roundAnimationConfig(project.animation) }
+      : {}),
+    groups: project.groups.map((grp) => {
+      const out: GroupData = {
+        id: grp.id,
+        name: grp.name,
+        color: grp.color,
+        visible: grp.visible,
+        locked: grp.locked,
+        parentId: grp.parentId,
+        opacity: roundOpacity4(grp.opacity, 1),
+        isReference: Boolean(grp.isReference),
+      };
+      if (grp.modifiers !== undefined) {
+        out.modifiers = roundGroupModifiers(grp.modifiers);
+      }
+      return out;
+    }),
     guides: project.guides.map(roundGuide),
     canvases: (project.canvases ?? []).map(roundCanvasPlane),
     fills: (project.fills ?? []).map(roundFillPolygon),
@@ -478,6 +525,9 @@ export function serializeGuratProject(project: GuratProject): string {
       }
       if (s.canvasLayerId !== undefined) {
         out.canvasLayerId = s.canvasLayerId;
+      }
+      if (typeof s.frameIndex === 'number' && Number.isInteger(s.frameIndex) && s.frameIndex >= 0) {
+        out.frameIndex = s.frameIndex;
       }
       return out;
     }),
@@ -664,7 +714,7 @@ function hydrateMaterial(raw: unknown): StrokeMaterialConfig {
 function parseGroup(raw: unknown, index: number): GroupData | string {
   if (!isPlainObject(raw)) return `Invalid group entry at index ${index}.`;
   if (!isNonEmptyString(raw.id)) return `Group at index ${index} is missing a valid "id".`;
-  return {
+  const group: GroupData = {
     id: raw.id,
     name: typeof raw.name === 'string' ? raw.name : 'Group',
     color: isNonEmptyString(raw.color) ? raw.color : '#3b82f6',
@@ -674,6 +724,13 @@ function parseGroup(raw: unknown, index: number): GroupData | string {
     opacity: isFiniteNumber(raw.opacity) ? clamp01(raw.opacity, 1) : 1,
     isReference: typeof raw.isReference === 'boolean' ? raw.isReference : false,
   };
+  if (raw.modifiers !== undefined) {
+    if (!isPlainObject(raw.modifiers)) {
+      return `Group "${raw.id}" has invalid "modifiers" object.`;
+    }
+    group.modifiers = normalizeGroupModifiers(raw.modifiers as Partial<GroupModifiers>);
+  }
+  return group;
 }
 
 function parseHinge(raw: unknown, canvasId: string): HingeConfig | string {
@@ -799,6 +856,13 @@ function parseFill(raw: unknown, index: number, defaultGroupId: string): FillPol
     contour,
     material: hydrateMaterial(raw.material),
   };
+
+  if (raw.frameIndex !== undefined) {
+    if (!isFiniteNumber(raw.frameIndex) || !Number.isInteger(raw.frameIndex) || raw.frameIndex < 0) {
+      return `Fill "${raw.id}" has invalid "frameIndex": expected non-negative integer.`;
+    }
+    fill.frameIndex = raw.frameIndex;
+  }
 
   if (raw.holes !== undefined) {
     if (!Array.isArray(raw.holes)) return `Fill "${raw.id}" field "holes" must be an array.`;
@@ -1075,6 +1139,12 @@ function parseStroke(raw: unknown, index: number, defaultGroupId: string): Strok
   if (typeof raw.canvasLayerId === 'string' || raw.canvasLayerId === null) {
     stroke.canvasLayerId = raw.canvasLayerId;
   }
+  if (raw.frameIndex !== undefined) {
+    if (!isFiniteNumber(raw.frameIndex) || !Number.isInteger(raw.frameIndex) || raw.frameIndex < 0) {
+      return `Stroke "${raw.id}" has invalid "frameIndex": expected non-negative integer.`;
+    }
+    stroke.frameIndex = raw.frameIndex;
+  }
   return stroke;
 }
 
@@ -1129,6 +1199,13 @@ export function deserializeGuratProject(json: string): DeserializeResult {
   }
   if (parsed.customBrushes !== undefined && !Array.isArray(parsed.customBrushes)) {
     return { ok: false, error: 'Invalid field "customBrushes": expected an array.' };
+  }
+  let animation: AnimationConfig | undefined;
+  if (parsed.animation !== undefined) {
+    if (!isPlainObject(parsed.animation)) {
+      return { ok: false, error: 'Invalid field "animation": expected an object.' };
+    }
+    animation = normalizeAnimationConfig(parsed.animation as Partial<AnimationConfig>);
   }
 
   const isV1 = parsed.schemaVersion === 1;
@@ -1249,6 +1326,7 @@ export function deserializeGuratProject(json: string): DeserializeResult {
     ...(parsed.radialSymmetry !== undefined && hydrateRadialSymmetry(parsed.radialSymmetry)
       ? { radialSymmetry: hydrateRadialSymmetry(parsed.radialSymmetry)! }
       : {}),
+    ...(animation !== undefined ? { animation } : {}),
     groups,
     guides,
     canvases,

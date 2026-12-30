@@ -1,4 +1,64 @@
-import type { EnvironmentConfig, GroupData, SurfaceTextureId } from '../core/types';
+import type { EnvironmentConfig, GroupData, GroupModifiers, SurfaceTextureId } from '../core/types';
+import { normalizeModifierHexColor } from './ModifierMath';
+
+export const DEFAULT_OUTLINE_COLOR = '#14161a';
+
+export function createDefaultGroupModifiers(): GroupModifiers {
+  return {
+    boilEnabled: false,
+    boilAmplitude: 0.025,
+    boilSpeed: 10,
+    buildOnEnabled: false,
+    buildOnProgress: 1,
+    outlineEnabled: false,
+    outlineWidth: 1.32,
+    outlineColor: DEFAULT_OUTLINE_COLOR,
+  };
+}
+
+function clampModRange(value: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, value));
+}
+
+export function normalizeGroupModifiers(
+  raw?: Partial<GroupModifiers> | null,
+  base?: GroupModifiers,
+): GroupModifiers {
+  const defaults = base ? { ...base } : createDefaultGroupModifiers();
+  if (!raw) return defaults;
+  return {
+    boilEnabled: typeof raw.boilEnabled === 'boolean' ? raw.boilEnabled : defaults.boilEnabled,
+    boilAmplitude:
+      raw.boilAmplitude !== undefined
+        ? clampModRange(raw.boilAmplitude, 0, 0.15, defaults.boilAmplitude)
+        : defaults.boilAmplitude,
+    boilSpeed:
+      raw.boilSpeed !== undefined
+        ? clampModRange(raw.boilSpeed, 4, 24, defaults.boilSpeed)
+        : defaults.boilSpeed,
+    buildOnEnabled:
+      typeof raw.buildOnEnabled === 'boolean' ? raw.buildOnEnabled : defaults.buildOnEnabled,
+    buildOnProgress:
+      raw.buildOnProgress !== undefined
+        ? clampModRange(raw.buildOnProgress, 0, 1, defaults.buildOnProgress)
+        : defaults.buildOnProgress,
+    outlineEnabled:
+      typeof raw.outlineEnabled === 'boolean' ? raw.outlineEnabled : defaults.outlineEnabled,
+    outlineWidth:
+      raw.outlineWidth !== undefined
+        ? clampModRange(raw.outlineWidth, 1.05, 2.0, defaults.outlineWidth)
+        : defaults.outlineWidth,
+    outlineColor:
+      raw.outlineColor !== undefined
+        ? normalizeModifierHexColor(raw.outlineColor, defaults.outlineColor)
+        : defaults.outlineColor,
+  };
+}
+
+function cloneGroup(group: GroupData): GroupData {
+  return group.modifiers ? { ...group, modifiers: { ...group.modifiers } } : { ...group };
+}
 
 export interface SurfaceTexturePreset {
   id: SurfaceTextureId;
@@ -205,12 +265,12 @@ export class StageManager {
   }
 
   getGroups(): GroupData[] {
-    return this.groups.map((group) => ({ ...group }));
+    return this.groups.map(cloneGroup);
   }
 
   getGroup(id: string): GroupData | undefined {
     const found = this.groups.find((group) => group.id === id);
-    return found ? { ...found } : undefined;
+    return found ? cloneGroup(found) : undefined;
   }
 
   getActiveGroupId(): string {
@@ -291,6 +351,15 @@ export class StageManager {
     }
   }
 
+  setGroupModifiers(id: string, patch: Partial<GroupModifiers>): boolean {
+    const group = this.groups.find((item) => item.id === id);
+    if (!group) {
+      return false;
+    }
+    group.modifiers = normalizeGroupModifiers(patch, group.modifiers);
+    return true;
+  }
+
   getSoloGroupId(): string | null {
     return this.soloGroupId;
   }
@@ -326,13 +395,13 @@ export class StageManager {
     const source = this.groups[index];
     const seq = this.allocateGroupSeq();
     const copy: GroupData = {
-      ...source,
+      ...cloneGroup(source),
       id: `group-${seq}`,
       name: `${source.name} Copy`,
     };
     this.groups.splice(index + 1, 0, copy);
     this.activeGroupId = copy.id;
-    return { ...copy };
+    return cloneGroup(copy);
   }
 
   deleteGroup(id: string): boolean {
@@ -514,12 +583,18 @@ export class StageManager {
       this.groups = [fallback];
       this.activeGroupId = fallback.id;
     } else {
-      this.groups = data.groups.map((group) => ({
-        ...group,
-        parentId: group.parentId ?? null,
-        opacity: clampOpacity(group.opacity, 1),
-        isReference: Boolean(group.isReference),
-      }));
+      this.groups = data.groups.map((group) => {
+        const next: GroupData = {
+          ...group,
+          parentId: group.parentId ?? null,
+          opacity: clampOpacity(group.opacity, 1),
+          isReference: Boolean(group.isReference),
+        };
+        if (group.modifiers !== undefined) {
+          next.modifiers = normalizeGroupModifiers(group.modifiers);
+        }
+        return next;
+      });
       const hasActive = this.groups.some((group) => group.id === data.activeGroupId);
       this.activeGroupId = hasActive ? data.activeGroupId : this.groups[0].id;
     }

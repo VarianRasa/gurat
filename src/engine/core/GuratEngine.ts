@@ -3,6 +3,11 @@ import {
   TransformControls,
   type TransformControlsMode,
 } from 'three/examples/jsm/controls/TransformControls.js';
+import {
+  TimelineManager,
+  computePopulatedFrames,
+  evaluateFrameVisibility,
+} from '../animation/TimelineManager';
 import { getBrushPreset } from '../brushes/BrushPresets';
 import { brushRegistry } from '../brushes/BrushRegistry';
 import { BrushTextureFactory } from '../brushes/BrushTextureFactory';
@@ -37,6 +42,10 @@ import {
 } from '../input/UniversalInputManager';
 import { LightManager } from '../rendering/LightManager';
 import { PostProcessingPipeline } from '../rendering/PostProcessingPipeline';
+import {
+  applyLineBoilToStrokePoints,
+  computeBuildOnDrawCount,
+} from '../stage/ModifierMath';
 import { StageManager } from '../stage/StageManager';
 import { generateShapeStrokePoints } from '../tools/DrawShapeMath';
 import {
@@ -78,9 +87,12 @@ import {
   type VideoExportOptions,
 } from '../export/VideoExporter';
 import {
+  createDefaultAnimationConfig,
   createDefaultMaterial,
   createDefaultProject,
   createDefaultRadialSymmetry,
+  type AnimationConfig,
+  type AnimationFps,
   type CameraBookmark,
   type CameraProjection,
   type CanvasPlaneData,
@@ -90,6 +102,7 @@ import {
   type FillPolygonData,
   type GrainTextureId,
   type GroupData,
+  type GroupModifiers,
   type GuideData,
   type GuratProject,
   type MirrorPlaneConfig,
@@ -118,6 +131,9 @@ export interface EngineSnapshot {
   material: StrokeMaterialConfig;
   mirror: MirrorPlaneConfig;
   radialSymmetry: RadialSymmetryConfig;
+  animation: AnimationConfig;
+  isPlayingAnimation: boolean;
+  populatedFrames: number[];
   editingCurveStrokeId: string | null;
   cameraProjection: CameraProjection;
   snapToEndpoint: boolean;
@@ -245,6 +261,7 @@ function cloneStroke(stroke: StrokeData): StrokeData {
     guideId: stroke.guideId,
     ...(stroke.canvasId !== undefined ? { canvasId: stroke.canvasId } : {}),
     ...(stroke.canvasLayerId !== undefined ? { canvasLayerId: stroke.canvasLayerId } : {}),
+    ...(stroke.frameIndex !== undefined ? { frameIndex: stroke.frameIndex } : {}),
     brushId: stroke.brushId,
     size: stroke.size,
     material: { ...stroke.material },
@@ -265,6 +282,7 @@ function cloneFill(fill: FillPolygonData): FillPolygonData {
     guideId: fill.guideId,
     canvasId: fill.canvasId,
     canvasLayerId: fill.canvasLayerId,
+    ...(fill.frameIndex !== undefined ? { frameIndex: fill.frameIndex } : {}),
     planeOrigin: cloneVec3(fill.planeOrigin),
     planeNormal: cloneVec3(fill.planeNormal),
     planeTangent: cloneVec3(fill.planeTangent),
@@ -348,6 +366,9 @@ export function createDefaultEngineSnapshot(): EngineSnapshot {
       rotation: cloneVec3(project.mirror.rotation),
     },
     radialSymmetry: createDefaultRadialSymmetry(),
+    animation: createDefaultAnimationConfig(),
+    isPlayingAnimation: false,
+    populatedFrames: [],
     editingCurveStrokeId: null,
     cameraProjection: 'perspective',
     snapToEndpoint: false,
@@ -427,6 +448,7 @@ export class GuratEngine {
   private readonly cameraRig: CameraRig;
   private readonly postProcessing: PostProcessingPipeline;
   private readonly bookmarks = new BookmarkSequencer();
+  private readonly timeline = new TimelineManager();
   private readonly history = new CommandHistory(100);
   private readonly stage = new StageManager();
   private readonly guides = new GuideManager();
@@ -455,6 +477,9 @@ export class GuratEngine {
   private readonly strokesRoot = new THREE.Group();
   private readonly strokes = new Map<string, StrokeData>();
   private readonly strokeMeshes = new Map<string, THREE.Mesh>();
+  private readonly outlineMeshes = new Map<string, THREE.Mesh>();
+  private readonly boiledStrokeTicks = new Map<string, number>();
+  private boilClockSec = 0;
 
   private readonly fillsRoot = new THREE.Group();
   private readonly fills = new Map<string, FillPolygonData>();
@@ -904,6 +929,8 @@ export class GuratEngine {
       addFill: (fill) => this.addFillInternal(fill),
       removeFill: (id) => this.removeFillInternal(id),
       replaceFill: (fill) => this.replaceFillInternal(fill),
+      isFrameEditable: (frameIndex) =>
+        evaluateFrameVisibility(frameIndex, this.timeline.getConfig(), false).editable,
     });
 
     this.input = new UniversalInputManager(this.renderer.domElement, {
@@ -966,6 +993,15 @@ export class GuratEngine {
         typeof this.tools.getRadialSymmetry === 'function'
           ? this.tools.getRadialSymmetry()
           : createDefaultRadialSymmetry(),
+      animation: this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig(),
+      isPlayingAnimation: this.timeline ? this.timeline.isPlaying() : false,
+      populatedFrames: this.timeline
+        ? computePopulatedFrames(
+            this.strokes.values(),
+            this.fills.values(),
+            this.timeline.getConfig().frameCount,
+          )
+        : [],
       editingCurveStrokeId: this.editingCurveStrokeId ?? null,
       cameraProjection:
         typeof this.cameraRig?.getProjection === 'function'
@@ -2362,6 +2398,380 @@ export class GuratEngine {
     this.recordStageCommand('Toggle Group Reference', before, after);
   }
 
+  setGroupModifiers(groupId: string, patch: Partial<GroupModifiers>): void {
+    const existing = this.stage.getGroup(groupId);
+    if (!existing) return;
+    const before = this.stage.serialize();
+    if (!this.stage.setGroupModifiers(groupId, patch)) return;
+    const updated = this.stage.getGroup(groupId);
+    if (
+      existing.modifiers &&
+      updated?.modifiers &&
+      JSON.stringify(existing.modifiers) === JSON.stringify(updated.modifiers)
+    ) {
+      return;
+    }
+    const after = this.stage.serialize();
+    this.syncArtworkRenderStates(false);
+    this.syncGroupModifiers(false);
+    this.recordStageCommand('Update Group Modifiers', before, after);
+  }
+
+  setAnimationEnabled(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.timeline.getConfig().enabled === next) return;
+    this.timeline.setConfig({ enabled: next });
+    if (!next && this.timeline.isPlaying()) {
+      this.timeline.pause();
+    }
+    this.syncArtworkRenderStates(false);
+    this.syncGroupModifiers(false);
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  setCurrentFrame(frameIndex: number): void {
+    const changed = this.timeline.setCurrentFrame(frameIndex);
+    if (!changed) return;
+    this.syncArtworkRenderStates(false);
+    this.syncGroupModifiers(false);
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+  }
+
+  stepAnimationFrame(dir: 'prev' | 'next'): void {
+    const changed = dir === 'next' ? this.timeline.stepNext() : this.timeline.stepPrev();
+    if (!changed) return;
+    this.syncArtworkRenderStates(false);
+    this.syncGroupModifiers(false);
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+  }
+
+  setAnimationFps(fps: AnimationFps): void {
+    const prev = this.timeline.getConfig().fps;
+    this.timeline.setFps(fps);
+    if (this.timeline.getConfig().fps === prev) return;
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  setAnimationFrameCount(count: number): void {
+    const prev = this.timeline.getConfig();
+    this.timeline.setFrameCount(count);
+    const next = this.timeline.getConfig();
+    if (next.frameCount === prev.frameCount && next.currentFrame === prev.currentFrame) return;
+    this.syncArtworkRenderStates(false);
+    this.syncGroupModifiers(false);
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  setOnionSkin(
+    patch: Partial<
+      Pick<
+        AnimationConfig,
+        'onionSkinEnabled' | 'onionSkinBefore' | 'onionSkinAfter' | 'onionSkinOpacity'
+      >
+    >,
+  ): void {
+    this.timeline.setConfig(patch);
+    this.syncArtworkRenderStates(false);
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  playAnimation(): void {
+    if (this.timeline.isPlaying()) return;
+    this.timeline.play();
+    this.syncArtworkRenderStates(false);
+    this.syncGroupModifiers(false);
+    this.emitSnapshot();
+  }
+
+  pauseAnimation(): void {
+    if (!this.timeline.isPlaying()) return;
+    this.timeline.pause();
+    this.syncArtworkRenderStates(false);
+    this.emitSnapshot();
+  }
+
+  addAnimationFrame(): void {
+    const beforeAnim = this.timeline.serialize();
+    if (beforeAnim.currentFrame >= 239) {
+      this.emitToast('Maximum 240 frames reached');
+      return;
+    }
+
+    let maxLaterFrame = -1;
+    for (const s of this.strokes.values()) {
+      if (s.frameIndex !== undefined && s.frameIndex > beforeAnim.currentFrame && s.frameIndex > maxLaterFrame) {
+        maxLaterFrame = s.frameIndex;
+      }
+    }
+    for (const f of this.fills.values()) {
+      if (f.frameIndex !== undefined && f.frameIndex > beforeAnim.currentFrame && f.frameIndex > maxLaterFrame) {
+        maxLaterFrame = f.frameIndex;
+      }
+    }
+    if (maxLaterFrame >= 239) {
+      this.emitToast('Cannot insert frame: timeline is full (240 frames)');
+      return;
+    }
+
+    const shiftedStrokeIds: string[] = [];
+    for (const s of this.strokes.values()) {
+      if (s.frameIndex !== undefined && s.frameIndex > beforeAnim.currentFrame) {
+        shiftedStrokeIds.push(s.id);
+      }
+    }
+    const shiftedFillIds: string[] = [];
+    for (const f of this.fills.values()) {
+      if (f.frameIndex !== undefined && f.frameIndex > beforeAnim.currentFrame) {
+        shiftedFillIds.push(f.id);
+      }
+    }
+
+    const afterAnim: AnimationConfig = {
+      ...beforeAnim,
+      frameCount: Math.min(240, beforeAnim.frameCount + 1),
+      currentFrame: beforeAnim.currentFrame + 1,
+    };
+
+    const applyShift = (delta: 1 | -1, targetAnim: AnimationConfig) => {
+      for (const id of shiftedStrokeIds) {
+        const s = this.strokes.get(id);
+        if (s && s.frameIndex !== undefined) {
+          s.frameIndex += delta;
+        }
+      }
+      for (const id of shiftedFillIds) {
+        const f = this.fills.get(id);
+        if (f && f.frameIndex !== undefined) {
+          f.frameIndex += delta;
+        }
+      }
+      this.timeline.hydrate(targetAnim);
+      this.syncArtworkRenderStates(false);
+      this.syncGroupModifiers(false);
+      this.updateSelectionOverlay();
+    };
+
+    applyShift(1, afterAnim);
+    this.history.pushExecuted({
+      label: 'Add Frame',
+      execute: () => applyShift(1, afterAnim),
+      undo: () => applyShift(-1, beforeAnim),
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  duplicateCurrentFrame(): void {
+    const beforeAnim = this.timeline.serialize();
+    if (beforeAnim.currentFrame >= 239) {
+      this.emitToast('Maximum 240 frames reached');
+      return;
+    }
+
+    let maxLaterFrame = -1;
+    const shiftedStrokeIds: string[] = [];
+    const sourceStrokes: StrokeData[] = [];
+    for (const s of this.strokes.values()) {
+      if (s.frameIndex === beforeAnim.currentFrame) {
+        sourceStrokes.push(s);
+      } else if (s.frameIndex !== undefined && s.frameIndex > beforeAnim.currentFrame) {
+        shiftedStrokeIds.push(s.id);
+        if (s.frameIndex > maxLaterFrame) maxLaterFrame = s.frameIndex;
+      }
+    }
+    const shiftedFillIds: string[] = [];
+    const sourceFills: FillPolygonData[] = [];
+    for (const f of this.fills.values()) {
+      if (f.frameIndex === beforeAnim.currentFrame) {
+        sourceFills.push(f);
+      } else if (f.frameIndex !== undefined && f.frameIndex > beforeAnim.currentFrame) {
+        shiftedFillIds.push(f.id);
+        if (f.frameIndex > maxLaterFrame) maxLaterFrame = f.frameIndex;
+      }
+    }
+    if (maxLaterFrame >= 239) {
+      this.emitToast('Cannot duplicate frame: timeline is full (240 frames)');
+      return;
+    }
+
+    const nextFrame = beforeAnim.currentFrame + 1;
+    const clonedStrokes: StrokeData[] = sourceStrokes.map((s) => {
+      const copy = cloneStroke(s);
+      copy.id = this.allocateStrokeId('stroke');
+      copy.frameIndex = nextFrame;
+      return copy;
+    });
+    const clonedFills: FillPolygonData[] = sourceFills.map((f) => {
+      const copy = cloneFill(f);
+      copy.id = this.allocateFillId('fill');
+      copy.frameIndex = nextFrame;
+      return copy;
+    });
+
+    const afterAnim: AnimationConfig = {
+      ...beforeAnim,
+      frameCount: Math.min(240, beforeAnim.frameCount + 1),
+      currentFrame: nextFrame,
+    };
+
+    const doApply = () => {
+      for (const id of shiftedStrokeIds) {
+        const s = this.strokes.get(id);
+        if (s && s.frameIndex !== undefined) s.frameIndex += 1;
+      }
+      for (const id of shiftedFillIds) {
+        const f = this.fills.get(id);
+        if (f && f.frameIndex !== undefined) f.frameIndex += 1;
+      }
+      for (const s of clonedStrokes) this.addStrokeInternal(cloneStroke(s));
+      for (const f of clonedFills) this.addFillInternal(cloneFill(f));
+      this.timeline.hydrate(afterAnim);
+      this.syncArtworkRenderStates(false);
+      this.syncGroupModifiers(false);
+      this.updateSelectionOverlay();
+    };
+
+    const doUndo = () => {
+      for (const s of clonedStrokes) this.removeStrokeInternal(s.id);
+      for (const f of clonedFills) this.removeFillInternal(f.id);
+      for (const id of shiftedStrokeIds) {
+        const s = this.strokes.get(id);
+        if (s && s.frameIndex !== undefined) s.frameIndex -= 1;
+      }
+      for (const id of shiftedFillIds) {
+        const f = this.fills.get(id);
+        if (f && f.frameIndex !== undefined) f.frameIndex -= 1;
+      }
+      this.timeline.hydrate(beforeAnim);
+      this.pruneSelection();
+      this.syncArtworkRenderStates(false);
+      this.syncGroupModifiers(false);
+      this.updateSelectionOverlay();
+    };
+
+    doApply();
+    this.history.pushExecuted({
+      label: 'Duplicate Frame',
+      execute: doApply,
+      undo: doUndo,
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  clearCurrentFrame(): void {
+    const currentFrame = this.timeline.getConfig().currentFrame;
+    const removedStrokes: StrokeData[] = [];
+    for (const s of this.strokes.values()) {
+      if (s.frameIndex === currentFrame) removedStrokes.push(cloneStroke(s));
+    }
+    const removedFills: FillPolygonData[] = [];
+    for (const f of this.fills.values()) {
+      if (f.frameIndex === currentFrame) removedFills.push(cloneFill(f));
+    }
+    if (removedStrokes.length === 0 && removedFills.length === 0) return;
+
+    const prevStrokeSel = this.tools.getSelection();
+    const prevFillSel = this.tools.getSelectedFillIds();
+
+    const doClear = () => {
+      for (const s of removedStrokes) this.removeStrokeInternal(s.id);
+      for (const f of removedFills) this.removeFillInternal(f.id);
+      this.pruneSelection();
+      this.syncArtworkRenderStates(false);
+      this.updateSelectionOverlay();
+    };
+    const doUndo = () => {
+      for (const s of removedStrokes) this.addStrokeInternal(cloneStroke(s));
+      for (const f of removedFills) this.addFillInternal(cloneFill(f));
+      this.tools.setSelection(prevStrokeSel);
+      this.tools.setSelectedFills(prevFillSel);
+      this.syncArtworkRenderStates(false);
+      this.syncGroupModifiers(false);
+      this.updateSelectionOverlay();
+    };
+
+    doClear();
+    this.history.pushExecuted({
+      label: 'Clear Frame',
+      execute: doClear,
+      undo: doUndo,
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  assignSelectedToCurrentFrame(): void {
+    const targetFrame = this.timeline.getConfig().currentFrame;
+    this.reassignSelectedFrameIndex(targetFrame, 'Assign Selection to Frame');
+  }
+
+  makeSelectedStatic(): void {
+    this.reassignSelectedFrameIndex(undefined, 'Make Selection Static');
+  }
+
+  private reassignSelectedFrameIndex(targetFrame: number | undefined, label: string): void {
+    const strokeChanges: Array<{ id: string; before: number | undefined; after: number | undefined }> = [];
+    for (const id of this.tools.getSelection()) {
+      const s = this.strokes.get(id);
+      if (s && s.frameIndex !== targetFrame) {
+        strokeChanges.push({ id, before: s.frameIndex, after: targetFrame });
+      }
+    }
+    const fillChanges: Array<{ id: string; before: number | undefined; after: number | undefined }> = [];
+    for (const id of this.tools.getSelectedFillIds()) {
+      const f = this.fills.get(id);
+      if (f && f.frameIndex !== targetFrame) {
+        fillChanges.push({ id, before: f.frameIndex, after: targetFrame });
+      }
+    }
+    if (strokeChanges.length === 0 && fillChanges.length === 0) return;
+
+    const applyValues = (useAfter: boolean) => {
+      for (const c of strokeChanges) {
+        const s = this.strokes.get(c.id);
+        if (!s) continue;
+        const val = useAfter ? c.after : c.before;
+        if (val === undefined) {
+          delete s.frameIndex;
+        } else {
+          s.frameIndex = val;
+        }
+      }
+      for (const c of fillChanges) {
+        const f = this.fills.get(c.id);
+        if (!f) continue;
+        const val = useAfter ? c.after : c.before;
+        if (val === undefined) {
+          delete f.frameIndex;
+        } else {
+          f.frameIndex = val;
+        }
+      }
+      this.syncArtworkRenderStates(false);
+      this.syncGroupModifiers(false);
+      this.updateSelectionOverlay();
+    };
+
+    applyValues(true);
+    this.history.pushExecuted({
+      label,
+      execute: () => applyValues(true),
+      undo: () => applyValues(false),
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
   setContextFade(enabled: boolean): void {
     this.stage.updateEnvironment({ contextFadeEnabled: enabled });
     this.syncArtworkRenderStates(false);
@@ -3325,6 +3735,7 @@ export class GuratEngine {
     if (!this.history.undo()) return;
     this.pruneSelection();
     this.syncStrokeVisibility();
+    this.syncGroupModifiers(true);
     this.applyEnvironmentToScene();
     this.updateSelectionOverlay();
     this.emitSnapshot();
@@ -3339,6 +3750,7 @@ export class GuratEngine {
     if (!this.history.redo()) return;
     this.pruneSelection();
     this.syncStrokeVisibility();
+    this.syncGroupModifiers(true);
     this.applyEnvironmentToScene();
     this.updateSelectionOverlay();
     this.emitSnapshot();
@@ -3383,6 +3795,11 @@ export class GuratEngine {
     let savedBookmarks: CameraBookmark[] = [];
     let savedSpeed: PlaybackSpeed = 1;
     let wasBookmarksFlying = false;
+    let prevAnimConfig: AnimationConfig | null = null;
+    let wasPlayingAnimation = false;
+    let animExportFrame = 0;
+    let animLastFrame = 0;
+    let animExportFps = 12;
     let prevVisibilities: Array<{ obj: THREE.Object3D; visible: boolean }> = [];
     let savedItemVisibilities: Array<{ mesh: THREE.Mesh; visible: boolean }> = [];
     let timelapseMeshes: THREE.Mesh[] = [];
@@ -3405,6 +3822,12 @@ export class GuratEngine {
       if (preparedState && prevCamera !== null) {
         this.cameraRig.setState(prevCamera);
       }
+      if (prevAnimConfig !== null && this.timeline) {
+        this.timeline.hydrate(prevAnimConfig);
+        if (wasPlayingAnimation) {
+          this.timeline.play();
+        }
+      }
       const resetForSequence = preparedBookmarks && opts.mode === 'sequence';
       if (preparedBookmarks) {
         if (opts.mode === 'sequence') {
@@ -3426,9 +3849,35 @@ export class GuratEngine {
         this.canvases.applyTransientHingeAngles(prevTransientHinges);
       }
       this.syncArtworkRenderStates(false);
+      this.syncGroupModifiers(false);
       this.updateSelectionOverlay();
+      this.emitSnapshot();
       this.postProcessing.render(this.scene, this.cameraRig.camera);
     };
+
+    const effectiveAnimConfig = this.timeline
+      ? this.timeline.getConfig()
+      : createDefaultAnimationConfig();
+    const effectiveOpts: VideoExportOptions =
+      opts.mode === 'animation'
+        ? (() => {
+            const populated = computePopulatedFrames(
+              this.strokes.values(),
+              this.fills.values(),
+              effectiveAnimConfig.frameCount,
+            );
+            animLastFrame =
+              populated.length > 0
+                ? populated[populated.length - 1]
+                : Math.max(0, effectiveAnimConfig.frameCount - 1);
+            animExportFps = effectiveAnimConfig.fps;
+            return {
+              ...opts,
+              fps: animExportFps,
+              durationSec: (animLastFrame + 1) / animExportFps,
+            };
+          })()
+        : opts;
 
     let recordingPromise: Promise<Blob>;
     try {
@@ -3443,6 +3892,8 @@ export class GuratEngine {
               prevHadTransientHinges = this.hadTransientBookmarkHinges;
               prevTransientEnv = this.bookmarks.getTransientEnvironment();
               prevTransientHinges = this.bookmarks.getTransientHingeAngles();
+              prevAnimConfig = this.timeline ? this.timeline.serialize() : null;
+              wasPlayingAnimation = this.timeline ? this.timeline.isPlaying() : false;
               preparedState = true;
               const prevHinges = this.canvases.getHingeAnglesSnapshot();
               savedBookmarks = this.bookmarks.serialize();
@@ -3463,8 +3914,17 @@ export class GuratEngine {
                 obj.visible = false;
               }
 
-              // Suppress Context Fade across all exported video frames.
+              if (opts.mode === 'animation') {
+                animExportFrame = 0;
+                this.timeline.pause();
+                this.timeline.setCurrentFrame(0);
+              }
+
+              // Suppress Context Fade and Onion Skinning across all exported video frames.
               this.syncArtworkRenderStates(true);
+              if (opts.mode === 'animation') {
+                this.syncGroupModifiers(false, 0);
+              }
 
               if (opts.mode === 'timelapse') {
                 savedItemVisibilities = [];
@@ -3508,6 +3968,14 @@ export class GuratEngine {
           },
           stepFrame: (mode, dtSec, progress) => {
             if (!prevCamera) return false;
+            if (mode === 'animation') {
+              this.timeline.setCurrentFrame(animExportFrame);
+              this.syncArtworkRenderStates(true);
+              this.syncGroupModifiers(false, animExportFrame / animExportFps);
+              const hasMore = animExportFrame < animLastFrame;
+              animExportFrame += 1;
+              return hasMore;
+            }
             if (mode === 'turntable') {
               this.cameraRig.setState({
                 ...prevCamera,
@@ -3555,7 +4023,7 @@ export class GuratEngine {
             this.postProcessing.render(this.scene, this.cameraRig.camera);
           },
         },
-        opts,
+        effectiveOpts,
       );
     } catch (error) {
       this.videoRecordingActive = false;
@@ -3651,6 +4119,7 @@ export class GuratEngine {
       ...(typeof this.tools.getRadialSymmetry === 'function'
         ? { radialSymmetry: this.tools.getRadialSymmetry() }
         : {}),
+      ...(this.timeline ? { animation: this.timeline.serialize() } : {}),
       groups: stageData.groups,
       guides: guideData.guides,
       canvases: canvasData.canvases,
@@ -3688,6 +4157,13 @@ export class GuratEngine {
       this.removeStrokeInternal(id);
     }
     this.strokes.clear();
+    if (this.outlineMeshes) {
+      for (const id of Array.from(this.outlineMeshes.keys())) {
+        this.removeOutlineMesh(id);
+      }
+    }
+    this.boiledStrokeTicks?.clear();
+    this.boilClockSec = 0;
     for (const id of Array.from(this.fillMeshes.keys())) {
       this.removeFillInternal(id);
     }
@@ -3697,6 +4173,7 @@ export class GuratEngine {
 
     this.projectId = project.id;
     this.projectName = project.name;
+    this.timeline?.hydrate(project.animation);
     this.stage.hydrate({
       groups: project.groups,
       activeGroupId: project.activeGroupId,
@@ -3735,6 +4212,7 @@ export class GuratEngine {
     }
 
     this.syncStrokeVisibility();
+    this.syncGroupModifiers(true);
     this.applyEnvironmentToScene();
     this.applyMirrorVisual();
     this.applyRadialSymmetryVisual();
@@ -3784,6 +4262,14 @@ export class GuratEngine {
     }
     this.strokeMeshes.clear();
     this.strokes.clear();
+
+    if (this.outlineMeshes) {
+      for (const id of Array.from(this.outlineMeshes.keys())) {
+        this.removeOutlineMesh(id);
+      }
+      this.outlineMeshes.clear();
+    }
+    this.boiledStrokeTicks?.clear();
 
     if (this.fillMeshes) {
       for (const mesh of this.fillMeshes.values()) {
@@ -4066,12 +4552,14 @@ export class GuratEngine {
       const startPos =
         this.resolveEndpointSnap(canvasHit.localPos, canvasHit.canvasId, null) ??
         canvasHit.localPos;
+      const canvasAnim = this.timeline.getConfig();
       this.activeStroke = {
         id: strokeId,
         groupId: activeGroupId,
         guideId: null,
         canvasId: canvasHit.canvasId,
         canvasLayerId: canvasHit.layerId,
+        ...(canvasAnim.enabled ? { frameIndex: canvasAnim.currentFrame } : {}),
         brushId: this.brushId,
         size: this.brushSize,
         material: { ...this.material, opacity: this.brushOpacity },
@@ -4109,10 +4597,12 @@ export class GuratEngine {
     const pressure = this.computePressure(sample, null);
     const startPos =
       this.resolveEndpointSnap(hit.position, null, null) ?? hit.position;
+    const worldAnim = this.timeline.getConfig();
     this.activeStroke = {
       id: strokeId,
       groupId: activeGroupId,
       guideId: hit.guideId,
+      ...(worldAnim.enabled ? { frameIndex: worldAnim.currentFrame } : {}),
       brushId: this.brushId,
       size: this.brushSize,
       material: { ...this.material, opacity: this.brushOpacity },
@@ -4307,11 +4797,13 @@ export class GuratEngine {
     const points = this.buildShapePoints(start, end);
     if (points.length < 2) return;
 
+    const shapeAnim = this.timeline.getConfig();
     const stroke: StrokeData = {
       id: this.allocateStrokeId('stroke'),
       groupId: this.stage.getActiveGroupId(),
       guideId: start.guideId,
       ...(canvasId !== null ? { canvasId, canvasLayerId } : {}),
+      ...(shapeAnim.enabled ? { frameIndex: shapeAnim.currentFrame } : {}),
       brushId: this.brushId,
       size: this.brushSize,
       material: { ...this.material, opacity: this.brushOpacity },
@@ -4477,6 +4969,7 @@ export class GuratEngine {
 
     if (!surface || worldPts.length < 3) return;
 
+    const fillAnim = this.timeline.getConfig();
     if (surface.kind === 'canvas' && surface.canvasId && surface.canvasLayerId) {
       const localPts: Vec3[] = [];
       for (const wp of worldPts) {
@@ -4497,6 +4990,7 @@ export class GuratEngine {
         guideId: null,
         canvasId: surface.canvasId,
         canvasLayerId: surface.canvasLayerId,
+        ...(fillAnim.enabled ? { frameIndex: fillAnim.currentFrame } : {}),
         planeOrigin: [0, 0, 0],
         planeNormal: [0, 0, 1],
         planeTangent: [1, 0, 0],
@@ -4519,6 +5013,7 @@ export class GuratEngine {
         guideId: surface.guideId,
         canvasId: null,
         canvasLayerId: null,
+        ...(fillAnim.enabled ? { frameIndex: fillAnim.currentFrame } : {}),
         planeOrigin: projected.origin,
         planeNormal: projected.normal,
         planeTangent: projected.tangent,
@@ -4910,10 +5405,12 @@ export class GuratEngine {
     const matchedStrokeIds: string[] = [];
     const matchedFillIds: string[] = [];
 
+    const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
     for (const [id, mesh] of this.strokeMeshes) {
       if (!mesh.visible) continue;
       const stroke = this.strokes.get(id);
       if (!stroke || stroke.points.length === 0) continue;
+      if (!evaluateFrameVisibility(stroke.frameIndex, animConfig, false).editable) continue;
       const eff = this.canvases.evaluateEffectiveRenderState({
         groupId: stroke.groupId,
         canvasId: stroke.canvasId ?? null,
@@ -4948,6 +5445,7 @@ export class GuratEngine {
       if (!mesh.visible) continue;
       const fill = this.fills.get(id);
       if (!fill || fill.contour.length < 3) continue;
+      if (!evaluateFrameVisibility(fill.frameIndex, animConfig, false).editable) continue;
       const eff = this.canvases.evaluateEffectiveRenderState({
         groupId: fill.groupId,
         canvasId: fill.canvasId ?? null,
@@ -5114,10 +5612,12 @@ export class GuratEngine {
 
   private pickAccessibleStrokeMesh(ray: THREE.Ray): THREE.Intersection<THREE.Object3D> | null {
     const targets: THREE.Mesh[] = [];
+    const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
     for (const [id, mesh] of this.strokeMeshes) {
       if (!mesh.visible) continue;
       const stroke = this.strokes.get(id);
       if (!stroke) continue;
+      if (!evaluateFrameVisibility(stroke.frameIndex, animConfig, false).editable) continue;
       const eff = this.canvases.evaluateEffectiveRenderState({
         groupId: stroke.groupId,
         canvasId: stroke.canvasId ?? null,
@@ -5861,11 +6361,22 @@ export class GuratEngine {
     }
 
     this.strokeMeshes.set(cloned.id, mesh);
-    this.applyRenderStateToMesh(mesh, cloned.groupId, cloned.canvasId ?? null, cloned.canvasLayerId ?? null, cloned.material.opacity, false);
+    this.applyRenderStateToMesh(
+      mesh,
+      cloned.groupId,
+      cloned.canvasId ?? null,
+      cloned.canvasLayerId ?? null,
+      cloned.material.opacity,
+      false,
+      cloned.frameIndex,
+    );
+    this.syncModifiersForStroke(cloned.id, false);
   }
 
   private removeStrokeInternal(id: string): void {
     this.strokes.delete(id);
+    this.boiledStrokeTicks?.delete(id);
+    this.removeOutlineMesh(id);
     const mesh = this.strokeMeshes.get(id);
     if (!mesh) return;
     mesh.parent?.remove(mesh);
@@ -5888,6 +6399,7 @@ export class GuratEngine {
 
     const cloned = cloneStroke(stroke);
     this.strokes.set(cloned.id, cloned);
+    this.boiledStrokeTicks?.delete(cloned.id);
 
     const preset = getBrushPreset(cloned.brushId);
     const nextGeo = buildStrokeGeometry(cloned, preset);
@@ -5921,7 +6433,9 @@ export class GuratEngine {
       cloned.canvasLayerId ?? null,
       cloned.material.opacity,
       false,
+      cloned.frameIndex,
     );
+    this.syncModifiersForStroke(cloned.id, true);
   }
 
   private addFillInternal(fill: FillPolygonData): void {
@@ -5951,7 +6465,15 @@ export class GuratEngine {
     }
 
     this.fillMeshes.set(cloned.id, mesh);
-    this.applyRenderStateToMesh(mesh, cloned.groupId, cloned.canvasId, cloned.canvasLayerId, cloned.material.opacity, false);
+    this.applyRenderStateToMesh(
+      mesh,
+      cloned.groupId,
+      cloned.canvasId,
+      cloned.canvasLayerId,
+      cloned.material.opacity,
+      false,
+      cloned.frameIndex,
+    );
   }
 
   private removeFillInternal(id: string): void {
@@ -6010,6 +6532,7 @@ export class GuratEngine {
       cloned.canvasLayerId,
       cloned.material.opacity,
       false,
+      cloned.frameIndex,
     );
   }
 
@@ -6023,6 +6546,11 @@ export class GuratEngine {
       if (mesh.parent !== targetParent) {
         mesh.parent?.remove(mesh);
         targetParent.add(mesh);
+      }
+      const outlineMesh = this.outlineMeshes?.get(id);
+      if (outlineMesh && outlineMesh.parent !== targetParent) {
+        outlineMesh.parent?.remove(outlineMesh);
+        targetParent.add(outlineMesh);
       }
     }
     for (const [id, mesh] of this.fillMeshes) {
@@ -6045,6 +6573,7 @@ export class GuratEngine {
     canvasLayerId: string | null,
     baseOpacity: number,
     forExport: boolean,
+    frameIndex?: number,
   ): void {
     const state = this.canvases.evaluateEffectiveRenderState({
       groupId,
@@ -6054,32 +6583,241 @@ export class GuratEngine {
       contextFadeEnabled: this.stage.getEnvironment().contextFadeEnabled,
       forExport,
     });
-    mesh.visible = state.visible;
+    const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
+    const frameVis = evaluateFrameVisibility(frameIndex, animConfig, forExport);
+    mesh.visible = state.visible && frameVis.visible;
+    const isOnion = frameVis.onionTint !== null;
+    const effectiveOpacityMul = state.opacityMultiplier * frameVis.opacityMul;
+    const effectiveRefTinted = isOnion || state.refTinted;
+    const tintColorOverride = isOnion ? frameVis.onionTint : null;
+    const tintMixOverride = isOnion ? 0.65 : undefined;
     const mat = mesh.material;
     if (Array.isArray(mat)) {
       for (const m of mat) {
         this.materialFactory.applyRenderModifiers(
           m,
           baseOpacity,
-          state.opacityMultiplier,
-          state.refTinted,
+          effectiveOpacityMul,
+          effectiveRefTinted,
+          tintColorOverride,
+          tintMixOverride,
         );
       }
     } else {
       this.materialFactory.applyRenderModifiers(
         mat,
         baseOpacity,
-        state.opacityMultiplier,
-        state.refTinted,
+        effectiveOpacityMul,
+        effectiveRefTinted,
+        tintColorOverride,
+        tintMixOverride,
       );
     }
   }
 
+  private removeOutlineMesh(id: string): void {
+    const existing = this.outlineMeshes?.get(id);
+    if (!existing) return;
+    existing.parent?.remove(existing);
+    existing.geometry.dispose();
+    if (Array.isArray(existing.material)) {
+      for (const m of existing.material) m.dispose();
+    } else {
+      existing.material.dispose();
+    }
+    this.outlineMeshes.delete(id);
+  }
+
+  private syncModifiersForStroke(
+    id: string,
+    forceOutlineRebuild: boolean,
+    timeSec?: number,
+  ): void {
+    const stroke = this.strokes.get(id);
+    const mesh = this.strokeMeshes.get(id);
+    if (!stroke || !mesh) {
+      this.removeOutlineMesh(id);
+      this.boiledStrokeTicks?.delete(id);
+      return;
+    }
+
+    const group = this.stage.getGroup(stroke.groupId);
+    const mod = group?.modifiers;
+    const activeTime = timeSec ?? this.boilClockSec ?? 0;
+    const boilActive = Boolean(mesh.visible && mod?.boilEnabled && mod.boilAmplitude > 0);
+    let currentBoilTick = -1;
+    let boiledPoints: StrokePoint[] | null = null;
+
+    if (boilActive && mod && this.boiledStrokeTicks) {
+      currentBoilTick = Math.floor(activeTime * mod.boilSpeed);
+      if (this.boiledStrokeTicks.get(id) !== currentBoilTick) {
+        boiledPoints = applyLineBoilToStrokePoints(
+          stroke.points,
+          stroke.id,
+          activeTime,
+          mod.boilAmplitude,
+          mod.boilSpeed,
+          Boolean(stroke.canvasId),
+        );
+        const preset = getBrushPreset(stroke.brushId);
+        const nextGeo = buildStrokeGeometry({ ...stroke, points: boiledPoints }, preset);
+        mesh.geometry.dispose();
+        mesh.geometry = nextGeo;
+        this.boiledStrokeTicks.set(id, currentBoilTick);
+        forceOutlineRebuild = true;
+      }
+    } else if (this.boiledStrokeTicks?.has(id)) {
+      const preset = getBrushPreset(stroke.brushId);
+      const cleanGeo = buildStrokeGeometry(stroke, preset);
+      mesh.geometry.dispose();
+      mesh.geometry = cleanGeo;
+      this.boiledStrokeTicks.delete(id);
+      forceOutlineRebuild = true;
+    }
+
+    const indexCount = mesh.geometry.index
+      ? mesh.geometry.index.count
+      : (mesh.geometry.attributes.position?.count ?? 0);
+    const buildOnCount =
+      mod?.buildOnEnabled === true
+        ? computeBuildOnDrawCount(indexCount, mod.buildOnProgress)
+        : Infinity;
+    mesh.geometry.setDrawRange(0, buildOnCount);
+
+    if (!this.outlineMeshes) {
+      return;
+    }
+
+    const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
+    const frameVis = evaluateFrameVisibility(stroke.frameIndex, animConfig, false);
+    if (mod?.outlineEnabled) {
+      let outlineMesh = this.outlineMeshes.get(id);
+      const needsGeoRebuild =
+        forceOutlineRebuild ||
+        !outlineMesh ||
+        outlineMesh.userData.guratOutlineWidth !== mod.outlineWidth ||
+        outlineMesh.userData.guratBoilTick !== currentBoilTick;
+
+      if (needsGeoRebuild) {
+        const preset = getBrushPreset(stroke.brushId);
+        const outlinePoints =
+          boilActive && mod
+            ? (boiledPoints ??
+              applyLineBoilToStrokePoints(
+                stroke.points,
+                stroke.id,
+                activeTime,
+                mod.boilAmplitude,
+                mod.boilSpeed,
+                Boolean(stroke.canvasId),
+              ))
+            : stroke.points;
+        const sourceStroke = {
+          ...stroke,
+          size: stroke.size * mod.outlineWidth,
+          points: outlinePoints,
+        };
+        const outlineGeo = buildStrokeGeometry(sourceStroke, preset);
+        const isInvertedHull =
+          preset.builder === 'tube' || preset.builder === 'volumetric-cluster';
+
+        if (!outlineMesh) {
+          const outlineMat = new THREE.MeshBasicMaterial({
+            color: mod.outlineColor,
+            side: isInvertedHull ? THREE.BackSide : THREE.DoubleSide,
+            toneMapped: false,
+            polygonOffset: !isInvertedHull,
+            polygonOffsetFactor: 2,
+            polygonOffsetUnits: 2,
+          });
+          outlineMesh = new THREE.Mesh(outlineGeo, outlineMat);
+          outlineMesh.name = `${stroke.id}-outline`;
+          outlineMesh.castShadow = false;
+          outlineMesh.receiveShadow = false;
+          this.outlineMeshes.set(id, outlineMesh);
+        } else {
+          outlineMesh.geometry.dispose();
+          outlineMesh.geometry = outlineGeo;
+          const outlineMat = outlineMesh.material as THREE.MeshBasicMaterial;
+          outlineMat.color.set(mod.outlineColor);
+          outlineMat.side = isInvertedHull ? THREE.BackSide : THREE.DoubleSide;
+          outlineMat.polygonOffset = !isInvertedHull;
+          outlineMat.needsUpdate = true;
+        }
+        outlineMesh.userData.guratOutlineWidth = mod.outlineWidth;
+        outlineMesh.userData.guratBoilTick = currentBoilTick;
+      } else if (outlineMesh) {
+        const outlineMat = outlineMesh.material as THREE.MeshBasicMaterial;
+        outlineMat.color.set(mod.outlineColor);
+      }
+
+      if (outlineMesh) {
+        const targetParent = mesh.parent ?? this.strokesRoot;
+        if (outlineMesh.parent !== targetParent) {
+          outlineMesh.parent?.remove(outlineMesh);
+          targetParent.add(outlineMesh);
+        }
+        outlineMesh.position.z = stroke.canvasId ? mesh.position.z - 0.0005 : 0;
+        outlineMesh.renderOrder = mesh.renderOrder - 1;
+        outlineMesh.visible = mesh.visible && frameVis.onionTint === null;
+        const outlineIndexCount = outlineMesh.geometry.index
+          ? outlineMesh.geometry.index.count
+          : (outlineMesh.geometry.attributes.position?.count ?? 0);
+        const outlineDrawCount =
+          mod.buildOnEnabled === true
+            ? computeBuildOnDrawCount(outlineIndexCount, mod.buildOnProgress)
+            : Infinity;
+        outlineMesh.geometry.setDrawRange(0, outlineDrawCount);
+      }
+    } else {
+      this.removeOutlineMesh(id);
+    }
+  }
+
+  private syncGroupModifiers(forceOutlineRebuild = false, timeSec?: number): void {
+    for (const id of this.strokeMeshes.keys()) {
+      this.syncModifiersForStroke(id, forceOutlineRebuild, timeSec);
+    }
+    if (this.outlineMeshes) {
+      for (const id of Array.from(this.outlineMeshes.keys())) {
+        if (!this.strokeMeshes.has(id)) {
+          this.removeOutlineMesh(id);
+        }
+      }
+    }
+  }
+
+  private updateLineBoil(dtSec: number): void {
+    const groups = this.stage.getGroups();
+    let hasActiveBoil = false;
+    for (const group of groups) {
+      if (
+        this.stage.isGroupVisible(group.id) &&
+        group.modifiers?.boilEnabled &&
+        group.modifiers.boilAmplitude > 0
+      ) {
+        hasActiveBoil = true;
+        break;
+      }
+    }
+    if (!hasActiveBoil) {
+      if (this.boiledStrokeTicks && this.boiledStrokeTicks.size > 0) {
+        this.syncGroupModifiers(false);
+      }
+      return;
+    }
+    this.boilClockSec += dtSec;
+    this.syncGroupModifiers(false, this.boilClockSec);
+  }
+
   private syncArtworkRenderStates(forExport = false): void {
+    const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
     for (const [id, mesh] of this.strokeMeshes) {
       const stroke = this.strokes.get(id);
       if (!stroke) {
         mesh.visible = false;
+        const outline = this.outlineMeshes?.get(id);
+        if (outline) outline.visible = false;
         continue;
       }
       mesh.position.z =
@@ -6093,7 +6831,14 @@ export class GuratEngine {
         stroke.canvasLayerId ?? null,
         stroke.material.opacity,
         forExport,
+        stroke.frameIndex,
       );
+      const outline = this.outlineMeshes?.get(id);
+      if (outline) {
+        const frameVis = evaluateFrameVisibility(stroke.frameIndex, animConfig, forExport);
+        outline.position.z = stroke.canvasId ? mesh.position.z - 0.0005 : 0;
+        outline.visible = mesh.visible && frameVis.onionTint === null;
+      }
     }
     for (const [id, mesh] of this.fillMeshes) {
       const fill = this.fills.get(id);
@@ -6112,6 +6857,7 @@ export class GuratEngine {
         fill.canvasLayerId,
         fill.material.opacity,
         forExport,
+        fill.frameIndex,
       );
     }
   }
@@ -6144,6 +6890,7 @@ export class GuratEngine {
 
   private syncStrokeVisibility(): void {
     this.syncArtworkRenderStates(false);
+    this.syncGroupModifiers(false);
   }
 
   private applyEnvironmentToScene(
@@ -6756,10 +7503,12 @@ export class GuratEngine {
 
   private pickAccessibleFillMesh(ray: THREE.Ray): THREE.Intersection<THREE.Object3D> | null {
     const targets: THREE.Mesh[] = [];
+    const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
     for (const [id, mesh] of this.fillMeshes) {
       if (!mesh.visible) continue;
       const fill = this.fills.get(id);
       if (!fill) continue;
+      if (!evaluateFrameVisibility(fill.frameIndex, animConfig, false).editable) continue;
       const eff = this.canvases.evaluateEffectiveRenderState({
         groupId: fill.groupId,
         canvasId: fill.canvasId ?? null,
@@ -6960,6 +7709,12 @@ export class GuratEngine {
         }
 
         this.emitCameraChangeIfNeeded();
+        if (this.timeline.tick(dtSec)) {
+          this.syncArtworkRenderStates(false);
+          this.syncGroupModifiers(false);
+          this.emitSnapshot();
+        }
+        this.updateLineBoil(dtSec);
         this.updateAxisPlaneOverlay();
         this.postProcessing.render(this.scene, this.cameraRig.camera);
       }

@@ -60,6 +60,7 @@ export interface ToolControllerHost {
   addFill?(fill: FillPolygonData): void;
   removeFill?(id: string): void;
   replaceFill?(fill: FillPolygonData): void;
+  isFrameEditable?(frameIndex: number | undefined): boolean;
 }
 
 interface MirrorBasis {
@@ -173,6 +174,7 @@ function cloneStroke(stroke: StrokeData): StrokeData {
     guideId: stroke.guideId,
     ...(stroke.canvasId !== undefined ? { canvasId: stroke.canvasId } : {}),
     ...(stroke.canvasLayerId !== undefined ? { canvasLayerId: stroke.canvasLayerId } : {}),
+    ...(stroke.frameIndex !== undefined ? { frameIndex: stroke.frameIndex } : {}),
     brushId: stroke.brushId,
     size: stroke.size,
     material: { ...stroke.material },
@@ -193,6 +195,7 @@ function cloneFill(fill: FillPolygonData): FillPolygonData {
     guideId: fill.guideId,
     canvasId: fill.canvasId,
     canvasLayerId: fill.canvasLayerId,
+    ...(fill.frameIndex !== undefined ? { frameIndex: fill.frameIndex } : {}),
     planeOrigin: cloneVec3(fill.planeOrigin),
     planeNormal: cloneVec3(fill.planeNormal),
     planeTangent: cloneVec3(fill.planeTangent),
@@ -513,6 +516,7 @@ function createMirroredFill(
         guideId: fill.guideId,
         canvasId: fill.canvasId,
         canvasLayerId: fill.canvasLayerId,
+        ...(fill.frameIndex !== undefined ? { frameIndex: fill.frameIndex } : {}),
         planeOrigin: projectedOuter.origin,
         planeNormal: projectedOuter.normal,
         planeTangent: projectedOuter.tangent,
@@ -544,6 +548,7 @@ function createMirroredFill(
     guideId: fill.guideId,
     canvasId: null,
     canvasLayerId: null,
+    ...(fill.frameIndex !== undefined ? { frameIndex: fill.frameIndex } : {}),
     planeOrigin: projectedWorldOuter.origin,
     planeNormal: projectedWorldOuter.normal,
     planeTangent: projectedWorldOuter.tangent,
@@ -2852,6 +2857,9 @@ export class ToolController {
   }
 
   private isStrokeAccessible(stroke: StrokeData): boolean {
+    if (this.host.isFrameEditable && !this.host.isFrameEditable(stroke.frameIndex)) {
+      return false;
+    }
     if (stroke.canvasId && this.host.canvases) {
       const state = this.host.canvases.evaluateEffectiveRenderState({
         groupId: stroke.groupId,
@@ -2870,6 +2878,9 @@ export class ToolController {
   }
 
   private isFillAccessible(fill: FillPolygonData): boolean {
+    if (this.host.isFrameEditable && !this.host.isFrameEditable(fill.frameIndex)) {
+      return false;
+    }
     if (fill.canvasId !== null && this.host.canvases) {
       const state = this.host.canvases.evaluateEffectiveRenderState({
         groupId: fill.groupId,

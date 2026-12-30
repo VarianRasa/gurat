@@ -32,6 +32,7 @@ const CUTOUT_ALPHA_TEST = 0.45;
 const MIN_PATTERN_SCALE = 0.05;
 const REF_TINT_COLOR = new THREE.Color('#6b9bd2');
 const REF_TINT_MIX = 0.5;
+const _tempTintColor = new THREE.Color();
 
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -452,7 +453,18 @@ ${pointVertAssign}`;
     baseOpacity: number,
     opacityMultiplier: number,
     refTinted: boolean,
+    tintColorOverride?: string | null,
+    tintMixOverride?: number,
   ): void {
+    const targetTintColor =
+      refTinted && tintColorOverride
+        ? _tempTintColor.set(tintColorOverride)
+        : REF_TINT_COLOR;
+    const targetTintMix =
+      refTinted && tintMixOverride !== undefined && Number.isFinite(tintMixOverride)
+        ? clamp01(tintMixOverride)
+        : REF_TINT_MIX;
+
     const stdOrBasic = material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
     if ('color' in stdOrBasic && stdOrBasic.color instanceof THREE.Color) {
       if (!(material.userData.guratBaseColor instanceof THREE.Color)) {
@@ -461,13 +473,14 @@ ${pointVertAssign}`;
       const baseColor = material.userData.guratBaseColor as THREE.Color;
       stdOrBasic.color.copy(baseColor);
       if (refTinted) {
-        stdOrBasic.color.lerp(REF_TINT_COLOR, REF_TINT_MIX);
+        stdOrBasic.color.lerp(targetTintColor, targetTintMix);
       }
     }
 
     const uniforms = material.userData.guratUniforms as GuratMaterialUniforms | undefined;
     if (uniforms) {
-      uniforms.uRefTintMix.value = refTinted ? REF_TINT_MIX : 0;
+      uniforms.uRefTintColor.value.copy(refTinted ? targetTintColor : REF_TINT_COLOR);
+      uniforms.uRefTintMix.value = refTinted ? targetTintMix : 0;
     }
 
     const mode = (material.userData.guratMode as MaterialMode | undefined) ?? 'shaded';
