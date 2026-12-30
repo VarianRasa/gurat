@@ -1,4 +1,62 @@
-import type { EnvironmentConfig, GroupData } from '../core/types';
+import type { EnvironmentConfig, GroupData, SurfaceTextureId } from '../core/types';
+
+export interface SurfaceTexturePreset {
+  id: SurfaceTextureId;
+  name: string;
+  description: string;
+  defaultIntensity: number;
+}
+
+export const SURFACE_TEXTURES: readonly SurfaceTexturePreset[] = Object.freeze([
+  Object.freeze({
+    id: 'smooth',
+    name: 'Clean Paper',
+    description: 'Crisp ungrained digital surface',
+    defaultIntensity: 0,
+  }),
+  Object.freeze({
+    id: 'watercolor',
+    name: 'Cold-Press Watercolor',
+    description: 'Bumpy cotton paper tooth for expressive washes',
+    defaultIntensity: 0.26,
+  }),
+  Object.freeze({
+    id: 'sketchbook',
+    name: 'Warm Sketchbook',
+    description: 'Fine laid-paper fibers with soft graphite grain',
+    defaultIntensity: 0.24,
+  }),
+  Object.freeze({
+    id: 'canvas-weave',
+    name: 'Linen Canvas',
+    description: 'Woven orthogonal warp and weft thread texture',
+    defaultIntensity: 0.28,
+  }),
+  Object.freeze({
+    id: 'blueprint',
+    name: 'Blueprint Grid',
+    description: 'Technical drafting grid with minor and major lines',
+    defaultIntensity: 0.32,
+  }),
+  Object.freeze({
+    id: 'dot-grid',
+    name: 'Dot Journal',
+    description: 'Subtle spaced dot matrix for layouts and sketches',
+    defaultIntensity: 0.28,
+  }),
+]);
+
+const VALID_SURFACE_TEXTURE_IDS: ReadonlySet<string> = new Set<SurfaceTextureId>(
+  SURFACE_TEXTURES.map((preset) => preset.id),
+);
+
+export function isValidSurfaceTextureId(value: unknown): value is SurfaceTextureId {
+  return typeof value === 'string' && VALID_SURFACE_TEXTURE_IDS.has(value);
+}
+
+function getSurfaceTexturePreset(id: SurfaceTextureId): SurfaceTexturePreset {
+  return SURFACE_TEXTURES.find((preset) => preset.id === id) ?? SURFACE_TEXTURES[0];
+}
 
 export interface EnvironmentPreset {
   id: string;
@@ -109,6 +167,7 @@ function createDefaultEnvironment(): EnvironmentConfig {
     bloomStrength: 0.65,
     paperGrainEnabled: false,
     paperGrainIntensity: 0.18,
+    surfaceTexture: 'smooth',
     contextFadeEnabled: false,
     dofEnabled: false,
     dofFocus: 10,
@@ -378,6 +437,23 @@ export class StageManager {
         this.environment.paperGrainIntensity,
       );
     }
+    if (isValidSurfaceTextureId(patch.surfaceTexture)) {
+      const preset = getSurfaceTexturePreset(patch.surfaceTexture);
+      this.environment.surfaceTexture = patch.surfaceTexture;
+      if (patch.paperGrainEnabled === undefined) {
+        if (patch.surfaceTexture === 'smooth') {
+          this.environment.paperGrainEnabled = false;
+        } else {
+          this.environment.paperGrainEnabled = true;
+          if (
+            patch.paperGrainIntensity === undefined &&
+            this.environment.paperGrainIntensity <= 0.01
+          ) {
+            this.environment.paperGrainIntensity = preset.defaultIntensity;
+          }
+        }
+      }
+    }
     if (patch.contextFadeEnabled !== undefined) {
       this.environment.contextFadeEnabled = patch.contextFadeEnabled;
     }
@@ -448,6 +524,17 @@ export class StageManager {
     this.soloGroupId = null;
 
     const defaults = createDefaultEnvironment();
+    const paperGrainEnabled =
+      typeof data.environment.paperGrainEnabled === 'boolean'
+        ? data.environment.paperGrainEnabled
+        : defaults.paperGrainEnabled;
+    const surfaceTexture: SurfaceTextureId = isValidSurfaceTextureId(
+      data.environment.surfaceTexture,
+    )
+      ? data.environment.surfaceTexture
+      : paperGrainEnabled
+        ? 'sketchbook'
+        : 'smooth';
     this.environment = {
       presetId: data.environment.presetId,
       backgroundColor: data.environment.backgroundColor,
@@ -476,13 +563,11 @@ export class StageManager {
         Number.isFinite(data.environment.bloomStrength) && data.environment.bloomStrength >= 0
           ? data.environment.bloomStrength
           : defaults.bloomStrength,
-      paperGrainEnabled:
-        typeof data.environment.paperGrainEnabled === 'boolean'
-          ? data.environment.paperGrainEnabled
-          : defaults.paperGrainEnabled,
+      paperGrainEnabled,
       paperGrainIntensity: Number.isFinite(data.environment.paperGrainIntensity)
         ? clampOpacity(data.environment.paperGrainIntensity, defaults.paperGrainIntensity)
         : defaults.paperGrainIntensity,
+      surfaceTexture,
       contextFadeEnabled:
         typeof data.environment.contextFadeEnabled === 'boolean'
           ? data.environment.contextFadeEnabled
