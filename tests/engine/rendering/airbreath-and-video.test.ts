@@ -141,6 +141,7 @@ describe('PostProcessingPipeline Airbreath DoF & Pixelation', () => {
       bloomStrength: 0.65,
       paperGrainEnabled: false,
       paperGrainIntensity: 0.18,
+      surfaceTexture: 'smooth',
       dofEnabled: false,
       dofFocus: 10,
       dofAperture: 0.002,

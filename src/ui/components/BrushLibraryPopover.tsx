@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { PenLine, X } from 'lucide-react';
 import {
   BRUSH_PRESETS,
   getBrushPreset,
@@ -186,7 +186,11 @@ export function BrushLibraryPopover() {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
   const openPopover = useGuratStore((s) => s.openPopover);
+  const handedness = useGuratStore((s) => s.handedness);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
+  const isLeftHanded = handedness === 'left';
+  const idPrefix = useId();
+  const popoverRef = useRef<HTMLElement | null>(null);
 
   const [category, setCategory] = useState<BrushCategory>(() => getBrushPreset(snapshot.brushId).category);
 
@@ -195,6 +199,22 @@ export function BrushLibraryPopover() {
       setCategory(getBrushPreset(snapshot.brushId).category);
     }
   }, [openPopover, snapshot.brushId]);
+
+  useEffect(() => {
+    if (openPopover !== 'brush') return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      const el = target instanceof Element ? target : target.parentElement;
+      if (el?.closest('[aria-label="Brush controls"]')) return;
+      setOpenPopover('none');
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [openPopover, setOpenPopover]);
 
   if (openPopover !== 'brush') return null;
 
@@ -218,8 +238,11 @@ export function BrushLibraryPopover() {
 
   return (
     <section
+      ref={popoverRef}
       aria-label="Brush Library"
-      className="studio-popover fixed left-[72px] top-1/2 z-30 flex max-h-[calc(100vh-132px)] w-[min(324px,calc(100vw-88px))] -translate-y-1/2 flex-col overflow-hidden rounded-[22px] sm:left-[76px]"
+      className={`studio-popover fixed top-1/2 z-30 flex max-h-[calc(100vh-132px)] w-[min(324px,calc(100vw-88px))] -translate-y-1/2 flex-col overflow-hidden rounded-[22px] ${
+        isLeftHanded ? 'right-[74px] sm:right-[78px]' : 'left-[74px] sm:left-[78px]'
+      }`}
     >
       {/* Header */}
       <div className="flex items-center justify-between px-4 pb-2 pt-3">
@@ -293,6 +316,45 @@ export function BrushLibraryPopover() {
             </button>
           );
         })}
+      </div>
+
+      {/* Quick stroke feel controls (moved from slim rail) */}
+      <div className="flex flex-col gap-1.5 border-t border-[var(--studio-divider)] px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => engine?.setPressureEnabled(!snapshot.pressureEnabled)}
+            aria-label="Pressure Sensitivity"
+            aria-pressed={snapshot.pressureEnabled}
+            className={`studio-chip gap-1.5 px-2.5 text-[11px] ${
+              snapshot.pressureEnabled ? 'studio-chip-active' : ''
+            }`}
+          >
+            <PenLine className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+            <span>Pressure</span>
+          </button>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5 pl-1">
+            <div className="flex items-center justify-between text-[10.5px]">
+              <label htmlFor={`${idPrefix}-stab`} className="font-medium text-[var(--studio-fg-muted)]">
+                Stabilization
+              </label>
+              <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                {Math.round(snapshot.stabilization * 100)}%
+              </span>
+            </div>
+            <input
+              id={`${idPrefix}-stab`}
+              type="range"
+              aria-label="Stroke Stabilization"
+              min={0}
+              max={1}
+              step={0.01}
+              value={snapshot.stabilization}
+              onChange={(e) => engine?.setStabilization(Number(e.target.value))}
+              className="studio-slider w-full"
+            />
+          </div>
+        </div>
       </div>
     </section>
   );

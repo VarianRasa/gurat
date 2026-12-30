@@ -5581,6 +5581,7 @@ export class GuratEngine {
       bloomStrength: env.bloomStrength,
       paperGrainEnabled: env.paperGrainEnabled,
       paperGrainIntensity: env.paperGrainIntensity,
+      surfaceTexture: env.surfaceTexture ?? 'smooth',
       dofEnabled: env.dofEnabled,
       dofFocus: env.dofFocus,
       dofAperture: env.dofAperture,

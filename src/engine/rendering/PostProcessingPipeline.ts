@@ -4,12 +4,15 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import type { SurfaceTextureId } from '../core/types';
+import { isValidSurfaceTextureId } from '../stage/StageManager';
 
 export interface PostProcessConfig {
   bloomEnabled: boolean;
   bloomStrength: number;
   paperGrainEnabled: boolean;
   paperGrainIntensity: number;
+  surfaceTexture: SurfaceTextureId;
   dofEnabled: boolean;
   dofFocus: number;
   dofAperture: number;
@@ -22,11 +25,21 @@ const DEFAULT_CONFIG: PostProcessConfig = {
   bloomStrength: 0.65,
   paperGrainEnabled: false,
   paperGrainIntensity: 0.18,
+  surfaceTexture: 'smooth',
   dofEnabled: false,
   dofFocus: 10,
   dofAperture: 0.002,
   pixelateEnabled: false,
   pixelateSize: 4,
+};
+
+const SURFACE_TEXTURE_TO_INDEX: Record<SurfaceTextureId, number> = {
+  smooth: 0,
+  watercolor: 1,
+  sketchbook: 2,
+  'canvas-weave': 3,
+  blueprint: 4,
+  'dot-grid': 5,
 };
 
 const MAX_BLOOM_STRENGTH = 3;
@@ -220,6 +233,7 @@ const PAPER_GRAIN_SHADER = {
     tDiffuse: { value: null as THREE.Texture | null },
     uResolution: { value: new THREE.Vector2(1, 1) },
     uIntensity: { value: DEFAULT_CONFIG.paperGrainIntensity },
+    uTextureType: { value: 0 },
   },
   vertexShader: /* glsl */ `
 varying vec2 vUv;
@@ -233,6 +247,7 @@ void main() {
 uniform sampler2D tDiffuse;
 uniform vec2 uResolution;
 uniform float uIntensity;
+uniform float uTextureType;
 varying vec2 vUv;
 
 float guratGrainHash( vec2 p ) {
@@ -254,13 +269,80 @@ float guratValueNoise( vec2 p ) {
 
 void main() {
 	vec4 base = texture2D( tDiffuse, vUv );
+	float intensity = clamp( uIntensity, 0.0, 1.0 );
+	if ( intensity <= 0.0 || base.a <= 1e-4 ) {
+		gl_FragColor = base;
+		return;
+	}
+
 	vec2 px = vUv * max( uResolution, vec2( 1.0 ) );
+	vec3 srgbBase = base.rgb / base.a;
+	float luma = dot( srgbBase, vec3( 0.2126, 0.7152, 0.0722 ) );
+
+	if ( uTextureType >= 0.5 && uTextureType < 1.5 ) {
+		float lowTooth = guratValueNoise( px * 0.045 ) - 0.5;
+		float midTooth = guratValueNoise( px * 0.12 ) - 0.5;
+		float fineTooth = guratValueNoise( px * 0.31 ) - 0.5;
+		float cotton = lowTooth * 0.5 + midTooth * 0.32 + fineTooth * 0.18;
+		float delta = cotton * intensity * 0.16;
+		vec3 outRgb = clamp( base.rgb + delta * base.a, vec3( 0.0 ), vec3( base.a ) );
+		gl_FragColor = vec4( outRgb, base.a );
+		return;
+	}
+
+	if ( uTextureType >= 2.5 && uTextureType < 3.5 ) {
+		float warp = sin( px.x * 0.78539816 );
+		float weft = sin( px.y * 0.78539816 );
+		float checker = step( 0.0, sin( px.x * 0.39269908 ) * sin( px.y * 0.39269908 ) );
+		float weave = mix( warp, weft, checker );
+		float threadNoise = guratValueNoise( px * 0.18 ) - 0.5;
+		float fine = guratGrainHash( floor( px ) ) - 0.5;
+		float linen = weave * 0.42 + threadNoise * 0.28 + fine * 0.12;
+		float delta = linen * intensity * 0.12;
+		vec3 outRgb = clamp( base.rgb + delta * base.a, vec3( 0.0 ), vec3( base.a ) );
+		gl_FragColor = vec4( outRgb, base.a );
+		return;
+	}
+
+	if ( uTextureType >= 3.5 && uTextureType < 4.5 ) {
+		float minorModX = mod( px.x, 24.0 );
+		float minorModY = mod( px.y, 24.0 );
+		float majorModX = mod( px.x, 120.0 );
+		float majorModY = mod( px.y, 120.0 );
+		float minorDist = min( min( minorModX, 24.0 - minorModX ), min( minorModY, 24.0 - minorModY ) );
+		float majorDist = min( min( majorModX, 120.0 - majorModX ), min( majorModY, 120.0 - majorModY ) );
+		float minorLine = 1.0 - smoothstep( 0.35, 1.15, minorDist );
+		float majorLine = 1.0 - smoothstep( 0.55, 1.45, majorDist );
+		float gridMask = clamp( minorLine * 0.45 + majorLine * 0.9, 0.0, 1.0 );
+		vec3 lineColor = luma > 0.5 ? vec3( 0.16, 0.34, 0.58 ) : vec3( 0.62, 0.80, 1.0 );
+		float tooth = ( guratValueNoise( px * 0.16 ) - 0.5 ) * 0.03 * intensity;
+		float lineAlpha = gridMask * intensity * 0.52 * base.a;
+		vec3 outRgb = mix( base.rgb, lineColor * base.a, lineAlpha );
+		outRgb = clamp( outRgb + tooth * base.a, vec3( 0.0 ), vec3( base.a ) );
+		gl_FragColor = vec4( outRgb, base.a );
+		return;
+	}
+
+	if ( uTextureType >= 4.5 ) {
+		vec2 cell = mod( px, 28.0 ) - 14.0;
+		float dotDist = length( cell );
+		float dotMask = 1.0 - smoothstep( 1.05, 1.65, dotDist );
+		vec3 dotColor = luma > 0.5 ? vec3( 0.28, 0.34, 0.42 ) : vec3( 0.78, 0.85, 0.94 );
+		float tooth = ( guratValueNoise( px * 0.2 ) - 0.5 ) * 0.025 * intensity;
+		float dotAlpha = dotMask * intensity * 0.58 * base.a;
+		vec3 outRgb = mix( base.rgb, dotColor * base.a, dotAlpha );
+		outRgb = clamp( outRgb + tooth * base.a, vec3( 0.0 ), vec3( base.a ) );
+		gl_FragColor = vec4( outRgb, base.a );
+		return;
+	}
+
 	float fine = guratGrainHash( floor( px ) ) - 0.5;
 	float fiberX = guratValueNoise( vec2( px.x * 0.14, px.y * 0.65 ) ) - 0.5;
 	float fiberY = guratValueNoise( vec2( px.x * 0.65, px.y * 0.14 ) ) - 0.5;
 	float tooth = guratValueNoise( px * 0.22 ) - 0.5;
-	float paper = fine * 0.35 + tooth * 0.35 + ( fiberX + fiberY ) * 0.15;
-	float delta = paper * clamp( uIntensity, 0.0, 1.0 ) * 0.14;
+	float laid = uTextureType >= 1.5 ? sin( px.y * 0.52 ) * 0.12 : 0.0;
+	float paper = fine * 0.35 + tooth * 0.35 + ( fiberX + fiberY ) * 0.15 + laid;
+	float delta = paper * intensity * 0.14;
 	vec3 grained = clamp( base.rgb + delta * base.a, vec3( 0.0 ), vec3( base.a ) );
 	gl_FragColor = vec4( grained, base.a );
 }
@@ -371,6 +453,9 @@ export class PostProcessingPipeline {
         this.config.paperGrainIntensity,
       );
     }
+    if (patch.surfaceTexture !== undefined && isValidSurfaceTextureId(patch.surfaceTexture)) {
+      this.config.surfaceTexture = patch.surfaceTexture;
+    }
     if (patch.dofEnabled !== undefined) {
       this.config.dofEnabled = Boolean(patch.dofEnabled);
     }
@@ -412,6 +497,8 @@ export class PostProcessingPipeline {
     }
     if (this.paperGrainPass) {
       this.paperGrainPass.uniforms.uIntensity.value = this.config.paperGrainIntensity;
+      this.paperGrainPass.uniforms.uTextureType.value =
+        SURFACE_TEXTURE_TO_INDEX[this.config.surfaceTexture];
     }
   }
 
@@ -419,10 +506,17 @@ export class PostProcessingPipeline {
     return { ...this.config };
   }
 
+  private isPaperGrainActive(): boolean {
+    if (this.config.paperGrainIntensity <= 0) {
+      return false;
+    }
+    return this.config.paperGrainEnabled || this.config.surfaceTexture !== 'smooth';
+  }
+
   isBypassed(): boolean {
     return (
       !this.config.bloomEnabled &&
-      !this.config.paperGrainEnabled &&
+      !this.isPaperGrainActive() &&
       !this.config.dofEnabled &&
       !this.config.pixelateEnabled
     );
@@ -486,7 +580,7 @@ export class PostProcessingPipeline {
     const useBloom = this.config.bloomEnabled;
     const useDof = this.config.dofEnabled;
     const usePixelate = this.config.pixelateEnabled;
-    const usePaperGrain = this.config.paperGrainEnabled && !opts?.skipPaperGrain;
+    const usePaperGrain = this.isPaperGrainActive() && !opts?.skipPaperGrain;
 
     if (!useBloom && !useDof && !usePixelate && !usePaperGrain) {
       this.renderer.render(scene, camera);
@@ -540,6 +634,8 @@ export class PostProcessingPipeline {
     pixelatePass.uniforms.uPixelSize.value = this.config.pixelateSize;
     paperGrainPass.enabled = usePaperGrain;
     paperGrainPass.uniforms.uIntensity.value = this.config.paperGrainIntensity;
+    paperGrainPass.uniforms.uTextureType.value =
+      SURFACE_TEXTURE_TO_INDEX[this.config.surfaceTexture];
 
     const prevRenderTarget = this.renderer.getRenderTarget();
     const prevToneMapping = this.renderer.toneMapping;
@@ -622,6 +718,8 @@ export class PostProcessingPipeline {
     const paperGrainPass = new ShaderPass(PAPER_GRAIN_SHADER);
     paperGrainPass.enabled = false;
     paperGrainPass.uniforms.uIntensity.value = this.config.paperGrainIntensity;
+    paperGrainPass.uniforms.uTextureType.value =
+      SURFACE_TEXTURE_TO_INDEX[this.config.surfaceTexture];
     (paperGrainPass.uniforms.uResolution.value as THREE.Vector2).set(
       effectiveWidth,
       effectiveHeight,

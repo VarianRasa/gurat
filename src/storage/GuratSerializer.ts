@@ -22,8 +22,10 @@ import {
   type StrokeMaterialConfig,
   type StrokePoint,
   type SunMode,
+  type SurfaceTextureId,
   type Vec3,
 } from '../engine/core/types';
+import { isValidSurfaceTextureId } from '../engine/stage/StageManager';
 
 export type DeserializeResult =
   | { ok: true; project: GuratProject }
@@ -396,6 +398,11 @@ export function serializeGuratProject(project: GuratProject): string {
         project.environment.paperGrainIntensity,
         defaults.environment.paperGrainIntensity,
       ),
+      surfaceTexture: isValidSurfaceTextureId(project.environment.surfaceTexture)
+        ? project.environment.surfaceTexture
+        : project.environment.paperGrainEnabled
+          ? 'sketchbook'
+          : 'smooth',
       contextFadeEnabled: Boolean(project.environment.contextFadeEnabled),
       dofEnabled: Boolean(project.environment.dofEnabled),
       dofFocus: roundPositive4(project.environment.dofFocus, defaults.environment.dofFocus),
@@ -491,6 +498,15 @@ function hydrateCamera(raw: unknown, defaults: CameraState): CameraState {
 
 function hydrateEnvironment(raw: unknown, defaults: EnvironmentConfig): EnvironmentConfig {
   if (!isPlainObject(raw)) return { ...defaults };
+  const paperGrainEnabled =
+    typeof raw.paperGrainEnabled === 'boolean'
+      ? raw.paperGrainEnabled
+      : defaults.paperGrainEnabled;
+  const surfaceTexture: SurfaceTextureId = isValidSurfaceTextureId(raw.surfaceTexture)
+    ? raw.surfaceTexture
+    : paperGrainEnabled
+      ? 'sketchbook'
+      : 'smooth';
   return {
     presetId: isNonEmptyString(raw.presetId) ? raw.presetId : defaults.presetId,
     backgroundColor: isNonEmptyString(raw.backgroundColor)
@@ -514,13 +530,11 @@ function hydrateEnvironment(raw: unknown, defaults: EnvironmentConfig): Environm
       isFiniteNumber(raw.bloomStrength) && raw.bloomStrength >= 0
         ? raw.bloomStrength
         : defaults.bloomStrength,
-    paperGrainEnabled:
-      typeof raw.paperGrainEnabled === 'boolean'
-        ? raw.paperGrainEnabled
-        : defaults.paperGrainEnabled,
+    paperGrainEnabled,
     paperGrainIntensity: isFiniteNumber(raw.paperGrainIntensity)
       ? clamp01(raw.paperGrainIntensity, defaults.paperGrainIntensity)
       : defaults.paperGrainIntensity,
+    surfaceTexture,
     contextFadeEnabled:
       typeof raw.contextFadeEnabled === 'boolean'
         ? raw.contextFadeEnabled

@@ -14,11 +14,19 @@ export type OpenPopover =
   | 'saved-guides'
   | 'shapes'
   | 'lens'
-  | 'new-canvas';
+  | 'new-canvas'
+  | 'app-menu'
+  | 'more-menu'
+  | 'plane-guides';
 
 export type StageTab = 'groups' | 'resources' | 'environment';
-
 export type TransformPadMode = 'joystick' | 'dpad' | 'dial';
+export type Handedness = 'right' | 'left';
+export type SettingsTab = 'workspace' | 'drawing' | 'canvas' | 'shortcuts';
+
+const PREFS_STORAGE_KEY = 'gurat-ui-prefs-v1';
+const LIGHT_PRESET_IDS = new Set(['paper-white', 'warm-sketch', 'soft-mist', 'studio-neutral']);
+const DARK_PRESET_IDS = new Set(['dark-slate', 'midnight']);
 
 const TOAST_DURATION_MS = 2400;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -30,6 +38,45 @@ function clearToastTimer(): void {
   }
 }
 
+interface StoredUiPrefs {
+  theme: ThemeMode;
+  handedness: Handedness;
+  syncBackdropWithTheme: boolean;
+}
+
+function readStoredPrefs(): StoredUiPrefs {
+  const defaults: StoredUiPrefs = {
+    theme: 'light',
+    handedness: 'right',
+    syncBackdropWithTheme: true,
+  };
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<StoredUiPrefs>;
+    return {
+      theme: parsed.theme === 'dark' ? 'dark' : 'light',
+      handedness: parsed.handedness === 'left' ? 'left' : 'right',
+      syncBackdropWithTheme:
+        typeof parsed.syncBackdropWithTheme === 'boolean'
+          ? parsed.syncBackdropWithTheme
+          : true,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function persistStoredPrefs(prefs: StoredUiPrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage quota / restricted environments
+  }
+}
+
 export interface GuratStoreState {
   engine: GuratEngine | null;
   snapshot: EngineSnapshot;
@@ -37,6 +84,10 @@ export interface GuratStoreState {
   stageOpen: boolean;
   stageTab: StageTab;
   theme: ThemeMode;
+  handedness: Handedness;
+  syncBackdropWithTheme: boolean;
+  settingsOpen: boolean;
+  settingsTab: SettingsTab;
   canvasesRailOpen: boolean;
   bookmarksOpen: boolean;
   layersCanvasId: string | null;
@@ -57,6 +108,11 @@ export interface GuratStoreState {
   setTransformPadMode(mode: TransformPadMode): void;
   toggleTheme(): void;
   setTheme(t: ThemeMode): void;
+  setHandedness(h: Handedness): void;
+  setSyncBackdropWithTheme(sync: boolean): void;
+  setSettingsOpen(open: boolean): void;
+  setSettingsTab(tab: SettingsTab): void;
+  openSettings(tab?: SettingsTab): void;
 }
 
 function applyThemeToDocument(theme: ThemeMode): void {
@@ -65,9 +121,34 @@ function applyThemeToDocument(theme: ThemeMode): void {
   }
 }
 
+function applyHandednessToDocument(handedness: Handedness): void {
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.handedness = handedness;
+  }
+}
+
 function isNarrowViewport(): boolean {
   return typeof window !== 'undefined' && window.innerWidth < 768;
 }
+
+function syncSceneBackdropForTheme(
+  engine: GuratEngine | null,
+  snapshot: EngineSnapshot,
+  theme: ThemeMode,
+  enabled: boolean,
+): void {
+  if (!enabled || !engine || typeof engine.applyEnvironmentPreset !== 'function') {
+    return;
+  }
+  const currentPreset = snapshot.environment.presetId;
+  if (theme === 'dark' && LIGHT_PRESET_IDS.has(currentPreset)) {
+    engine.applyEnvironmentPreset('dark-slate');
+  } else if (theme === 'light' && DARK_PRESET_IDS.has(currentPreset)) {
+    engine.applyEnvironmentPreset('paper-white');
+  }
+}
+
+const initialPrefs = readStoredPrefs();
 
 export const useGuratStore = create<GuratStoreState>((set, get) => ({
   engine: null,
@@ -75,7 +156,11 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   openPopover: 'none',
   stageOpen: false,
   stageTab: 'groups',
-  theme: 'light',
+  theme: initialPrefs.theme,
+  handedness: initialPrefs.handedness,
+  syncBackdropWithTheme: initialPrefs.syncBackdropWithTheme,
+  settingsOpen: false,
+  settingsTab: 'workspace',
   canvasesRailOpen: false,
   bookmarksOpen: false,
   layersCanvasId: null,
@@ -84,6 +169,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
 
   attachEngine(engine) {
     applyThemeToDocument(get().theme);
+    applyHandednessToDocument(get().handedness);
     set({
       engine,
       snapshot: engine.getSnapshot(),
@@ -203,12 +289,46 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
 
   toggleTheme() {
     const next: ThemeMode = get().theme === 'light' ? 'dark' : 'light';
-    applyThemeToDocument(next);
-    set({ theme: next });
+    get().setTheme(next);
   },
 
   setTheme(theme) {
     applyThemeToDocument(theme);
+    const { engine, snapshot, handedness, syncBackdropWithTheme } = get();
     set({ theme });
+    persistStoredPrefs({ theme, handedness, syncBackdropWithTheme });
+    syncSceneBackdropForTheme(engine, snapshot, theme, syncBackdropWithTheme);
+  },
+
+  setHandedness(handedness) {
+    applyHandednessToDocument(handedness);
+    const { theme, syncBackdropWithTheme } = get();
+    set({ handedness });
+    persistStoredPrefs({ theme, handedness, syncBackdropWithTheme });
+  },
+
+  setSyncBackdropWithTheme(syncBackdropWithTheme) {
+    const { theme, handedness, engine, snapshot } = get();
+    set({ syncBackdropWithTheme });
+    persistStoredPrefs({ theme, handedness, syncBackdropWithTheme });
+    if (syncBackdropWithTheme) {
+      syncSceneBackdropForTheme(engine, snapshot, theme, true);
+    }
+  },
+
+  setSettingsOpen(settingsOpen) {
+    set(settingsOpen ? { settingsOpen: true, openPopover: 'none' } : { settingsOpen: false });
+  },
+
+  setSettingsTab(settingsTab) {
+    set({ settingsTab });
+  },
+
+  openSettings(tab) {
+    set((state) => ({
+      settingsOpen: true,
+      settingsTab: tab ?? state.settingsTab,
+      openPopover: 'none',
+    }));
   },
 }));

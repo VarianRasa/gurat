@@ -59,11 +59,12 @@ export function CanvasesRail() {
   const canvasesRailOpen = useGuratStore((s) => s.canvasesRailOpen);
   const layersCanvasId = useGuratStore((s) => s.layersCanvasId);
   const openPopover = useGuratStore((s) => s.openPopover);
-  const toggleCanvasesRail = useGuratStore((s) => s.toggleCanvasesRail);
+  const handedness = useGuratStore((s) => s.handedness);
   const setCanvasesRailOpen = useGuratStore((s) => s.setCanvasesRailOpen);
   const setLayersCanvasId = useGuratStore((s) => s.setLayersCanvasId);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const togglePopover = useGuratStore((s) => s.togglePopover);
+  const isLeftHanded = handedness === 'left';
 
   const idPrefix = useId();
   const [draftOpacity, setDraftOpacity] = useState<{
@@ -85,10 +86,25 @@ export function CanvasesRail() {
     value: number;
   } | null>(null);
   const engineRef = useRef(engine);
+  const newCanvasMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     engineRef.current = engine;
   }, [engine]);
+
+  useEffect(() => {
+    if (openPopover !== 'new-canvas') return;
+    const onPointerDown = (e: PointerEvent) => {
+      const container = newCanvasMenuRef.current;
+      if (container && !container.contains(e.target as Node)) {
+        setOpenPopover('none');
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [openPopover, setOpenPopover]);
 
   const commitPendingOpacity = () => {
     const pending = pendingOpacityRef.current;
@@ -150,39 +166,21 @@ export function CanvasesRail() {
   };
 
   if (!canvasesRailOpen) {
-    return (
-      <aside
-        aria-label="Canvases rail"
-        className="pointer-events-none fixed left-[74px] top-[calc(var(--gurat-topbar-h,68px)+8px)] z-20 sm:left-[80px]"
-      >
-        <div className="studio-pill pointer-events-auto rounded-full p-1">
-          <button
-            type="button"
-            onClick={toggleCanvasesRail}
-            aria-label="Canvases"
-            aria-expanded={false}
-            title="Open Canvases rail"
-            className="studio-btn gap-1.5 px-3 text-[12px] font-medium tracking-tight"
-          >
-            <SquareStack className="h-4 w-4 shrink-0" strokeWidth={1.7} />
-            <span>Canvases</span>
-            {canvases.length > 0 ? (
-              <span className="tabular-nums text-[11px] opacity-70">{canvases.length}</span>
-            ) : null}
-          </button>
-        </div>
-      </aside>
-    );
+    return null;
   }
 
   return (
     <aside
       aria-label="Canvases rail"
-      className="pointer-events-none fixed left-[74px] top-[calc(var(--gurat-topbar-h,68px)+8px)] z-30 flex max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] flex-col items-start gap-2 sm:left-[80px] sm:flex-row md:z-20"
+      className={`pointer-events-none fixed top-[calc(var(--gurat-topbar-h,68px)+8px)] z-30 flex max-h-[calc(100vh-var(--gurat-topbar-h,68px)-32px)] flex-col gap-2 md:z-20 ${
+        isLeftHanded
+          ? 'right-[74px] items-end sm:right-[78px] sm:flex-row-reverse'
+          : 'left-[74px] items-start sm:left-[78px] sm:flex-row'
+      }`}
     >
       {/* Expanded thumbnail rail */}
       <div
-        className={`studio-popover studio-drawer-panel pointer-events-auto relative max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] min-h-0 w-[148px] shrink-0 flex-col gap-2 rounded-[22px] p-2 ${
+        className={`studio-popover studio-drawer-panel pointer-events-auto relative max-h-[calc(100vh-var(--gurat-topbar-h,68px)-32px)] min-h-0 w-[148px] shrink-0 flex-col gap-2 rounded-[22px] p-2 ${
           layersCanvas ? 'hidden sm:flex' : 'flex'
         }`}
       >
@@ -263,7 +261,7 @@ export function CanvasesRail() {
         <div className="studio-divider-x" aria-hidden="true" />
 
         {/* Add canvas menu + 1-tap Portal Frame */}
-        <div className="relative flex flex-col gap-1">
+        <div ref={newCanvasMenuRef} className="relative flex flex-col gap-1">
           <button
             type="button"
             onClick={() => togglePopover('new-canvas')}
@@ -294,7 +292,11 @@ export function CanvasesRail() {
             <div
               role="menu"
               aria-label="New canvas options"
-              className="studio-popover absolute bottom-full left-0 z-30 mb-2 flex min-w-[164px] flex-col gap-1 rounded-2xl p-1.5 sm:bottom-0 sm:left-full sm:mb-0 sm:ml-2"
+              className={`studio-popover absolute bottom-full z-30 mb-2 flex min-w-[164px] flex-col gap-1 rounded-2xl p-1.5 sm:bottom-0 sm:mb-0 ${
+                isLeftHanded
+                  ? 'right-0 sm:right-full sm:mr-2'
+                  : 'left-0 sm:left-full sm:ml-2'
+              }`}
             >
               {NEW_CANVAS_OPTIONS.map((opt) => (
                 <button
@@ -316,7 +318,7 @@ export function CanvasesRail() {
       {layersCanvas ? (
         <section
           aria-label={`Layers for ${layersCanvas.name}`}
-          className="studio-popover studio-drawer-panel studio-scrollbar pointer-events-auto flex min-h-0 max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)] w-[min(304px,calc(100vw-86px))] min-w-[224px] flex-1 flex-col gap-2.5 overflow-y-auto rounded-[22px] p-2.5 sm:w-[min(304px,calc(100vw-244px))] sm:flex-none"
+          className="studio-popover studio-drawer-panel studio-scrollbar pointer-events-auto flex min-h-0 max-h-[calc(100vh-var(--gurat-topbar-h,68px)-32px)] w-[min(304px,calc(100vw-86px))] min-w-[224px] flex-1 flex-col gap-2.5 overflow-y-auto rounded-[22px] p-2.5 sm:w-[min(304px,calc(100vw-244px))] sm:flex-none"
         >
           {/* Canvas header */}
           <div className="flex items-center justify-between gap-1">

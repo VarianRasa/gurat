@@ -36,6 +36,14 @@ export interface StrokeMaterialConfig {
 
 export type SunMode = 'sun' | 'moon';
 
+export type SurfaceTextureId =
+  | 'smooth'
+  | 'watercolor'
+  | 'sketchbook'
+  | 'canvas-weave'
+  | 'blueprint'
+  | 'dot-grid';
+
 export interface HingeConfig {
   enabled: boolean;
   pivot: Vec3;
@@ -155,6 +163,7 @@ export interface EnvironmentConfig {
   bloomStrength: number;
   paperGrainEnabled: boolean;
   paperGrainIntensity: number;
+  surfaceTexture?: SurfaceTextureId;
   contextFadeEnabled: boolean;
   dofEnabled: boolean;
   dofFocus: number;
@@ -293,6 +302,7 @@ export function createDefaultProject(id: string, name = 'Untitled Sketch'): Gura
       bloomStrength: 0.65,
       paperGrainEnabled: false,
       paperGrainIntensity: 0.18,
+      surfaceTexture: 'smooth',
       contextFadeEnabled: false,
       dofEnabled: false,
       dofFocus: 10,
