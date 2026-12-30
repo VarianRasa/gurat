@@ -51,7 +51,7 @@ function createProjectId(): string {
 function sanitizeDownloadName(name: string, ext: string): string {
   const cleaned = name
     .trim()
-    .replace(/\.(gurat|png|jpg|jpeg|glb|webm)$/i, '')
+    .replace(/\.(gurat|png|jpg|jpeg|glb|obj|webm)$/i, '')
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
     .replace(/\s+/g, ' ')
     .replace(/^[.\s]+|[.\s]+$/g, '');
@@ -770,6 +770,24 @@ export default function App() {
     }
   }, [engine]);
 
+  const handleExportOBJ = useCallback(() => {
+    if (!engine) return;
+    setExportError(null);
+    try {
+      const objText = engine.exportOBJ();
+      const blob = new Blob([objText], { type: 'text/plain; charset=utf-8' });
+      const name = sanitizeDownloadName(engine.getSnapshot().projectName, 'obj');
+      triggerBlobDownload(blob, name);
+      useGuratStore.getState().showToast('OBJ exported');
+      setExportOpen(false);
+    } catch (err) {
+      setSaveStatus('Export failed');
+      setExportError(
+        err instanceof Error ? err.message : 'Failed to export OBJ scene.',
+      );
+    }
+  }, [engine]);
+
   const handleExportVideo = useCallback(
     async (opts: { mode: VideoExportMode; durationSec: 3 | 5 | 8 }) => {
       if (!engine || videoAbortRef.current) return;
@@ -1140,6 +1158,12 @@ export default function App() {
       } else if (key === 'm') {
         if (e.repeat) return;
         engine.setMirror({ enabled: !snap.mirror.enabled });
+      } else if (key === 'i') {
+        if (e.repeat) return;
+        engine.setTool('eyedropper');
+      } else if (key === 'o') {
+        if (e.repeat) return;
+        engine.toggleCameraProjection();
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (
           snap.selectedStrokeIds.length > 0 ||
@@ -1240,6 +1264,8 @@ export default function App() {
         open={exportOpen}
         projectName={snapshot.projectName}
         bookmarkCount={snapshot.bookmarks.length}
+        strokeCount={snapshot.strokeCount}
+        fillCount={snapshot.fillCount}
         isRecordingVideo={isRecordingVideo}
         videoProgress={videoProgress}
         exportError={exportError}
@@ -1248,6 +1274,7 @@ export default function App() {
         onExportGLB={() => {
           void handleExportGLB();
         }}
+        onExportOBJ={handleExportOBJ}
         onExportVideo={(opts) => {
           void handleExportVideo(opts);
         }}

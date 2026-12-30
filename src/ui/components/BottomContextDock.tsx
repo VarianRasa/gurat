@@ -935,6 +935,67 @@ export function BottomContextDock() {
               </div>
             </div>
           )}
+
+          {dockTab === 'transform' && strokeCount > 0 ? (
+            <>
+              <div className="studio-divider-x" aria-hidden="true" />
+              <div
+                role="group"
+                aria-label="Curve refine"
+                className="flex flex-wrap items-center justify-center gap-1"
+              >
+                <span className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                  Curve Refine
+                </span>
+                <button
+                  type="button"
+                  onClick={() => engine?.smoothSelectedStrokes()}
+                  className="studio-chip min-h-10 px-2.5 text-[11px]"
+                >
+                  Smooth
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engine?.simplifySelectedStrokes()}
+                  className="studio-chip min-h-10 px-2.5 text-[11px]"
+                >
+                  Simplify
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engine?.adjustSelectedStrokeThickness(0.85)}
+                  className="studio-chip min-h-10 px-2.5 text-[11px]"
+                >
+                  Thin -
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engine?.adjustSelectedStrokeThickness(1.18)}
+                  className="studio-chip min-h-10 px-2.5 text-[11px]"
+                >
+                  Thick +
+                </button>
+                <button
+                  type="button"
+                  disabled={strokeCount !== 1}
+                  aria-pressed={snapshot.editingCurveStrokeId !== null}
+                  title={
+                    strokeCount === 1
+                      ? 'Edit stroke control points'
+                      : 'Select a single stroke to edit its curve'
+                  }
+                  onClick={() =>
+                    engine?.setCurveEditMode(snapshot.editingCurveStrokeId === null)
+                  }
+                  className={`studio-chip min-h-10 px-2.5 text-[11px] ${
+                    snapshot.editingCurveStrokeId !== null ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  Edit Curve
+                </button>
+              </div>
+            </>
+          ) : null}
         </div>
       </div>
     );

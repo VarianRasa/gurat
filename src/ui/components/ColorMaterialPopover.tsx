@@ -1,11 +1,34 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Pipette, Plus, X } from 'lucide-react';
 import type {
   MaterialMode,
   PatternType,
   StrokeMaterialConfig,
 } from '../../engine/core/types';
 import { useGuratStore } from '../store/useGuratStore';
+
+export const SAVED_PALETTES_STORAGE_KEY = 'gurat-custom-palettes-v1';
+const MAX_SAVED_COLORS = 24;
+
+export type ColorHarmonyMode =
+  | 'complementary'
+  | 'analogous'
+  | 'triadic'
+  | 'split-complementary';
+
+export interface ColorHarmonies {
+  complementary: [string, string];
+  analogous: [string, string, string];
+  triadic: [string, string, string];
+  splitComplementary: [string, string, string];
+}
+
+const HARMONY_MODES: Array<{ id: ColorHarmonyMode; label: string }> = [
+  { id: 'complementary', label: 'Complementary' },
+  { id: 'analogous', label: 'Analogous' },
+  { id: 'triadic', label: 'Triadic' },
+  { id: 'split-complementary', label: 'Split-Comp' },
+];
 
 const MATERIAL_MODES: Array<{ id: MaterialMode; label: string }> = [
   { id: 'shaded', label: 'Shaded' },
@@ -80,6 +103,109 @@ function hsvToHex(h: number, s: number, v: number): string {
       .toString(16)
       .padStart(2, '0');
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function normalizeHex6(hex: string): string {
+  const match = /^#?([0-9a-fA-F]{6})$/.exec(hex.trim());
+  if (match) return `#${match[1].toLowerCase()}`;
+  const short = /^#?([0-9a-fA-F]{3})$/.exec(hex.trim());
+  if (short) {
+    const [r, g, b] = short[1].toLowerCase().split('');
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  return '#1e293b';
+}
+
+function hexToHsl(hex: string): { h: number; s: number; l: number } {
+  const norm = normalizeHex6(hex);
+  const r = Number.parseInt(norm.slice(1, 3), 16) / 255;
+  const g = Number.parseInt(norm.slice(3, 5), 16) / 255;
+  const b = Number.parseInt(norm.slice(5, 7), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const delta = max - min;
+  const l = (max + min) * 0.5;
+  let h = 0;
+  let s = 0;
+  if (delta > 1e-6) {
+    s = l > 0.5 ? delta / (2 - max - min) : delta / (max + min);
+    if (max === r) h = ((g - b) / delta) % 6;
+    else if (max === g) h = (b - r) / delta + 2;
+    else h = (r - g) / delta + 4;
+    h *= 60;
+    if (h < 0) h += 360;
+  }
+  return { h, s, l };
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const hue = ((h % 360) + 360) % 360;
+  const sat = Math.max(0, Math.min(1, s));
+  const lig = Math.max(0, Math.min(1, l));
+  const c = (1 - Math.abs(2 * lig - 1)) * sat;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = lig - c * 0.5;
+
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  if (hue < 60) [r, g, b] = [c, x, 0];
+  else if (hue < 120) [r, g, b] = [x, c, 0];
+  else if (hue < 180) [r, g, b] = [0, c, x];
+  else if (hue < 240) [r, g, b] = [0, x, c];
+  else if (hue < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+
+  const toHex = (n: number) =>
+    Math.round(Math.max(0, Math.min(1, n + m)) * 255)
+      .toString(16)
+      .padStart(2, '0');
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+export function computeColorHarmonies(hex: string): ColorHarmonies {
+  const base = normalizeHex6(hex);
+  const { h, s, l } = hexToHsl(base);
+  const shift = (deg: number) => hslToHex(h + deg, s, l);
+  return {
+    complementary: [base, shift(180)],
+    analogous: [shift(-30), base, shift(30)],
+    triadic: [base, shift(120), shift(240)],
+    splitComplementary: [base, shift(150), shift(210)],
+  };
+}
+
+function loadSavedPalette(): string[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(SAVED_PALETTES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue;
+      if (!/^#[0-9a-fA-F]{6}$/.test(item)) continue;
+      const lower = item.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      result.push(lower);
+      if (result.length >= MAX_SAVED_COLORS) break;
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+function persistSavedPalette(colors: string[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(SAVED_PALETTES_STORAGE_KEY, JSON.stringify(colors));
+  } catch {
+    // ignore storage quota/privacy failures
+  }
 }
 
 function PatternGlyph({ pattern }: { pattern: PatternType }) {
@@ -170,6 +296,29 @@ export function ColorMaterialPopover() {
 
   const [hexDraft, setHexDraft] = useState(snapshot.material.color);
   const [hue, setHue] = useState(() => hexToHsv(snapshot.material.color).h);
+  const [harmonyMode, setHarmonyMode] = useState<ColorHarmonyMode>('complementary');
+  const [savedColors, setSavedColors] = useState<string[]>(() => loadSavedPalette());
+  const [gradientEndDraft, setGradientEndDraft] = useState(
+    () =>
+      snapshot.material.gradientEndColor &&
+      /^#[0-9a-fA-F]{6}$/.test(snapshot.material.gradientEndColor)
+        ? snapshot.material.gradientEndColor.toLowerCase()
+        : computeColorHarmonies(snapshot.material.color).complementary[1],
+  );
+
+  const harmonies = useMemo(
+    () => computeColorHarmonies(snapshot.material.color),
+    [snapshot.material.color],
+  );
+
+  useEffect(() => {
+    if (
+      snapshot.material.gradientEndColor &&
+      /^#[0-9a-fA-F]{6}$/.test(snapshot.material.gradientEndColor)
+    ) {
+      setGradientEndDraft(snapshot.material.gradientEndColor.toLowerCase());
+    }
+  }, [snapshot.material.gradientEndColor]);
 
   useEffect(() => {
     engineRef.current = engine;
@@ -419,7 +568,7 @@ export function ColorMaterialPopover() {
           />
         </div>
 
-        {/* Hex + native swatch */}
+        {/* Hex + native swatch + 3D Eyedropper */}
         <div className="flex items-center gap-2">
           <label className="relative h-10 w-10 shrink-0 cursor-pointer overflow-hidden rounded-xl border border-[var(--studio-border)]">
             <span
@@ -449,6 +598,253 @@ export function ColorMaterialPopover() {
             onBlur={() => setHexDraft(material.color)}
             className="h-10 min-w-0 flex-1 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 font-mono text-xs uppercase tracking-wide outline-none focus-visible:ring-2 focus-visible:ring-[var(--studio-ring)]"
           />
+          <button
+            type="button"
+            aria-label="3D Eyedropper (I)"
+            aria-pressed={snapshot.activeTool === 'eyedropper'}
+            title="3D Eyedropper (I): pick color from canvas"
+            onClick={() => {
+              engine?.setTool('eyedropper');
+              setOpenPopover('none');
+            }}
+            className={`studio-btn shrink-0 border border-[var(--studio-border)] ${
+              snapshot.activeTool === 'eyedropper' ? 'studio-btn-active' : ''
+            }`}
+          >
+            <Pipette className="h-4 w-4" strokeWidth={1.75} />
+          </button>
+        </div>
+
+        {/* Gradient Stroke toggle & end color */}
+        <div className="flex flex-col gap-2 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11.5px] font-medium text-[var(--studio-fg)]">
+              Gradient Stroke
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-label="Gradient Stroke"
+              aria-checked={Boolean(material.gradientEndColor)}
+              onClick={() => {
+                if (material.gradientEndColor) {
+                  applyDiscreteMaterialPatch({ gradientEndColor: undefined });
+                } else {
+                  const fallbackEnd = /^#[0-9a-fA-F]{6}$/.test(gradientEndDraft)
+                    ? gradientEndDraft.toLowerCase()
+                    : harmonies.complementary[1];
+                  setGradientEndDraft(fallbackEnd);
+                  applyDiscreteMaterialPatch({ gradientEndColor: fallbackEnd });
+                }
+              }}
+              className={`relative inline-flex h-10 w-[52px] shrink-0 items-center rounded-full px-1 transition-colors focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)] ${
+                material.gradientEndColor
+                  ? 'bg-[var(--studio-active-bg)]'
+                  : 'bg-[var(--studio-track)]'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`h-6 w-6 rounded-full shadow-sm transition-transform duration-150 ${
+                  material.gradientEndColor
+                    ? 'translate-x-[20px] bg-[var(--studio-active-fg)]'
+                    : 'translate-x-0 border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)]'
+                }`}
+              />
+            </button>
+          </div>
+
+          {material.gradientEndColor ? (
+            <div className="flex flex-col gap-2">
+              <div
+                aria-hidden="true"
+                className="h-3 w-full rounded-full border border-[var(--studio-border)]"
+                style={{
+                  background: `linear-gradient(to right, ${material.color}, ${material.gradientEndColor})`,
+                }}
+              />
+              <div className="flex items-center gap-2">
+                <label className="relative h-10 w-10 shrink-0 cursor-pointer overflow-hidden rounded-xl border border-[var(--studio-border)]">
+                  <span
+                    className="absolute inset-0"
+                    style={{ backgroundColor: material.gradientEndColor }}
+                  />
+                  <input
+                    type="color"
+                    aria-label="Gradient end color"
+                    value={
+                      /^#[0-9a-fA-F]{6}$/.test(material.gradientEndColor)
+                        ? material.gradientEndColor
+                        : gradientEndDraft
+                    }
+                    onChange={(e) => {
+                      const next = e.target.value.toLowerCase();
+                      setGradientEndDraft(next);
+                      applyDiscreteMaterialPatch({ gradientEndColor: next });
+                    }}
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  />
+                </label>
+                <input
+                  type="text"
+                  aria-label="Gradient end hex"
+                  value={gradientEndDraft}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setGradientEndDraft(value);
+                    const normalized = value.startsWith('#') ? value : `#${value}`;
+                    if (/^#[0-9a-fA-F]{6}$/.test(normalized)) {
+                      applyDiscreteMaterialPatch({
+                        gradientEndColor: normalized.toLowerCase(),
+                      });
+                    }
+                  }}
+                  onBlur={() => {
+                    if (material.gradientEndColor) {
+                      setGradientEndDraft(material.gradientEndColor.toLowerCase());
+                    }
+                  }}
+                  className="h-10 min-w-0 flex-1 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-3 font-mono text-xs uppercase tracking-wide outline-none focus-visible:ring-2 focus-visible:ring-[var(--studio-ring)]"
+                />
+              </div>
+            </div>
+          ) : null}
+        </div>
+
+        {/* Color Harmony swatches */}
+        <div className="flex flex-col gap-1.5 pt-0.5">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+            Harmonies
+          </span>
+          <div role="group" aria-label="Color harmony" className="grid grid-cols-2 gap-1">
+            {HARMONY_MODES.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                aria-pressed={harmonyMode === m.id}
+                onClick={() => setHarmonyMode(m.id)}
+                className={`studio-chip px-2 text-[10.5px] ${
+                  harmonyMode === m.id ? 'studio-chip-active' : ''
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+          <div
+            role="group"
+            aria-label="Harmony swatches"
+            className="grid gap-1.5 pt-0.5"
+            style={{
+              gridTemplateColumns: `repeat(${
+                harmonyMode === 'complementary' ? 2 : 3
+              }, minmax(0, 1fr))`,
+            }}
+          >
+            {(harmonyMode === 'complementary'
+              ? harmonies.complementary
+              : harmonyMode === 'analogous'
+                ? harmonies.analogous
+                : harmonyMode === 'triadic'
+                  ? harmonies.triadic
+                  : harmonies.splitComplementary
+            ).map((swatch, idx) => (
+              <button
+                key={`${harmonyMode}-${idx}-${swatch}`}
+                type="button"
+                aria-label={`Harmony color ${swatch}`}
+                onClick={() => applyDiscreteMaterialPatch({ color: swatch })}
+                className="flex min-h-10 flex-col items-center justify-center gap-0.5 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-1 transition-transform hover:scale-[1.03]"
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-5 w-full rounded-md border border-black/10"
+                  style={{ backgroundColor: swatch }}
+                />
+                <span className="font-mono text-[9.5px] uppercase text-[var(--studio-fg-muted)]">
+                  {swatch}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Saved Custom Palettes */}
+        <div className="flex flex-col gap-1.5 pt-0.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+              Saved Palettes ({savedColors.length}/{MAX_SAVED_COLORS})
+            </span>
+            <button
+              type="button"
+              disabled={
+                savedColors.length >= MAX_SAVED_COLORS ||
+                savedColors.includes(normalizeHex6(material.color))
+              }
+              onClick={() => {
+                const nextHex = normalizeHex6(material.color);
+                if (savedColors.includes(nextHex) || savedColors.length >= MAX_SAVED_COLORS) {
+                  return;
+                }
+                const next = [...savedColors, nextHex];
+                setSavedColors(next);
+                persistSavedPalette(next);
+              }}
+              className="studio-chip min-h-10 gap-1 px-2.5 text-[10.5px]"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+              <span>Save Color</span>
+            </button>
+          </div>
+          {savedColors.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-[var(--studio-border)] px-3 py-2.5 text-center text-[11px] text-[var(--studio-fg-muted)]">
+              No saved colors yet.
+            </p>
+          ) : (
+            <div className="grid grid-cols-2 gap-1.5">
+              {savedColors.map((swatch) => {
+                const active = normalizeHex6(material.color) === swatch;
+                return (
+                  <div
+                    key={swatch}
+                    className={`flex items-center overflow-hidden rounded-xl border bg-[var(--studio-surface-subtle)] ${
+                      active
+                        ? 'border-[var(--studio-active-bg)] ring-1 ring-[var(--studio-ring)]'
+                        : 'border-[var(--studio-border)]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      aria-label={`Saved color ${swatch}`}
+                      onClick={() => applyDiscreteMaterialPatch({ color: swatch })}
+                      className="flex min-h-10 min-w-0 flex-1 items-center gap-1.5 pl-2 pr-1 text-left transition-colors hover:bg-[var(--studio-hover)]"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-4 w-4 shrink-0 rounded-md border border-black/15"
+                        style={{ backgroundColor: swatch }}
+                      />
+                      <span className="truncate font-mono text-[10px] uppercase text-[var(--studio-fg)]">
+                        {swatch}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Remove saved color ${swatch}`}
+                      onClick={() => {
+                        const next = savedColors.filter((c) => c !== swatch);
+                        setSavedColors(next);
+                        persistSavedPalette(next);
+                      }}
+                      className="flex h-10 w-10 shrink-0 items-center justify-center text-[var(--studio-fg-muted)] transition-colors hover:bg-[var(--studio-danger-bg)] hover:text-[var(--studio-danger)]"
+                    >
+                      <X className="h-3.5 w-3.5" strokeWidth={2} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Curated palette swatches (>= 40x40px touch targets) */}

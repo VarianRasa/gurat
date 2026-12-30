@@ -12,6 +12,7 @@ import {
   FolderOpen,
   Globe,
   Layers,
+  Magnet,
   Menu,
   Minus,
   Moon,
@@ -20,10 +21,12 @@ import {
   Orbit,
   PaintBucket,
   PenTool,
+  Pipette,
   Redo2,
   Save,
   Settings,
   Shapes,
+  Sparkles,
   Sun,
   Undo2,
   UploadCloud,
@@ -56,6 +59,7 @@ const SHAPE_OPTIONS: Array<{ kind: ShapeKind; label: string; icon: React.ReactNo
 ];
 
 const MIRROR_AXES: Array<MirrorPlaneConfig['axis']> = ['x', 'y', 'z'];
+const RADIAL_COUNTS = [3, 4, 6, 8, 12] as const;
 const LENS_PRESETS = [24, 35, 50, 85, 120] as const;
 
 export function TopBar({
@@ -249,7 +253,7 @@ export function TopBar({
                   className="studio-chip w-full justify-start gap-2.5 px-3"
                 >
                   <Download className="h-4 w-4 shrink-0" strokeWidth={1.7} />
-                  <span>Export PNG / WebM / GLB</span>
+                  <span>Export PNG / WebM / GLB / OBJ</span>
                 </button>
 
                 <div className="studio-divider-x my-0.5" aria-hidden="true" />
@@ -596,6 +600,44 @@ export function TopBar({
                   onChange={(e) => engine?.setFocalLengthMm(Number(e.target.value))}
                   className="studio-slider w-full"
                 />
+                <div
+                  role="group"
+                  aria-label="Camera projection"
+                  className="grid grid-cols-2 gap-1 pt-0.5"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={snapshot.cameraProjection === 'perspective'}
+                    onClick={() => {
+                      if (snapshot.cameraProjection !== 'perspective') {
+                        engine?.toggleCameraProjection();
+                      }
+                    }}
+                    className={`studio-chip px-2 text-[11px] ${
+                      snapshot.cameraProjection === 'perspective'
+                        ? 'studio-chip-active'
+                        : ''
+                    }`}
+                  >
+                    Perspective
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={snapshot.cameraProjection === 'orthographic'}
+                    onClick={() => {
+                      if (snapshot.cameraProjection !== 'orthographic') {
+                        engine?.toggleCameraProjection();
+                      }
+                    }}
+                    className={`studio-chip px-2 text-[11px] ${
+                      snapshot.cameraProjection === 'orthographic'
+                        ? 'studio-chip-active'
+                        : ''
+                    }`}
+                  >
+                    Ortho
+                  </button>
+                </div>
               </div>
 
               <div className="studio-divider-x" aria-hidden="true" />
@@ -632,6 +674,110 @@ export function TopBar({
                     </button>
                   ))}
                 </div>
+              </div>
+
+              <div className="studio-divider-x" aria-hidden="true" />
+
+              {/* Radial Symmetry */}
+              <div className="flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    engine?.setRadialSymmetry({
+                      enabled: !snapshot.radialSymmetry.enabled,
+                    })
+                  }
+                  aria-label="Radial Symmetry"
+                  aria-pressed={snapshot.radialSymmetry.enabled}
+                  className={`studio-chip w-full justify-start gap-2 px-2.5 ${
+                    snapshot.radialSymmetry.enabled ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                  <span>Radial Symmetry</span>
+                </button>
+                <div
+                  role="group"
+                  aria-label="Radial symmetry count"
+                  className="grid grid-cols-5 gap-1"
+                >
+                  {RADIAL_COUNTS.map((count) => (
+                    <button
+                      key={count}
+                      type="button"
+                      aria-label={`Radial count ${count}`}
+                      aria-pressed={snapshot.radialSymmetry.count === count}
+                      onClick={() => engine?.setRadialSymmetry({ count })}
+                      className={`studio-chip min-w-0 px-1 text-[10.5px] tabular-nums ${
+                        snapshot.radialSymmetry.count === count
+                          ? 'studio-chip-active'
+                          : ''
+                      }`}
+                    >
+                      {count}
+                    </button>
+                  ))}
+                </div>
+                <div
+                  role="group"
+                  aria-label="Radial symmetry axis"
+                  className="grid grid-cols-3 gap-1"
+                >
+                  {MIRROR_AXES.map((axis) => (
+                    <button
+                      key={axis}
+                      type="button"
+                      onClick={() => engine?.setRadialSymmetry({ axis })}
+                      aria-label={`Radial axis ${axis.toUpperCase()}`}
+                      aria-pressed={snapshot.radialSymmetry.axis === axis}
+                      className={`studio-chip px-2 uppercase ${
+                        snapshot.radialSymmetry.axis === axis
+                          ? 'studio-chip-active'
+                          : ''
+                      }`}
+                    >
+                      {axis}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="studio-divider-x" aria-hidden="true" />
+
+              {/* Precision & Sampling */}
+              <div className="flex flex-col gap-1">
+                <button
+                  type="button"
+                  onClick={() => engine?.setSnapToEndpoint(!snapshot.snapToEndpoint)}
+                  aria-label="Snap to Endpoints"
+                  aria-pressed={snapshot.snapToEndpoint}
+                  className={`studio-chip w-full justify-start gap-2 px-3 ${
+                    snapshot.snapToEndpoint ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  <Magnet className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                  <span>Snap to Endpoints</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine?.setTool('eyedropper');
+                    setOpenPopover('none');
+                  }}
+                  aria-label="3D Eyedropper"
+                  aria-pressed={snapshot.activeTool === 'eyedropper'}
+                  className={`studio-chip w-full justify-between gap-2 px-3 ${
+                    snapshot.activeTool === 'eyedropper' ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Pipette className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                    <span>3D Eyedropper</span>
+                  </span>
+                  <kbd className="font-mono text-[10px] text-[var(--studio-fg-muted)]">
+                    I
+                  </kbd>
+                </button>
               </div>
 
               <div className="studio-divider-x" aria-hidden="true" />

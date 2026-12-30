@@ -7,6 +7,7 @@ import {
   Check,
   Download,
   ExternalLink,
+  Eye,
   FolderOpen,
   Globe,
   Heart,
@@ -59,6 +60,7 @@ import {
   type PaymentProvider,
 } from '../../services/communityApi';
 import { useGuratStore } from '../store/useGuratStore';
+import { Community3DPreviewModal } from './Community3DPreviewModal';
 
 export interface CommunityHubModalProps {
   refreshSignal?: number;
@@ -283,6 +285,12 @@ export function CommunityHubModal({
 
   // Action busy states
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
+  const [previewState, setPreviewState] = useState<{
+    item: CommunityArtwork;
+    project: GuratProject;
+    projectJson: string;
+    filename: string;
+  } | null>(null);
 
   // Creator Profile state
   const [creatorProfile, setCreatorProfile] = useState<CreatorProfileResponse | null>(null);
@@ -316,7 +324,10 @@ export function CommunityHubModal({
 
   // Sync modal open props
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPreviewState(null);
+      return;
+    }
     if (initialTab === 'creator' && initialCreatorUsername) {
       setActiveTab('creator');
       setCreatorUsername(initialCreatorUsername);
@@ -556,6 +567,53 @@ export function CommunityHubModal({
       }
     },
     [currentUser, openAuthModal, showToast],
+  );
+
+  const handlePreviewArtwork = useCallback(
+    async (item: CommunityArtwork) => {
+      if (!item.isUnlocked) {
+        navigateToCreator(item.author.username);
+        return;
+      }
+      setBusyItemId(`preview-${item.id}`);
+      try {
+        const { projectJson, filename } = await downloadCommunityArtwork(item.id);
+        const parsed = deserializeGuratProject(projectJson);
+        if (!parsed.ok) {
+          throw new Error(parsed.error);
+        }
+        setPreviewState({
+          item,
+          project: parsed.project,
+          projectJson,
+          filename,
+        });
+        setArtworks((prev) =>
+          prev.map((a) =>
+            a.id === item.id ? { ...a, downloadsCount: a.downloadsCount + 1 } : a,
+          ),
+        );
+        setCreatorProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                artworks: prev.artworks.map((a) =>
+                  a.id === item.id ? { ...a, downloadsCount: a.downloadsCount + 1 } : a,
+                ),
+              }
+            : prev,
+        );
+      } catch (err) {
+        if (err instanceof CommunityApiError && err.status === 403) {
+          navigateToCreator(item.author.username);
+          return;
+        }
+        showToast(err instanceof Error ? err.message : 'Could not load 3D preview.');
+      } finally {
+        setBusyItemId(null);
+      }
+    },
+    [navigateToCreator, showToast],
   );
 
   const handleOpenArtwork = useCallback(
@@ -863,6 +921,7 @@ export function CommunityHubModal({
   if (!open) return null;
 
   const renderArtworkCard = (item: CommunityArtwork) => {
+    const isPreviewing = busyItemId === `preview-${item.id}`;
     const isOpening = busyItemId === `open-${item.id}`;
     const isDownloading = busyItemId === `dl-${item.id}`;
 
@@ -950,34 +1009,49 @@ export function CommunityHubModal({
           </div>
 
           {item.isUnlocked ? (
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-col gap-1.5">
               <button
                 type="button"
-                disabled={isOpening}
-                onClick={() => void handleOpenArtwork(item)}
-                className="studio-chip studio-chip-active min-h-10 flex-1 gap-1.5 px-3 font-semibold"
+                disabled={isPreviewing}
+                onClick={() => void handlePreviewArtwork(item)}
+                className="studio-chip min-h-10 w-full gap-1.5 border border-[var(--studio-border)] px-3 font-medium"
               >
-                {isOpening ? (
+                {isPreviewing ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
                 ) : (
-                  <FolderOpen className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
+                  <Eye className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
                 )}
-                <span>Open in Studio</span>
+                <span>Preview 3D</span>
               </button>
-              <button
-                type="button"
-                disabled={isDownloading}
-                onClick={() => void handleDownloadArtworkFile(item)}
-                aria-label={`Download ${item.title} .gurat`}
-                title="Download .gurat file"
-                className="studio-chip min-h-10 min-w-10 shrink-0 border border-[var(--studio-border)] px-2.5"
-              >
-                {isDownloading ? (
-                  <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-                ) : (
-                  <Download className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-                )}
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isOpening}
+                  onClick={() => void handleOpenArtwork(item)}
+                  className="studio-chip studio-chip-active min-h-10 flex-1 gap-1.5 px-3 font-semibold"
+                >
+                  {isOpening ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+                  ) : (
+                    <FolderOpen className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
+                  )}
+                  <span>Open in Studio</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isDownloading}
+                  onClick={() => void handleDownloadArtworkFile(item)}
+                  aria-label={`Download ${item.title} .gurat`}
+                  title="Download .gurat file"
+                  className="studio-chip min-h-10 min-w-10 shrink-0 border border-[var(--studio-border)] px-2.5"
+                >
+                  {isDownloading ? (
+                    <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                  ) : (
+                    <Download className="h-4 w-4 shrink-0" strokeWidth={1.8} />
+                  )}
+                </button>
+              </div>
             </div>
           ) : (
             <button
@@ -1857,6 +1931,7 @@ export function CommunityHubModal({
   };
 
   return (
+    <>
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2 backdrop-blur-sm sm:p-5"
       onClick={(e) => {
@@ -2154,5 +2229,39 @@ export function CommunityHubModal({
         </div>
       </div>
     </div>
+
+    <Community3DPreviewModal
+      open={previewState !== null}
+      title={previewState?.item.title ?? ''}
+      authorName={previewState?.item.author.displayName ?? ''}
+      authorUsername={previewState?.item.author.username}
+      project={previewState?.project ?? null}
+      strokeCount={previewState?.project.strokes.length ?? previewState?.item.strokeCount}
+      fillCount={previewState?.project.fills?.length ?? 0}
+      isOpening={
+        previewState ? busyItemId === `open-${previewState.item.id}` : false
+      }
+      onClose={() => setPreviewState(null)}
+      onOpenInStudio={() => {
+        if (!previewState) return;
+        const { project, item } = previewState;
+        setBusyItemId(`open-${item.id}`);
+        void Promise.resolve(onOpenArtworkInStudio(project, item.title))
+          .then(() => {
+            setPreviewState(null);
+            closeCommunity();
+          })
+          .catch((err) => {
+            showToast(err instanceof Error ? err.message : 'Could not open artwork.');
+          })
+          .finally(() => setBusyItemId(null));
+      }}
+      onDownloadGurat={() => {
+        if (!previewState) return;
+        triggerTextFileDownload(previewState.projectJson, previewState.filename);
+        showToast(`Downloaded ${previewState.filename}`);
+      }}
+    />
+    </>
   );
 }

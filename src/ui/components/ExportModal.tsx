@@ -1,11 +1,25 @@
 import { useState } from 'react';
-import { AlertCircle, Box, Clapperboard, Download, Image, RotateCw, Save, Video, X } from 'lucide-react';
+import {
+  AlertCircle,
+  Box,
+  Clapperboard,
+  Download,
+  FileCode2,
+  Film,
+  Image,
+  RotateCw,
+  Save,
+  Video,
+  X,
+} from 'lucide-react';
 import type { VideoExportMode } from '../../engine/export/VideoExporter';
 
 export interface ExportModalProps {
   open: boolean;
   projectName?: string;
   bookmarkCount?: number;
+  strokeCount?: number;
+  fillCount?: number;
   isRecordingVideo?: boolean;
   videoProgress?: number | null;
   exportError?: string | null;
@@ -16,6 +30,7 @@ export interface ExportModalProps {
     transparentBackground: boolean;
   }): void;
   onExportGLB(): void;
+  onExportOBJ?(): void;
   onSaveGurat(): void;
   onExportVideo?(opts: { mode: VideoExportMode; durationSec: 3 | 5 | 8 }): void;
   onCancelVideo?(): void;
@@ -28,12 +43,15 @@ export function ExportModal({
   open,
   projectName,
   bookmarkCount = 0,
+  strokeCount = 0,
+  fillCount = 0,
   isRecordingVideo = false,
   videoProgress = null,
   exportError = null,
   onClose,
   onExportImage,
   onExportGLB,
+  onExportOBJ,
   onSaveGurat,
   onExportVideo,
   onCancelVideo,
@@ -48,6 +66,8 @@ export function ExportModal({
   const isPng = format === 'png';
   const formatLabel = isPng ? 'PNG' : 'JPG';
   const canFlythrough = bookmarkCount >= 2 && !isRecordingVideo;
+  const totalArtworkItems = strokeCount + fillCount;
+  const canTimelapse = totalArtworkItems > 0 && !isRecordingVideo;
   const pct = Math.max(0, Math.min(100, Math.round((videoProgress ?? 0) * 100)));
 
   return (
@@ -264,7 +284,30 @@ export function ExportModal({
                     : 'Needs 2+ bookmarks'}
                 </span>
               </button>
+
+              <button
+                type="button"
+                disabled={!canTimelapse}
+                onClick={() => onExportVideo?.({ mode: 'timelapse', durationSec })}
+                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left sm:col-span-2"
+              >
+                <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+                  <Film className="h-4 w-4" strokeWidth={1.75} />
+                  Timelapse Build
+                </span>
+                <span className="text-[10.5px] font-normal text-[var(--studio-fg-muted)]">
+                  {totalArtworkItems > 0
+                    ? `${durationSec}s stroke-by-stroke replay`
+                    : 'Draw strokes to record a timelapse'}
+                </span>
+              </button>
             </div>
+
+            {totalArtworkItems === 0 ? (
+              <p className="text-[11px] leading-snug text-[var(--studio-fg-muted)]">
+                Draw strokes to record a timelapse.
+              </p>
+            ) : null}
 
             {bookmarkCount < 2 ? (
               <p className="text-[11px] leading-snug text-[var(--studio-fg-muted)]">
@@ -329,9 +372,24 @@ export function ExportModal({
 
               <button
                 type="button"
+                disabled={isRecordingVideo || !onExportOBJ}
+                onClick={() => onExportOBJ?.()}
+                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+              >
+                <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+                  <FileCode2 className="h-4 w-4" strokeWidth={1.7} />
+                  Export OBJ
+                </span>
+                <span className="text-[10.5px] font-normal text-[var(--studio-fg-muted)]">
+                  Wavefront · Blender · Maya
+                </span>
+              </button>
+
+              <button
+                type="button"
                 disabled={isRecordingVideo}
                 onClick={onSaveGurat}
-                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left sm:col-span-2"
               >
                 <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                   <Save className="h-4 w-4" strokeWidth={1.7} />

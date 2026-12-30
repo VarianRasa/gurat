@@ -12,6 +12,7 @@ import {
   Palette,
   PenTool,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   X,
 } from 'lucide-react';
@@ -63,6 +64,8 @@ const SHORTCUTS: Array<{ keys: string; action: string }> = [
   { keys: 'G', action: 'Draw 3D Guide' },
   { keys: 'M', action: 'Toggle Mirror Symmetry' },
   { keys: 'C', action: 'Toggle Context Fade' },
+  { keys: 'I', action: '3D Eyedropper' },
+  { keys: 'O', action: 'Orthographic / Perspective Toggle' },
   { keys: 'Ctrl + Z', action: 'Undo' },
   { keys: 'Ctrl + Shift + Z', action: 'Redo' },
   { keys: 'Ctrl + C', action: 'Copy selected' },
@@ -635,6 +638,133 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
                   checked={snapshot.isolateGuide}
                   onToggle={() => engine?.setIsolateGuide(!snapshot.isolateGuide)}
                 />
+
+                <div className="flex flex-col gap-2 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-[var(--studio-fg-muted)]" strokeWidth={1.75} />
+                      <span className="text-[13px] font-medium">Radial Symmetry</span>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="Radial Symmetry"
+                      aria-checked={snapshot.radialSymmetry.enabled}
+                      onClick={() =>
+                        engine?.setRadialSymmetry({
+                          enabled: !snapshot.radialSymmetry.enabled,
+                        })
+                      }
+                      className={`relative inline-flex h-10 w-[52px] shrink-0 items-center rounded-full px-1 transition-colors ${
+                        snapshot.radialSymmetry.enabled
+                          ? 'bg-[var(--studio-active-bg)]'
+                          : 'bg-[var(--studio-track)]'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`h-6 w-6 rounded-full shadow-sm transition-transform duration-150 ${
+                          snapshot.radialSymmetry.enabled
+                            ? 'translate-x-[20px] bg-[var(--studio-active-fg)]'
+                            : 'translate-x-0 border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)]'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-[11.5px] text-[var(--studio-fg-muted)]">
+                      Radial Axis
+                    </span>
+                    <div role="group" aria-label="Radial axis" className="grid grid-cols-3 gap-1">
+                      {MIRROR_AXES.map((axis) => (
+                        <button
+                          key={axis}
+                          type="button"
+                          aria-label={`Radial axis ${axis.toUpperCase()}`}
+                          aria-pressed={snapshot.radialSymmetry.axis === axis}
+                          onClick={() => engine?.setRadialSymmetry({ axis })}
+                          className={`studio-chip min-w-10 px-3 uppercase ${
+                            snapshot.radialSymmetry.axis === axis ? 'studio-chip-active' : ''
+                          }`}
+                        >
+                          {axis}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex flex-col gap-0.5 pt-1">
+                    <div className="flex items-center justify-between text-[12px]">
+                      <label htmlFor={`${idPrefix}-radial-count`} className="font-medium">
+                        Radial Copies
+                      </label>
+                      <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                        {snapshot.radialSymmetry.count}
+                      </span>
+                    </div>
+                    <input
+                      id={`${idPrefix}-radial-count`}
+                      type="range"
+                      aria-label="Radial Symmetry Count"
+                      min={3}
+                      max={16}
+                      step={1}
+                      value={snapshot.radialSymmetry.count}
+                      onChange={(e) =>
+                        engine?.setRadialSymmetry({ count: Number(e.target.value) })
+                      }
+                      className="studio-slider w-full"
+                    />
+                  </div>
+                </div>
+
+                <SettingSwitchRow
+                  label="Snap to Endpoints"
+                  description="Magnetically snap new stroke starts to nearby open stroke endpoints."
+                  checked={snapshot.snapToEndpoint}
+                  onToggle={() => engine?.setSnapToEndpoint(!snapshot.snapToEndpoint)}
+                />
+
+                <div className="flex flex-col gap-2 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3.5">
+                  <span className="text-[13px] font-medium">Camera Projection</span>
+                  <div
+                    role="group"
+                    aria-label="Camera projection"
+                    className="grid grid-cols-2 gap-2"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={snapshot.cameraProjection === 'perspective'}
+                      onClick={() => {
+                        if (snapshot.cameraProjection !== 'perspective') {
+                          engine?.toggleCameraProjection();
+                        }
+                      }}
+                      className={`studio-chip ${
+                        snapshot.cameraProjection === 'perspective'
+                          ? 'studio-chip-active'
+                          : ''
+                      }`}
+                    >
+                      Perspective
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={snapshot.cameraProjection === 'orthographic'}
+                      onClick={() => {
+                        if (snapshot.cameraProjection !== 'orthographic') {
+                          engine?.toggleCameraProjection();
+                        }
+                      }}
+                      className={`studio-chip ${
+                        snapshot.cameraProjection === 'orthographic'
+                          ? 'studio-chip-active'
+                          : ''
+                      }`}
+                    >
+                      Orthographic
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           ) : settingsTab === 'canvas' ? (
