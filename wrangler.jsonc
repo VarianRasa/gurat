@@ -6,7 +6,7 @@
     {
       "binding": "DB",
       "database_name": "gurat-db",
-      "database_id": "00000000-0000-0000-0000-000000000000"
+      "database_id": "eb3e27b6-9602-45a2-b1cd-cdad927849e9"
     }
   ],
   "r2_buckets": [
@@ -16,6 +16,7 @@
     }
   ],
   "vars": {
+    "APP_ORIGIN": "https://gurat.pages.dev",
     "ENABLE_SANDBOX_PAYMENTS": "true"
   }
 }
