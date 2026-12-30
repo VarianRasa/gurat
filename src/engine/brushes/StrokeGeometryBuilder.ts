@@ -24,6 +24,7 @@ interface GeometrySink {
     nz: number,
     u: number,
     v: number,
+    opacity?: number,
   ): number;
   pushTriangle(a: number, b: number, c: number): void;
 }
@@ -32,6 +33,7 @@ class GrowableGeometrySink implements GeometrySink {
   positions: Float32Array;
   normals: Float32Array;
   uvs: Float32Array;
+  opacities: Float32Array;
   indices: Uint32Array;
   vertexCount = 0;
   indexCount = 0;
@@ -43,6 +45,7 @@ class GrowableGeometrySink implements GeometrySink {
     this.positions = new Float32Array(vCap * 3);
     this.normals = new Float32Array(vCap * 3);
     this.uvs = new Float32Array(vCap * 2);
+    this.opacities = new Float32Array(vCap);
     this.indices = new Uint32Array(iCap);
   }
 
@@ -61,6 +64,7 @@ class GrowableGeometrySink implements GeometrySink {
     nz: number,
     u: number,
     v: number,
+    opacity = 1,
   ): number {
     const idx = this.vertexCount;
     if (idx * 3 + 3 > this.positions.length) {
@@ -76,6 +80,7 @@ class GrowableGeometrySink implements GeometrySink {
     this.normals[p3 + 2] = nz;
     this.uvs[p2] = u;
     this.uvs[p2 + 1] = v;
+    this.opacities[idx] = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 1;
     this.vertexCount = idx + 1;
     return idx;
   }
@@ -104,6 +109,10 @@ class GrowableGeometrySink implements GeometrySink {
     nextUv.set(this.uvs);
     this.uvs = nextUv;
 
+    const nextOpacity = new Float32Array(newCapacity);
+    nextOpacity.set(this.opacities);
+    this.opacities = nextOpacity;
+
     this.resized = true;
   }
 
@@ -113,6 +122,22 @@ class GrowableGeometrySink implements GeometrySink {
     this.indices = nextIndices;
     this.resized = true;
   }
+}
+
+function computePointOpacity(
+  pressure: number,
+  t: number,
+  influence: number,
+  applyEdgeFade: boolean,
+): number {
+  const inf = Number.isFinite(influence) ? Math.max(0, Math.min(1, influence)) : 0;
+  if (inf <= 1e-5) return 1;
+  const clampedP = Number.isFinite(pressure) ? Math.max(0.15, Math.min(1, pressure)) : 1;
+  const pressureAlpha = 1 + (clampedP - 1) * inf;
+  if (!applyEdgeFade) return pressureAlpha;
+  const edgeFade = Math.min(1, Math.max(0, t) / 0.06) * Math.min(1, Math.max(0, 1 - t) / 0.06);
+  const edgeFactor = 1 - inf * 0.3 * (1 - edgeFade);
+  return Math.max(0.05, Math.min(1, pressureAlpha * edgeFactor));
 }
 
 function hashStringFNV1a(input: string): number {
@@ -161,6 +186,7 @@ function emitDabDisc(
   frame: TransportFrame,
   guideNormal: THREE.Vector3,
   radiusScale = 1,
+  opacity = 1,
 ): void {
   const r = Math.max(1e-4, frame.radius * radiusScale);
   const n = guideNormal;
@@ -176,7 +202,7 @@ function emitDabDisc(
   const cy = frame.position.y + n.y * SURFACE_BIAS;
   const cz = frame.position.z + n.z * SURFACE_BIAS;
 
-  const centerIdx = sink.pushVertex(cx, cy, cz, n.x, n.y, n.z, 0.5, 0.5);
+  const centerIdx = sink.pushVertex(cx, cy, cz, n.x, n.y, n.z, 0.5, 0.5, opacity);
   const ringIndices: number[] = [];
   for (let s = 0; s <= DISC_SEGMENTS; s++) {
     const theta = (s / DISC_SEGMENTS) * Math.PI * 2;
@@ -185,7 +211,9 @@ function emitDabDisc(
     const px = cx + (uAxis.x * ct + vAxis.x * st) * r;
     const py = cy + (uAxis.y * ct + vAxis.y * st) * r;
     const pz = cz + (uAxis.z * ct + vAxis.z * st) * r;
-    ringIndices.push(sink.pushVertex(px, py, pz, n.x, n.y, n.z, 0.5 + 0.5 * ct, 0.5 + 0.5 * st));
+    ringIndices.push(
+      sink.pushVertex(px, py, pz, n.x, n.y, n.z, 0.5 + 0.5 * ct, 0.5 + 0.5 * st, opacity),
+    );
   }
 
   // (uAxis x vAxis) = -n, so (center, next, curr) winds CCW facing +n
@@ -198,6 +226,7 @@ function emitUvSphereDab(
   sink: GeometrySink,
   frame: TransportFrame,
   radialSegments: number,
+  opacity = 1,
 ): void {
   const segs = Math.max(6, radialSegments);
   const rings = Math.max(4, Math.floor(segs / 2));
@@ -227,7 +256,7 @@ function emitUvSphereDab(
       const uy = ny / nLen;
       const uz = nz / nLen;
 
-      sink.pushVertex(c.x + ux * r, c.y + uy * r, c.z + uz * r, ux, uy, uz, u, v);
+      sink.pushVertex(c.x + ux * r, c.y + uy * r, c.z + uz * r, ux, uy, uz, u, v, opacity);
     }
   }
 
@@ -272,12 +301,13 @@ function emitRibbonHalfCap(
   uCoord: number,
   uvScale: number,
   directionSign: -1 | 1,
+  opacity = 1,
 ): void {
   const n = guideNormal;
   const cx = frame.position.x + n.x * SURFACE_BIAS;
   const cy = frame.position.y + n.y * SURFACE_BIAS;
   const cz = frame.position.z + n.z * SURFACE_BIAS;
-  const centerIdx = sink.pushVertex(cx, cy, cz, n.x, n.y, n.z, uCoord, 0.5);
+  const centerIdx = sink.pushVertex(cx, cy, cz, n.x, n.y, n.z, uCoord, 0.5, opacity);
 
   const capSegs = 5;
   const ring: number[] = [];
@@ -293,7 +323,7 @@ function emitRibbonHalfCap(
       cz + sideDir.z * cs * radius + frame.tangent.z * sn * radius * directionSign;
     const capU = uCoord + (directionSign * sn * radius) / uvScale;
     const vCoord = 0.5 + 0.5 * cs;
-    ring.push(sink.pushVertex(px, py, pz, n.x, n.y, n.z, capU, vCoord));
+    ring.push(sink.pushVertex(px, py, pz, n.x, n.y, n.z, capU, vCoord, opacity));
   }
 
   for (let s = 0; s < capSegs; s++) {
@@ -316,8 +346,10 @@ function buildRibbon(
   widthColumns: 2 | 3,
   uvTileMultiplier: number,
 ): void {
+  const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
   if (frames.length === 1) {
-    emitDabDisc(sink, frames[0], guideNormals[0], 1);
+    const op = computePointOpacity(frames[0].pressure, 0.5, opacityInfluence, false);
+    emitDabDisc(sink, frames[0], guideNormals[0], 1, op);
     return;
   }
 
@@ -355,6 +387,7 @@ function buildRibbon(
     const side = sides[i];
     const w = widths[i];
     const u = f.arcLength / uvScale;
+    const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
     const bx = f.position.x + n.x * SURFACE_BIAS;
     const by = f.position.y + n.y * SURFACE_BIAS;
     const bz = f.position.z + n.z * SURFACE_BIAS;
@@ -371,6 +404,7 @@ function buildRibbon(
         n.z,
         u,
         v,
+        op,
       );
     }
   }
@@ -390,8 +424,10 @@ function buildRibbon(
   }
 
   // Add subtle rounded caps to prevent harsh rectangular stroke ends
-  emitRibbonHalfCap(sink, frames[0], guideNormals[0], sides[0], widths[0], 0, uvScale, -1);
+  const startOp = computePointOpacity(frames[0].pressure, frames[0].t, opacityInfluence, true);
+  emitRibbonHalfCap(sink, frames[0], guideNormals[0], sides[0], widths[0], 0, uvScale, -1, startOp);
   const last = frames.length - 1;
+  const endOp = computePointOpacity(frames[last].pressure, frames[last].t, opacityInfluence, true);
   emitRibbonHalfCap(
     sink,
     frames[last],
@@ -401,6 +437,7 @@ function buildRibbon(
     frames[last].arcLength / uvScale,
     uvScale,
     1,
+    endOp,
   );
 }
 
@@ -445,6 +482,7 @@ function emitTubeRing(
   axialOffset: number,
   axialNormalWeight: number,
   uCoord: number,
+  opacity = 1,
 ): number {
   const startIdx = sink.vertexCount;
   const cx = frame.position.x + frame.tangent.x * axialOffset;
@@ -474,7 +512,7 @@ function emitTubeRing(
     ny /= len;
     nz /= len;
 
-    sink.pushVertex(px, py, pz, nx, ny, nz, uCoord, v);
+    sink.pushVertex(px, py, pz, nx, ny, nz, uCoord, v, opacity);
   }
 
   return startIdx;
@@ -500,9 +538,11 @@ function buildTube(
 ): void {
   const sides = Math.max(4, Math.round(preset.tubeSides ?? 10));
   const profile: TubeProfile = preset.tubeProfile ?? 'round';
+  const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
 
   if (frames.length === 1) {
-    emitUvSphereDab(sink, frames[0], sides);
+    const op = computePointOpacity(frames[0].pressure, 0.5, opacityInfluence, false);
+    emitUvSphereDab(sink, frames[0], sides, op);
     return;
   }
 
@@ -511,6 +551,7 @@ function buildTube(
 
   // Start hemisphere dome cap (pole -> ring0)
   const first = frames[0];
+  const firstOp = computePointOpacity(first.pressure, first.t, opacityInfluence, true);
   const startCapLen = Math.min(first.radius * 0.85, totalLength * 0.25);
   const startPoleIdx = sink.pushVertex(
     first.position.x - first.tangent.x * startCapLen,
@@ -521,6 +562,7 @@ function buildTube(
     -first.tangent.z,
     0,
     0.5,
+    firstOp,
   );
 
   let prevRing = -1;
@@ -535,6 +577,7 @@ function buildTube(
       -Math.cos(alpha) * startCapLen,
       -Math.cos(alpha),
       0,
+      firstOp,
     );
     if (k === 1) {
       for (let s = 0; s < sides; s++) {
@@ -550,13 +593,14 @@ function buildTube(
   for (let i = 0; i < frames.length; i++) {
     const f = frames[i];
     const u = f.arcLength / uvScale;
+    const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
     const prevF = frames[Math.max(0, i - 1)];
     const nextF = frames[Math.min(frames.length - 1, i + 1)];
     const ds = nextF.arcLength - prevF.arcLength;
     const slope = ds > 1e-8 ? (nextF.radius - prevF.radius) / ds : 0;
     const bodyAxialWeight = -slope / Math.hypot(1, slope);
 
-    const ring = emitTubeRing(sink, f, profile, sides, 1, 0, bodyAxialWeight, u);
+    const ring = emitTubeRing(sink, f, profile, sides, 1, 0, bodyAxialWeight, u, op);
     if (i === 0) {
       if (prevRing >= 0) {
         stitchTubeRings(sink, prevRing, ring, sides);
@@ -569,6 +613,7 @@ function buildTube(
 
   // End hemisphere dome cap (lastRing -> pole)
   const last = frames[frames.length - 1];
+  const lastOp = computePointOpacity(last.pressure, last.t, opacityInfluence, true);
   const endU = last.arcLength / uvScale;
   const endCapLen = Math.min(last.radius * 0.85, totalLength * 0.25);
   for (let k = CAP_RINGS - 1; k >= 1; k--) {
@@ -582,6 +627,7 @@ function buildTube(
       Math.cos(alpha) * endCapLen,
       Math.cos(alpha),
       endU,
+      lastOp,
     );
     stitchTubeRings(sink, prevRing, ring, sides);
     prevRing = ring;
@@ -596,6 +642,7 @@ function buildTube(
     last.tangent.z,
     endU,
     0.5,
+    lastOp,
   );
   for (let s = 0; s < sides; s++) {
     sink.pushTriangle(prevRing + s, prevRing + s + 1, endPoleIdx);
@@ -612,6 +659,7 @@ function emitScatterStamp(
   tiltX: number,
   tiltY: number,
   biasOffset: number,
+  opacity = 1,
 ): void {
   const n = guideNormal.clone().normalize();
   const baseU = tangent.clone().addScaledVector(n, -tangent.dot(n));
@@ -656,6 +704,7 @@ function emitScatterStamp(
     stampN.z,
     0,
     0,
+    opacity,
   );
   const i1 = sink.pushVertex(
     cx + (uAxis.x - vAxis.x) * radius,
@@ -666,6 +715,7 @@ function emitScatterStamp(
     stampN.z,
     1,
     0,
+    opacity,
   );
   const i2 = sink.pushVertex(
     cx + (uAxis.x + vAxis.x) * radius,
@@ -676,6 +726,7 @@ function emitScatterStamp(
     stampN.z,
     1,
     1,
+    opacity,
   );
   const i3 = sink.pushVertex(
     cx + (-uAxis.x + vAxis.x) * radius,
@@ -686,6 +737,7 @@ function emitScatterStamp(
     stampN.z,
     0,
     1,
+    opacity,
   );
 
   sink.pushTriangle(i0, i1, i2);
@@ -705,6 +757,7 @@ function buildScatter(
   const jitterScale = Math.max(0, preset.jitterScale ?? 0.25);
   const jitterRotation = Math.max(0, preset.jitterRotation ?? 0);
   const jitterOffset = Math.max(0, preset.jitterOffset ?? 0);
+  const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
   const isSpray = preset.grainTextureId === 'spray';
   const isFoliage = preset.grainTextureId === 'leaf';
 
@@ -714,6 +767,7 @@ function buildScatter(
     guideN: THREE.Vector3,
     radius: number,
     stampIndex: number,
+    opacity: number,
   ): void => {
     const side = new THREE.Vector3().crossVectors(tangent, guideN);
     if (side.lengthSq() < 1e-8) {
@@ -746,15 +800,17 @@ function buildScatter(
       tiltX,
       tiltY,
       bias,
+      opacity,
     );
   };
 
   if (frames.length === 1) {
     const f = frames[0];
     const n = guideNormals[0];
+    const op = computePointOpacity(f.pressure, 0.5, opacityInfluence, false);
     const tapCount = isSpray ? 4 : 1;
     for (let k = 0; k < tapCount; k++) {
-      emitAtSample(f.position, f.tangent, n, f.radius * (isSpray ? 0.85 : 1.05), k);
+      emitAtSample(f.position, f.tangent, n, f.radius * (isSpray ? 0.85 : 1.05), k, op);
     }
     return;
   }
@@ -799,8 +855,11 @@ function buildScatter(
     }
 
     const r = f0.radius + (f1.radius - f0.radius) * localU;
+    const interpPressure = f0.pressure + (f1.pressure - f0.pressure) * localU;
+    const interpT = f0.t + (f1.t - f0.t) * localU;
+    const op = computePointOpacity(interpPressure, interpT, opacityInfluence, true);
     for (let k = 0; k < subCount && stampIndex < MAX_SCATTER_STAMPS; k++) {
-      emitAtSample(interpPos, interpTan, interpNorm, r, stampIndex);
+      emitAtSample(interpPos, interpTan, interpNorm, r, stampIndex, op);
       stampIndex++;
     }
   }
@@ -823,6 +882,7 @@ function populateSink(sink: GeometrySink, stroke: StrokeData, preset?: BrushPres
     baseRadius,
     resolvedPreset.taperStart,
     resolvedPreset.taperEnd,
+    resolvedPreset.pressureSizeInfluence ?? 0.65,
   );
   if (frames.length === 0) {
     return;
@@ -898,6 +958,7 @@ export function buildStrokeGeometry(
   const positions = sink.positions.slice(0, vCount * 3);
   const normals = sink.normals.slice(0, vCount * 3);
   const uvs = sink.uvs.slice(0, vCount * 2);
+  const opacities = sink.opacities.slice(0, vCount);
   const indices =
     vCount <= 65535
       ? Uint16Array.from(sink.indices.subarray(0, iCount))
@@ -906,6 +967,7 @@ export function buildStrokeGeometry(
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setAttribute('aOpacity', new THREE.BufferAttribute(opacities, 1));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
@@ -919,6 +981,7 @@ export class DynamicStrokeBuffer {
   private positionAttr: THREE.BufferAttribute;
   private normalAttr: THREE.BufferAttribute;
   private uvAttr: THREE.BufferAttribute;
+  private opacityAttr: THREE.BufferAttribute;
   private indexAttr: THREE.BufferAttribute;
   private readonly boundsBox = new THREE.Box3();
   private readonly boundsSphere = new THREE.Sphere();
@@ -930,16 +993,19 @@ export class DynamicStrokeBuffer {
     this.positionAttr = new THREE.BufferAttribute(this.sink.positions, 3);
     this.normalAttr = new THREE.BufferAttribute(this.sink.normals, 3);
     this.uvAttr = new THREE.BufferAttribute(this.sink.uvs, 2);
+    this.opacityAttr = new THREE.BufferAttribute(this.sink.opacities, 1);
     this.indexAttr = new THREE.BufferAttribute(this.sink.indices, 1);
 
     this.positionAttr.setUsage(THREE.DynamicDrawUsage);
     this.normalAttr.setUsage(THREE.DynamicDrawUsage);
     this.uvAttr.setUsage(THREE.DynamicDrawUsage);
+    this.opacityAttr.setUsage(THREE.DynamicDrawUsage);
     this.indexAttr.setUsage(THREE.DynamicDrawUsage);
 
     this.geometry.setAttribute('position', this.positionAttr);
     this.geometry.setAttribute('normal', this.normalAttr);
     this.geometry.setAttribute('uv', this.uvAttr);
+    this.geometry.setAttribute('aOpacity', this.opacityAttr);
     this.geometry.setIndex(this.indexAttr);
     this.geometry.setDrawRange(0, 0);
     this.geometry.boundingBox = this.boundsBox;
@@ -958,12 +1024,15 @@ export class DynamicStrokeBuffer {
         this.positionAttr = new THREE.BufferAttribute(this.sink.positions, 3);
         this.normalAttr = new THREE.BufferAttribute(this.sink.normals, 3);
         this.uvAttr = new THREE.BufferAttribute(this.sink.uvs, 2);
+        this.opacityAttr = new THREE.BufferAttribute(this.sink.opacities, 1);
         this.positionAttr.setUsage(THREE.DynamicDrawUsage);
         this.normalAttr.setUsage(THREE.DynamicDrawUsage);
         this.uvAttr.setUsage(THREE.DynamicDrawUsage);
+        this.opacityAttr.setUsage(THREE.DynamicDrawUsage);
         this.geometry.setAttribute('position', this.positionAttr);
         this.geometry.setAttribute('normal', this.normalAttr);
         this.geometry.setAttribute('uv', this.uvAttr);
+        this.geometry.setAttribute('aOpacity', this.opacityAttr);
       }
       if (this.indexAttr.array !== this.sink.indices) {
         this.indexAttr = new THREE.BufferAttribute(this.sink.indices, 1);
@@ -984,6 +1053,10 @@ export class DynamicStrokeBuffer {
       this.uvAttr.clearUpdateRanges();
       this.uvAttr.addUpdateRange(0, vCount * 2);
       this.uvAttr.needsUpdate = true;
+
+      this.opacityAttr.clearUpdateRanges();
+      this.opacityAttr.addUpdateRange(0, vCount);
+      this.opacityAttr.needsUpdate = true;
     }
 
     if (iCount > 0) {

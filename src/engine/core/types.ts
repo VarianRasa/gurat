@@ -12,16 +12,82 @@ export type MaterialMode = 'shaded' | 'shadeless' | 'glow' | 'cutout';
 
 export type PatternType = 'none' | 'dot' | 'line' | 'cross' | 'terrazzo' | 'stippled';
 
-export type GrainTextureId =
-  | 'solid'
-  | 'pencil'
-  | 'charcoal'
-  | 'gouache'
-  | 'watercolor'
-  | 'bristle'
-  | 'leaf'
-  | 'spray'
-  | 'dot';
+export const GRAIN_TEXTURE_IDS = [
+  'solid',
+  'pencil',
+  'charcoal',
+  'gouache',
+  'watercolor',
+  'bristle',
+  'leaf',
+  'spray',
+  'dot',
+  'pastel',
+  'chalk',
+  'ink-wash',
+  'sponge',
+  'hatch',
+  'fur',
+  'cloud',
+] as const;
+
+export type GrainTextureId = (typeof GRAIN_TEXTURE_IDS)[number];
+
+export const BRUSH_CATEGORIES = [
+  'sketch',
+  'ink',
+  'paint',
+  'marker',
+  'sculpt',
+  'nature',
+  'pattern',
+  'custom',
+] as const;
+
+export type BrushCategory = (typeof BRUSH_CATEGORIES)[number];
+
+export type BrushGeometryKind = 'ribbon' | 'tube' | 'textured-ribbon' | 'scatter';
+export type TubeProfile = 'round' | 'oval' | 'square-bevel';
+
+export const SAFE_CUSTOM_TIP_DATA_URL = /^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/i;
+export const MAX_CUSTOM_TIP_DATA_URL_LENGTH = 360_000;
+
+export interface BrushPreset {
+  id: string;
+  name: string;
+  category: BrushCategory;
+  builder: BrushGeometryKind;
+  grainTextureId: GrainTextureId;
+  defaultMaterialMode: MaterialMode;
+  defaultSize: number;
+  defaultOpacity: number;
+  taperStart: number;
+  taperEnd: number;
+  nibAngle?: number;
+  tubeProfile?: TubeProfile;
+  tubeSides?: number;
+  pressureSizeInfluence?: number;
+  pressureOpacityInfluence?: number;
+  spacing?: number;
+  jitterScale?: number;
+  jitterRotation?: number;
+  jitterOffset?: number;
+  isBuiltIn?: boolean;
+  authorName?: string;
+  description?: string;
+  customTipDataUrl?: string;
+  lockedSource?: boolean;
+  createdAt?: number;
+}
+
+export interface CustomBrushDefinition extends BrushPreset {
+  isBuiltIn?: boolean;
+  authorName?: string;
+  description?: string;
+  customTipDataUrl?: string;
+  lockedSource?: boolean;
+  createdAt?: number;
+}
 
 export interface StrokeMaterialConfig {
   color: string;
@@ -252,6 +318,7 @@ export interface GuratProject {
   bookmarks: CameraBookmark[];
   lights: SceneLightData[];
   strokes: StrokeData[];
+  customBrushes?: CustomBrushDefinition[];
 }
 
 export function createDefaultMaterial(): StrokeMaterialConfig {

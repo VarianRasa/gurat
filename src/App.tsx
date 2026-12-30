@@ -1,18 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GuratEngine } from './engine/core/GuratEngine';
+import { brushRegistry } from './engine/brushes/BrushRegistry';
 import {
   createProjectFromTemplate,
   STARTER_TEMPLATES,
   type StarterTemplateId,
 } from './engine/core/StarterTemplates';
-import { createDefaultProject } from './engine/core/types';
+import { createDefaultProject, type CustomBrushDefinition, type GuratProject } from './engine/core/types';
 import type { VideoExportMode } from './engine/export/VideoExporter';
+import {
+  fetchAuthProviders,
+  fetchMe,
+  formatAuthErrorMessage,
+} from './services/communityApi';
+import { deserializeBrushFile } from './storage/BrushSerializer';
 import { ProjectStore, type ProjectSummary } from './storage/ProjectStore';
 import { useGuratStore } from './ui/store/useGuratStore';
 import { ViewportCanvas } from './ui/components/ViewportCanvas';
 import { TopBar } from './ui/components/TopBar';
 import { BrushSidebar } from './ui/components/BrushSidebar';
-import { BrushLibraryPopover } from './ui/components/BrushLibraryPopover';
+import { BrushLibraryPopover, type ImportBrushResult } from './ui/components/BrushLibraryPopover';
 import { ColorMaterialPopover } from './ui/components/ColorMaterialPopover';
 import { CanvasesRail } from './ui/components/CanvasesRail';
 import { BottomContextDock } from './ui/components/BottomContextDock';
@@ -22,6 +29,14 @@ import { CameraCubeWidget } from './ui/components/CameraCubeWidget';
 import { ProjectGalleryModal } from './ui/components/ProjectGalleryModal';
 import { ExportModal } from './ui/components/ExportModal';
 import { SettingsModal } from './ui/components/SettingsModal';
+import {
+  CustomBrushModal,
+  createCustomBrushId,
+  downloadBrushFile,
+} from './ui/components/CustomBrushModal';
+import { AuthModal } from './ui/components/AuthModal';
+import { CommunityHubModal } from './ui/components/CommunityHubModal';
+import { PublishCommunityModal } from './ui/components/PublishCommunityModal';
 
 const AUTOSAVE_DEBOUNCE_MS = 1500;
 const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
@@ -101,12 +116,24 @@ export default function App() {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
   const settingsOpen = useGuratStore((s) => s.settingsOpen);
+  const customBrushModalOpen = useGuratStore((s) => s.customBrushModalOpen);
+  const authModalOpen = useGuratStore((s) => s.authModalOpen);
+  const communityOpen = useGuratStore((s) => s.communityOpen);
+  const publishModalOpen = useGuratStore((s) => s.publishModalOpen);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const setLayersCanvasId = useGuratStore((s) => s.setLayersCanvasId);
   const setSettingsOpen = useGuratStore((s) => s.setSettingsOpen);
+  const closeCustomBrushStudio = useGuratStore((s) => s.closeCustomBrushStudio);
+  const closeAuthModal = useGuratStore((s) => s.closeAuthModal);
+  const closeCommunity = useGuratStore((s) => s.closeCommunity);
+  const closePublishModal = useGuratStore((s) => s.closePublishModal);
+  const setAuthProviders = useGuratStore((s) => s.setAuthProviders);
+  const setCurrentUser = useGuratStore((s) => s.setCurrentUser);
+  const openPublishModal = useGuratStore((s) => s.openPublishModal);
 
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [communityRefreshSignal, setCommunityRefreshSignal] = useState(0);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [saveStatus, setSaveStatus] = useState<string>('Saved');
   const [importError, setImportError] = useState<string | null>(null);
@@ -126,6 +153,72 @@ export default function App() {
       videoAbortRef.current = null;
     };
   }, []);
+
+  // Silently check Community Auth providers, active session, and OAuth/checkout query flags on mount.
+  useEffect(() => {
+    let cancelled = false;
+    void fetchAuthProviders()
+      .then((providers) => {
+        if (!cancelled) setAuthProviders(providers);
+      })
+      .catch(() => {
+        // Local-first studio works offline with zero console errors.
+      });
+    void fetchMe()
+      .then((res) => {
+        if (!cancelled) setCurrentUser(res.user);
+      })
+      .catch(() => {
+        // Ignore offline/static preview errors cleanly.
+      });
+
+    if (typeof window !== 'undefined' && window.location.search) {
+      const sp = new URLSearchParams(window.location.search);
+      const authError = sp.get('auth_error');
+      const authStatus = sp.get('auth');
+      const creatorParam = sp.get('creator');
+      const paymentParam = sp.get('payment');
+      let modified = false;
+
+      if (authError) {
+        useGuratStore.getState().showToast(formatAuthErrorMessage(authError));
+        sp.delete('auth_error');
+        modified = true;
+      } else if (authStatus === 'ok') {
+        useGuratStore.getState().showToast('Signed in to Gurat Community');
+        sp.delete('auth');
+        modified = true;
+      }
+
+      if (creatorParam && paymentParam) {
+        useGuratStore.getState().openCommunity('creator', creatorParam);
+        if (paymentParam === 'success' || paymentParam === 'finish') {
+          useGuratStore
+            .getState()
+            .showToast('Payment completed. Your Creator Pass updates once confirmed.');
+        } else if (paymentParam === 'cancelled') {
+          useGuratStore.getState().showToast('Checkout was cancelled.');
+        }
+        sp.delete('creator');
+        sp.delete('payment');
+        modified = true;
+      }
+
+      if (modified) {
+        const nextQuery = sp.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        try {
+          window.history.replaceState(null, '', nextUrl);
+        } catch {
+          // ignore restricted history environments
+        }
+      }
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [setAuthProviders, setCurrentUser]);
 
   const refreshProjects = useCallback(async (store?: ProjectStore | null) => {
     const activeStore = store ?? projectStoreRef.current;
@@ -192,6 +285,15 @@ export default function App() {
 
     const initialize = async () => {
       try {
+        try {
+          const customBrushes = await store.listCustomBrushes();
+          if (cancelled) return;
+          brushRegistry.setUserBrushes(customBrushes);
+          engine.refreshBrushes();
+        } catch {
+          // Built-in brushes remain available if custom brush hydration fails.
+        }
+
         const summaries = await store.listProjects();
         if (cancelled) return;
 
@@ -734,12 +836,190 @@ export default function App() {
     }
   }, [engine, flushAutoSaveNow]);
 
+  const handleSaveCustomBrush = useCallback(
+    async (brush: CustomBrushDefinition): Promise<CustomBrushDefinition> => {
+      const store = projectStoreRef.current;
+      const savedBrush: CustomBrushDefinition = {
+        ...brush,
+        isBuiltIn: false,
+        id: brushRegistry.hasBuiltIn(brush.id) ? createCustomBrushId(brush.name) : brush.id,
+      };
+      if (store && storageAvailableRef.current) {
+        await store.saveCustomBrush(savedBrush);
+      }
+      brushRegistry.upsertUserBrush(savedBrush);
+      engine?.setBrush(savedBrush.id);
+      engine?.refreshBrushes();
+      useGuratStore.getState().showToast(`Saved custom brush: ${savedBrush.name}`);
+      return savedBrush;
+    },
+    [engine],
+  );
+
+  const handlePublishBrushFromStudio = useCallback(
+    (brush: CustomBrushDefinition) => {
+      void handleSaveCustomBrush(brush)
+        .then((saved) => {
+          closeCustomBrushStudio();
+          openPublishModal('brush', saved.id);
+        })
+        .catch((err) => {
+          useGuratStore
+            .getState()
+            .showToast(
+              err instanceof Error ? err.message : 'Could not save brush before publishing.',
+            );
+        });
+    },
+    [handleSaveCustomBrush, closeCustomBrushStudio, openPublishModal],
+  );
+
+  const handleOpenCommunityArtwork = useCallback(
+    async (project: GuratProject, title: string) => {
+      if (!engine) return;
+      const store = projectStoreRef.current;
+      await flushAutoSaveNow(store);
+      const imported: GuratProject = {
+        ...project,
+        id: createProjectId(),
+        name: title.trim() || project.name || 'Community Artwork',
+        updatedAt: Date.now(),
+      };
+      useGuratStore.getState().setLayersCanvasId(null);
+      useGuratStore.getState().setOpenPopover('none');
+      engine.hydrateProject(imported);
+      if (store && storageAvailableRef.current) {
+        try {
+          await store.saveProject(imported, engine.captureThumbnail());
+          await refreshProjects(store);
+          setSaveStatus('Saved');
+        } catch {
+          setSaveStatus('Save failed');
+        }
+      }
+      useGuratStore.getState().showToast(`Opened "${imported.name}" in Studio`);
+    },
+    [engine, flushAutoSaveNow, refreshProjects],
+  );
+
+  const handleInstallCommunityBrush = useCallback(
+    async (
+      brush: CustomBrushDefinition,
+      meta: { lockedSource: boolean; authorName: string },
+    ) => {
+      const store = projectStoreRef.current;
+      const installed: CustomBrushDefinition = {
+        ...brush,
+        id: brushRegistry.hasBuiltIn(brush.id)
+          ? createCustomBrushId(brush.name)
+          : brush.id,
+        category: 'custom',
+        isBuiltIn: false,
+        lockedSource: meta.lockedSource,
+        authorName: meta.authorName || brush.authorName,
+      };
+      if (store && storageAvailableRef.current) {
+        await store.saveCustomBrush(installed);
+      }
+      brushRegistry.upsertUserBrush(installed);
+      engine?.setBrush(installed.id);
+      engine?.refreshBrushes();
+      useGuratStore.getState().showToast(`Installed brush: ${installed.name}`);
+    },
+    [engine],
+  );
+
+  const handleDeleteCustomBrush = useCallback(
+    async (id: string) => {
+      const store = projectStoreRef.current;
+      if (store && storageAvailableRef.current) {
+        await store.deleteCustomBrush(id);
+      }
+      brushRegistry.removeUserBrush(id);
+      if (engine?.getSnapshot().brushId === id) {
+        engine.setBrush('technical-pen');
+      }
+      engine?.refreshBrushes();
+      useGuratStore.getState().showToast('Deleted custom brush');
+    },
+    [engine],
+  );
+
+  const handleExportCustomBrush = useCallback((brush: CustomBrushDefinition) => {
+    try {
+      downloadBrushFile(brush);
+      useGuratStore.getState().showToast(`Exported ${brush.name}`);
+    } catch (err) {
+      useGuratStore
+        .getState()
+        .showToast(err instanceof Error ? err.message : 'Failed to export brush.');
+    }
+  }, []);
+
+  const handleImportCustomBrushFile = useCallback(
+    async (file: File): Promise<ImportBrushResult> => {
+      let text: string;
+      try {
+        text = await file.text();
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Unable to read brush file.',
+        };
+      }
+      const parsed = deserializeBrushFile(text);
+      if (!parsed.ok) {
+        return parsed;
+      }
+      const imported: CustomBrushDefinition = {
+        ...parsed.brush,
+        id: brushRegistry.hasBuiltIn(parsed.brush.id)
+          ? createCustomBrushId(parsed.brush.name)
+          : parsed.brush.id,
+        isBuiltIn: false,
+      };
+      const store = projectStoreRef.current;
+      if (store && storageAvailableRef.current) {
+        try {
+          await store.saveCustomBrush(imported);
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to persist imported brush.',
+          };
+        }
+      }
+      brushRegistry.upsertUserBrush(imported);
+      engine?.setBrush(imported.id);
+      engine?.refreshBrushes();
+      useGuratStore.getState().showToast(`Imported custom brush: ${imported.name}`);
+      return { ok: true, brush: imported };
+    },
+    [engine],
+  );
+
   // Global keyboard shortcuts
   useEffect(() => {
     if (!engine) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (authModalOpen) {
+          closeAuthModal();
+          return;
+        }
+        if (publishModalOpen) {
+          closePublishModal();
+          return;
+        }
+        if (communityOpen) {
+          closeCommunity();
+          return;
+        }
+        if (customBrushModalOpen) {
+          closeCustomBrushStudio();
+          return;
+        }
         if (exportOpen) {
           handleCloseExport();
           return;
@@ -763,14 +1043,30 @@ export default function App() {
 
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key === ',' && !e.shiftKey && !e.altKey) {
-        if (!exportOpen && !galleryOpen) {
+        if (
+          !exportOpen &&
+          !galleryOpen &&
+          !customBrushModalOpen &&
+          !authModalOpen &&
+          !publishModalOpen &&
+          !communityOpen
+        ) {
           e.preventDefault();
           setSettingsOpen(!useGuratStore.getState().settingsOpen);
         }
         return;
       }
 
-      if (exportOpen || galleryOpen || settingsOpen) return;
+      if (
+        exportOpen ||
+        galleryOpen ||
+        settingsOpen ||
+        customBrushModalOpen ||
+        authModalOpen ||
+        publishModalOpen ||
+        communityOpen
+      )
+        return;
       if (isEditableTarget(e.target)) return;
 
       const key = e.key.toLowerCase();
@@ -860,7 +1156,25 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [engine, exportOpen, galleryOpen, settingsOpen, handleCloseExport, handleQuickSave, setLayersCanvasId, setOpenPopover, setSettingsOpen]);
+  }, [
+    engine,
+    authModalOpen,
+    publishModalOpen,
+    communityOpen,
+    customBrushModalOpen,
+    exportOpen,
+    galleryOpen,
+    settingsOpen,
+    closeAuthModal,
+    closePublishModal,
+    closeCommunity,
+    closeCustomBrushStudio,
+    handleCloseExport,
+    handleQuickSave,
+    setLayersCanvasId,
+    setOpenPopover,
+    setSettingsOpen,
+  ]);
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[var(--studio-canvas)] text-[var(--studio-fg)]">
@@ -881,7 +1195,11 @@ export default function App() {
       />
 
       <BrushSidebar />
-      <BrushLibraryPopover />
+      <BrushLibraryPopover
+        onImportBrushFile={handleImportCustomBrushFile}
+        onDeleteCustomBrush={handleDeleteCustomBrush}
+        onExportCustomBrush={handleExportCustomBrush}
+      />
       <ColorMaterialPopover />
       <CanvasesRail />
       <BottomContextDock />
@@ -942,6 +1260,26 @@ export default function App() {
       <SettingsModal
         onCreateFromTemplate={(templateId) => handleCreateFromTemplate(templateId)}
       />
+
+      <CustomBrushModal
+        onSaveBrush={async (brush) => {
+          await handleSaveCustomBrush(brush);
+        }}
+        onDeleteBrush={handleDeleteCustomBrush}
+        onPublishBrush={handlePublishBrushFromStudio}
+      />
+
+      <CommunityHubModal
+        refreshSignal={communityRefreshSignal}
+        onOpenArtworkInStudio={handleOpenCommunityArtwork}
+        onInstallCommunityBrush={handleInstallCommunityBrush}
+      />
+
+      <PublishCommunityModal
+        onPublished={() => setCommunityRefreshSignal((v) => v + 1)}
+      />
+
+      <AuthModal />
     </main>
   );
 }

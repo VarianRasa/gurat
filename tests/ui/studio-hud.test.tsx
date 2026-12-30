@@ -215,7 +215,7 @@ describe('Studio HUD & Zustand bridge', () => {
     act(() => {
       useGuratStore.getState().setOpenPopover('brush');
     });
-    fireEvent.click(screen.getByRole('button', { name: /tapered ink/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^tapered ink/i }));
     expect(engine.setBrush).toHaveBeenCalledWith('tapered-ink');
     expect(engine.restyleSelected).toHaveBeenCalledWith(
       expect.objectContaining({ brushId: 'tapered-ink' }),

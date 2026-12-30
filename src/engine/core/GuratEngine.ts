@@ -4,6 +4,7 @@ import {
   type TransformControlsMode,
 } from 'three/examples/jsm/controls/TransformControls.js';
 import { getBrushPreset } from '../brushes/BrushPresets';
+import { brushRegistry } from '../brushes/BrushRegistry';
 import { BrushTextureFactory } from '../brushes/BrushTextureFactory';
 import {
   DynamicStrokeBuffer,
@@ -71,6 +72,7 @@ import {
   createDefaultProject,
   type CameraBookmark,
   type CanvasPlaneData,
+  type CustomBrushDefinition,
   type DefaultPlaneMode,
   type EnvironmentConfig,
   type FillPolygonData,
@@ -140,6 +142,7 @@ export interface EngineSnapshot {
   canRedo: boolean;
   strokeCount: number;
   fillCount: number;
+  customBrushes: CustomBrushDefinition[];
 }
 
 export type GuratEngineEvents = {
@@ -365,6 +368,7 @@ export function createDefaultEngineSnapshot(): EngineSnapshot {
     canRedo: false,
     strokeCount: 0,
     fillCount: 0,
+    customBrushes: brushRegistry.getUserBrushes(),
   };
 }
 
@@ -620,9 +624,9 @@ export class GuratEngine {
     this.rimLight.position.set(-4, 4, 12);
     this.scene.add(this.rimLight);
 
-    // Soft shadow-catching ground plane
+    // Soft shadow-catching ground plane (depthWrite: false so transparent 3D strokes below y = 0 are never occluded)
     this.shadowPlaneGeo = new THREE.PlaneGeometry(60, 60);
-    this.shadowPlaneMat = new THREE.ShadowMaterial({ opacity: 0.14 });
+    this.shadowPlaneMat = new THREE.ShadowMaterial({ opacity: 0.14, depthWrite: false });
     this.shadowPlane = new THREE.Mesh(this.shadowPlaneGeo, this.shadowPlaneMat);
     this.shadowPlane.name = 'gurat-shadow-plane';
     this.shadowPlane.rotation.x = -Math.PI / 2;
@@ -914,7 +918,18 @@ export class GuratEngine {
       canRedo: this.history.canRedo(),
       strokeCount: this.strokes.size,
       fillCount: this.fills.size,
+      customBrushes: brushRegistry.getUserBrushes(),
     };
+  }
+
+  refreshBrushes(): void {
+    for (const stroke of this.strokes.values()) {
+      if (!brushRegistry.hasBuiltIn(stroke.brushId)) {
+        this.replaceStrokeInternal(stroke);
+      }
+    }
+    this.syncStrokeVisibility();
+    this.emitSnapshot();
   }
 
   setProjectMeta(id: string, name: string): void {
@@ -3322,10 +3337,28 @@ export class GuratEngine {
   }
 
   serializeProject(): GuratProject {
+    return this.getExportableProject();
+  }
+
+  getExportableProject(opts?: { stripLockedBrushes?: boolean }): GuratProject {
     const stageData = this.stage.serialize();
     const guideData = this.guides.serialize();
     const canvasData = this.canvases.serialize();
-    return {
+    const stripLocked = opts?.stripLockedBrushes === true;
+
+    const customBrushes: CustomBrushDefinition[] = [];
+    const seenBrushIds = new Set<string>();
+    for (const stroke of this.strokes.values()) {
+      const id = stroke.brushId;
+      if (seenBrushIds.has(id) || brushRegistry.hasBuiltIn(id)) continue;
+      seenBrushIds.add(id);
+      const resolved = brushRegistry.getBrush(id);
+      if (resolved.id !== id || brushRegistry.hasBuiltIn(resolved.id)) continue;
+      if (stripLocked && resolved.lockedSource === true) continue;
+      customBrushes.push({ ...resolved, isBuiltIn: false });
+    }
+
+    const project: GuratProject = {
       schemaVersion: 3,
       app: 'gurat',
       id: this.projectId,
@@ -3348,6 +3381,10 @@ export class GuratEngine {
       lights: this.lights ? this.lights.serialize() : [],
       strokes: Array.from(this.strokes.values(), cloneStroke),
     };
+    if (customBrushes.length > 0) {
+      project.customBrushes = customBrushes;
+    }
+    return project;
   }
 
   hydrateProject(project: GuratProject): void {
@@ -3374,6 +3411,8 @@ export class GuratEngine {
       this.removeFillInternal(id);
     }
     this.fills.clear();
+
+    brushRegistry.setProjectBrushes(project.customBrushes ?? []);
 
     this.projectId = project.id;
     this.projectName = project.name;
@@ -4718,6 +4757,7 @@ export class GuratEngine {
       this.primaryPreviewMat,
       previewStroke.material,
       preset.grainTextureId,
+      preset.customTipDataUrl,
     );
     this.primaryPreviewMesh.material = this.primaryPreviewMat;
     this.primaryPreviewBuffer.update(previewStroke, preset);
@@ -4730,6 +4770,7 @@ export class GuratEngine {
         this.mirrorPreviewMat,
         mirrored.material,
         preset.grainTextureId,
+        preset.customTipDataUrl,
       );
       this.mirrorPreviewMesh.material = this.mirrorPreviewMat;
       this.mirrorPreviewBuffer.update(mirrored, preset);
@@ -5222,7 +5263,11 @@ export class GuratEngine {
 
     const preset = getBrushPreset(cloned.brushId);
     const geometry = buildStrokeGeometry(cloned, preset);
-    const material = this.materialFactory.createMaterial(cloned.material, preset.grainTextureId);
+    const material = this.materialFactory.createMaterial(
+      cloned.material,
+      preset.grainTextureId,
+      preset.customTipDataUrl,
+    );
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = cloned.id;
     mesh.userData.strokeId = cloned.id;
@@ -5281,6 +5326,7 @@ export class GuratEngine {
       currentMat,
       cloned.material,
       preset.grainTextureId,
+      preset.customTipDataUrl,
     );
 
     const targetParent =
@@ -5500,12 +5546,14 @@ export class GuratEngine {
     current: THREE.Material,
     config: StrokeMaterialConfig,
     grainId: GrainTextureId,
+    customTipDataUrl?: string,
   ): THREE.Material {
     if (
       current.userData.guratMode !== config.mode ||
-      current.userData.guratGrainId !== grainId
+      current.userData.guratGrainId !== grainId ||
+      current.userData.guratCustomTipDataUrl !== customTipDataUrl
     ) {
-      const next = this.materialFactory.createMaterial(config, grainId);
+      const next = this.materialFactory.createMaterial(config, grainId, customTipDataUrl);
       this.materialFactory.releaseMaterial(current);
       return next;
     }

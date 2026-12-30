@@ -7,6 +7,7 @@ export interface TransportFrame {
   normal: THREE.Vector3;
   binormal: THREE.Vector3;
   radius: number;
+  pressure: number;
   t: number;
   arcLength: number;
 }
@@ -116,6 +117,7 @@ function buildFallbackFrame(
   position: THREE.Vector3,
   hintNormal: THREE.Vector3,
   radius: number,
+  pressure = 1,
 ): TransportFrame {
   const normal = hintNormal.clone();
   if (normal.lengthSq() < 1e-10) {
@@ -133,6 +135,7 @@ function buildFallbackFrame(
     normal,
     binormal,
     radius,
+    pressure,
     t: 0,
     arcLength: 0,
   };
@@ -229,19 +232,28 @@ export function computeParallelTransportFrames(
   baseRadius: number,
   taperStart: number,
   taperEnd: number,
+  pressureSizeInfluence = 0.65,
 ): TransportFrame[] {
   if (points.length === 0) {
     return [];
   }
 
   const safeBaseRadius = Math.max(1e-4, Math.abs(finiteOr(baseRadius, 0.05)));
+  const sizeInfluence = clamp(finiteOr(pressureSizeInfluence, 0.65), 0, 1);
   const deduped = deduplicateStrokePoints(points);
 
   if (deduped.length === 1) {
     const pt = deduped[0];
-    const pressureFactor = 0.35 + 0.65 * pt.pressure;
-    const radius = Math.max(1e-4, safeBaseRadius * pressureFactor);
-    return [buildFallbackFrame(sanitizePosition(pt.position), sanitizeNormal(pt.normal), radius)];
+    const pressureFactor = 1 - sizeInfluence + sizeInfluence * pt.pressure;
+    const radius = Math.max(safeBaseRadius * 0.08, 1e-4, safeBaseRadius * pressureFactor);
+    return [
+      buildFallbackFrame(
+        sanitizePosition(pt.position),
+        sanitizeNormal(pt.normal),
+        radius,
+        pt.pressure,
+      ),
+    ];
   }
 
   const n = deduped.length;
@@ -255,9 +267,11 @@ export function computeParallelTransportFrames(
 
   if (totalLength <= 1e-8) {
     const pt = deduped[0];
-    const pressureFactor = 0.35 + 0.65 * pt.pressure;
-    const radius = Math.max(1e-4, safeBaseRadius * pressureFactor);
-    return [buildFallbackFrame(positions[0], sanitizeNormal(pt.normal), radius)];
+    const pressureFactor = 1 - sizeInfluence + sizeInfluence * pt.pressure;
+    const radius = Math.max(safeBaseRadius * 0.08, 1e-4, safeBaseRadius * pressureFactor);
+    return [
+      buildFallbackFrame(positions[0], sanitizeNormal(pt.normal), radius, pt.pressure),
+    ];
   }
 
   // Normalize taper window so start and end tapers never invert
@@ -348,7 +362,7 @@ export function computeParallelTransportFrames(
     const endSmooth = te > 1e-5 ? smoothstep01(0, te, 1 - t) : 1;
     const minTip = 0.14;
     const taper = minTip + (1 - minTip) * startSmooth * endSmooth;
-    const pressureFactor = 0.3 + 0.7 * deduped[i].pressure;
+    const pressureFactor = 1 - sizeInfluence + sizeInfluence * deduped[i].pressure;
     const radius = Math.max(safeBaseRadius * 0.08, 1e-4, safeBaseRadius * pressureFactor * taper);
 
     frames[i] = {
@@ -357,6 +371,7 @@ export function computeParallelTransportFrames(
       normal: currN,
       binormal: currB,
       radius,
+      pressure: deduped[i].pressure,
       t,
       arcLength: arc,
     };

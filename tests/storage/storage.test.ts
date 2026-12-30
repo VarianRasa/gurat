@@ -983,7 +983,7 @@ describe('ProjectStore', () => {
 
     // Inject invalid serializedProject directly via IndexedDB.
     await new Promise<void>((resolve, reject) => {
-      const req = indexedDB.open(dbName, 1);
+      const req = indexedDB.open(dbName, 2);
       req.onsuccess = () => {
         const db = req.result;
         const tx = db.transaction('projects', 'readwrite');
