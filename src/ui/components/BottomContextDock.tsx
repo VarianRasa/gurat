@@ -82,6 +82,7 @@ export function BottomContextDock() {
   const snapshot = useGuratStore((s) => s.snapshot);
   const stageOpen = useGuratStore((s) => s.stageOpen);
   const canvasesRailOpen = useGuratStore((s) => s.canvasesRailOpen);
+  const timelineOpen = useGuratStore((s) => s.timelineOpen);
   const transformPadMode = useGuratStore((s) => s.transformPadMode);
   const setTransformPadMode = useGuratStore((s) => s.setTransformPadMode);
 
@@ -95,6 +96,7 @@ export function BottomContextDock() {
   const isLiquifyTool = snapshot.activeTool === 'liquify';
   const showContextualBar = hasSelection || isLiquifyTool;
   const hideOnMobileDrawer = stageOpen || canvasesRailOpen ? 'max-md:hidden' : '';
+  const bottomOffsetClass = timelineOpen ? 'bottom-[172px] sm:bottom-[132px] lg:bottom-[84px]' : 'bottom-4';
 
   const padRef = useRef<HTMLDivElement | null>(null);
   const puckRef = useRef<HTMLDivElement | null>(null);
@@ -366,7 +368,7 @@ export function BottomContextDock() {
     return (
       <div
         aria-label={dockTab === 'liquify' ? 'Liquify controls' : 'Transform controls'}
-        className={`pointer-events-none fixed inset-x-0 bottom-4 z-20 flex justify-center px-3 ${hideOnMobileDrawer}`}
+        className={`pointer-events-none fixed inset-x-0 ${bottomOffsetClass} z-20 flex justify-center px-3 ${hideOnMobileDrawer}`}
       >
         <div className="studio-pill studio-drawer-panel pointer-events-auto flex max-w-[calc(100vw-24px)] flex-col items-center gap-1.5 rounded-[26px] px-2.5 py-2">
           {/* Top row: Transform | Liquify segmented toggle + selection badge */}
@@ -1005,7 +1007,7 @@ export function BottomContextDock() {
     return (
       <div
         aria-label="Drawing 3D Guide status"
-        className={`pointer-events-none fixed inset-x-0 bottom-4 z-20 flex justify-center px-3 ${hideOnMobileDrawer}`}
+        className={`pointer-events-none fixed inset-x-0 ${bottomOffsetClass} z-20 flex justify-center px-3 ${hideOnMobileDrawer}`}
       >
         <div className="studio-pill pointer-events-auto flex items-center gap-2 rounded-full py-1 pl-3.5 pr-1">
           <Spline className="h-4 w-4 shrink-0 text-[var(--studio-accent)]" strokeWidth={1.75} />
@@ -1028,7 +1030,7 @@ export function BottomContextDock() {
     return (
       <div
         aria-label="Orbit mode status"
-        className={`pointer-events-none fixed inset-x-0 bottom-4 z-20 flex justify-center px-3 ${hideOnMobileDrawer}`}
+        className={`pointer-events-none fixed inset-x-0 ${bottomOffsetClass} z-20 flex justify-center px-3 ${hideOnMobileDrawer}`}
       >
         <div className="studio-pill pointer-events-auto flex items-center gap-2 rounded-full py-1 pl-3.5 pr-1">
           <Orbit className="h-4 w-4 shrink-0 text-[var(--studio-accent)]" strokeWidth={1.75} />

@@ -18,6 +18,8 @@ import {
   Mouse,
   Move,
   Plus,
+  RotateCcw,
+  Sparkles,
   Sun,
   Trash2,
   Unlock,
@@ -25,7 +27,9 @@ import {
   X,
 } from 'lucide-react';
 import {
+  createDefaultGroupModifiers,
   ENVIRONMENT_PRESETS,
+  normalizeGroupModifiers,
   SURFACE_TEXTURES,
 } from '../../engine/stage/StageManager';
 import type { SurfaceTextureId } from '../../engine/core/types';
@@ -37,6 +41,7 @@ export function StageDrawer() {
   const snapshot = useGuratStore((s) => s.snapshot);
   const stageOpen = useGuratStore((s) => s.stageOpen);
   const stageTab = useGuratStore((s) => s.stageTab);
+  const timelineOpen = useGuratStore((s) => s.timelineOpen);
   const theme = useGuratStore((s) => s.theme);
   const handedness = useGuratStore((s) => s.handedness);
   const setStageOpen = useGuratStore((s) => s.setStageOpen);
@@ -49,6 +54,7 @@ export function StageDrawer() {
   const modelInputRef = useRef<HTMLInputElement | null>(null);
 
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [expandedFxGroupId, setExpandedFxGroupId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
   const [draftOpacity, setDraftOpacity] = useState<{ id: string; value: number } | null>(null);
   const pendingOpacityRef = useRef<{ id: string; value: number } | null>(null);
@@ -223,7 +229,9 @@ export function StageDrawer() {
         isLeftHanded ? 'sm:left-4 sm:right-auto' : 'sm:left-auto sm:right-4'
       } ${
         hasContextualDock
-          ? 'md:bottom-[204px] md:max-h-[calc(100vh-204px)]'
+          ? timelineOpen
+            ? 'md:bottom-[276px] md:max-h-[calc(100vh-276px)]'
+            : 'md:bottom-[204px] md:max-h-[calc(100vh-204px)]'
           : 'md:bottom-[124px] md:max-h-[calc(100vh-124px)]'
       }`}
     >
@@ -320,6 +328,9 @@ export function StageDrawer() {
               const isActive = group.id === activeGroupId;
               const isSolo = soloGroupId === group.id;
               const isEditing = editingGroupId === group.id;
+              const mods = normalizeGroupModifiers(group.modifiers);
+              const hasActiveFx = mods.boilEnabled || mods.buildOnEnabled || mods.outlineEnabled;
+              const isFxOpen = expandedFxGroupId === group.id;
 
               return (
                 <div
@@ -381,6 +392,31 @@ export function StageDrawer() {
 
                     <button
                       type="button"
+                      onClick={() =>
+                        setExpandedFxGroupId((prev) => (prev === group.id ? null : group.id))
+                      }
+                      aria-label={`Modifiers for ${group.name}`}
+                      aria-expanded={isFxOpen}
+                      title="Non-destructive group modifiers (Line Boil, Build-On, Outline)"
+                      className={`studio-btn relative h-10 shrink-0 gap-0.5 px-1.5 text-[10.5px] font-semibold ${
+                        isFxOpen
+                          ? 'studio-btn-active'
+                          : hasActiveFx
+                            ? 'text-[var(--studio-accent)]'
+                            : 'text-[var(--studio-fg-muted)]'
+                      }`}
+                    >
+                      <Sparkles className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                      <span>FX</span>
+                      {hasActiveFx && !isFxOpen ? (
+                        <span
+                          aria-hidden="true"
+                          className="h-1.5 w-1.5 rounded-full bg-[var(--studio-accent)]"
+                        />
+                      ) : null}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => engine?.setGroupVisibility(group.id, !group.visible)}
                       aria-label={`${group.visible ? 'Hide' : 'Show'} ${group.name}`}
                       title={group.visible ? 'Hide group' : 'Show group'}
@@ -408,6 +444,223 @@ export function StageDrawer() {
                       )}
                     </button>
                   </div>
+
+                  {isFxOpen ? (
+                    <div
+                      role="region"
+                      aria-label={`Modifiers panel for ${group.name}`}
+                      className="mt-1 flex flex-col gap-2.5 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] p-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                          Group Modifiers
+                        </span>
+                        {hasActiveFx ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              engine?.setGroupModifiers(group.id, createDefaultGroupModifiers())
+                            }
+                            aria-label={`Reset FX for ${group.name}`}
+                            className="studio-chip min-h-8 gap-1 px-2 text-[10.5px]"
+                          >
+                            <RotateCcw className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+                            <span>Reset FX</span>
+                          </button>
+                        ) : null}
+                      </div>
+
+                      {/* 1. Line Boil (Wiggle) */}
+                      <div className="flex flex-col gap-1 border-t border-[var(--studio-divider)] pt-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11.5px] font-medium">Line Boil</span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-label={`Line Boil for ${group.name}`}
+                            aria-checked={mods.boilEnabled}
+                            onClick={() =>
+                              engine?.setGroupModifiers(group.id, {
+                                boilEnabled: !mods.boilEnabled,
+                              })
+                            }
+                            className={`studio-chip min-h-8 px-2.5 text-[10.5px] ${
+                              mods.boilEnabled ? 'studio-chip-active' : ''
+                            }`}
+                          >
+                            {mods.boilEnabled ? 'On' : 'Off'}
+                          </button>
+                        </div>
+                        <div className={mods.boilEnabled ? 'flex flex-col gap-0.5' : 'flex flex-col gap-0.5 opacity-45'}>
+                          <div className="flex items-center justify-between text-[10.5px]">
+                            <label htmlFor={`${idPrefix}-${group.id}-boil-amp`}>Amplitude</label>
+                            <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                              {mods.boilAmplitude.toFixed(3)}
+                            </span>
+                          </div>
+                          <input
+                            id={`${idPrefix}-${group.id}-boil-amp`}
+                            type="range"
+                            aria-label={`Line Boil amplitude for ${group.name}`}
+                            min={0.005}
+                            max={0.12}
+                            step={0.005}
+                            disabled={!mods.boilEnabled}
+                            value={mods.boilAmplitude}
+                            onChange={(e) =>
+                              engine?.setGroupModifiers(group.id, {
+                                boilAmplitude: Number(e.target.value),
+                              })
+                            }
+                            className="studio-slider w-full"
+                          />
+                          <div className="flex items-center justify-between text-[10.5px]">
+                            <label htmlFor={`${idPrefix}-${group.id}-boil-speed`}>Speed</label>
+                            <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                              {Math.round(mods.boilSpeed)} fps
+                            </span>
+                          </div>
+                          <input
+                            id={`${idPrefix}-${group.id}-boil-speed`}
+                            type="range"
+                            aria-label={`Line Boil speed for ${group.name}`}
+                            min={4}
+                            max={24}
+                            step={1}
+                            disabled={!mods.boilEnabled}
+                            value={mods.boilSpeed}
+                            onChange={(e) =>
+                              engine?.setGroupModifiers(group.id, {
+                                boilSpeed: Number(e.target.value),
+                              })
+                            }
+                            className="studio-slider w-full"
+                          />
+                        </div>
+                      </div>
+
+                      {/* 2. Build-On Reveal */}
+                      <div className="flex flex-col gap-1 border-t border-[var(--studio-divider)] pt-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11.5px] font-medium">Build-On Reveal</span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-label={`Build-On for ${group.name}`}
+                            aria-checked={mods.buildOnEnabled}
+                            onClick={() =>
+                              engine?.setGroupModifiers(group.id, {
+                                buildOnEnabled: !mods.buildOnEnabled,
+                              })
+                            }
+                            className={`studio-chip min-h-8 px-2.5 text-[10.5px] ${
+                              mods.buildOnEnabled ? 'studio-chip-active' : ''
+                            }`}
+                          >
+                            {mods.buildOnEnabled ? 'On' : 'Off'}
+                          </button>
+                        </div>
+                        <div className={mods.buildOnEnabled ? 'flex flex-col gap-0.5' : 'flex flex-col gap-0.5 opacity-45'}>
+                          <div className="flex items-center justify-between text-[10.5px]">
+                            <label htmlFor={`${idPrefix}-${group.id}-build-on`}>Progress</label>
+                            <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                              {Math.round(mods.buildOnProgress * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            id={`${idPrefix}-${group.id}-build-on`}
+                            type="range"
+                            aria-label={`Build-On progress for ${group.name}`}
+                            min={0}
+                            max={1}
+                            step={0.01}
+                            disabled={!mods.buildOnEnabled}
+                            value={mods.buildOnProgress}
+                            onChange={(e) =>
+                              engine?.setGroupModifiers(group.id, {
+                                buildOnProgress: Number(e.target.value),
+                              })
+                            }
+                            className="studio-slider w-full"
+                          />
+                        </div>
+                      </div>
+
+                      {/* 3. Ink Outline */}
+                      <div className="flex flex-col gap-1 border-t border-[var(--studio-divider)] pt-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11.5px] font-medium">Ink Outline</span>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-label={`Ink Outline for ${group.name}`}
+                            aria-checked={mods.outlineEnabled}
+                            onClick={() =>
+                              engine?.setGroupModifiers(group.id, {
+                                outlineEnabled: !mods.outlineEnabled,
+                              })
+                            }
+                            className={`studio-chip min-h-8 px-2.5 text-[10.5px] ${
+                              mods.outlineEnabled ? 'studio-chip-active' : ''
+                            }`}
+                          >
+                            {mods.outlineEnabled ? 'On' : 'Off'}
+                          </button>
+                        </div>
+                        <div className={mods.outlineEnabled ? 'flex flex-col gap-1' : 'flex flex-col gap-1 opacity-45'}>
+                          <div className="flex items-center justify-between gap-2">
+                            <label htmlFor={`${idPrefix}-${group.id}-outline-color`} className="text-[10.5px]">
+                              Color
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono text-[10px] uppercase text-[var(--studio-fg-muted)]">
+                                {mods.outlineColor}
+                              </span>
+                              <input
+                                id={`${idPrefix}-${group.id}-outline-color`}
+                                type="color"
+                                aria-label={`Ink Outline color for ${group.name}`}
+                                disabled={!mods.outlineEnabled}
+                                value={mods.outlineColor}
+                                onChange={(e) =>
+                                  engine?.setGroupModifiers(group.id, {
+                                    outlineColor: e.target.value,
+                                  })
+                                }
+                                className={`h-8 w-8 rounded-lg border border-[var(--studio-border)] bg-transparent p-0.5 ${
+                                  mods.outlineEnabled ? 'cursor-pointer' : 'cursor-not-allowed'
+                                }`}
+                              />
+                            </div>
+                          </div>
+                          <div className="flex flex-col gap-0.5">
+                            <div className="flex items-center justify-between text-[10.5px]">
+                              <label htmlFor={`${idPrefix}-${group.id}-outline-width`}>Width</label>
+                              <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                                {mods.outlineWidth.toFixed(2)}x
+                              </span>
+                            </div>
+                            <input
+                              id={`${idPrefix}-${group.id}-outline-width`}
+                              type="range"
+                              aria-label={`Ink Outline width for ${group.name}`}
+                              min={1.05}
+                              max={2.0}
+                              step={0.01}
+                              disabled={!mods.outlineEnabled}
+                              value={mods.outlineWidth}
+                              onChange={(e) =>
+                                engine?.setGroupModifiers(group.id, {
+                                  outlineWidth: Number(e.target.value),
+                                })
+                              }
+                              className="studio-slider w-full"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
 
                   {isActive ? (
                     <div className="mt-1 flex flex-col gap-1 border-t border-[var(--studio-divider)] pt-1">

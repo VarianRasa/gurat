@@ -95,6 +95,7 @@ export interface GuratStoreState {
   settingsTab: SettingsTab;
   canvasesRailOpen: boolean;
   bookmarksOpen: boolean;
+  timelineOpen: boolean;
   layersCanvasId: string | null;
   toastMessage: string | null;
   transformPadMode: TransformPadMode;
@@ -119,6 +120,8 @@ export interface GuratStoreState {
   toggleCanvasesRail(): void;
   setBookmarksOpen(open: boolean): void;
   toggleBookmarks(): void;
+  setTimelineOpen(open: boolean): void;
+  toggleTimeline(): void;
   setLayersCanvasId(id: string | null): void;
   showToast(msg: string): void;
   clearToast(): void;
@@ -190,6 +193,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   settingsTab: 'workspace',
   canvasesRailOpen: false,
   bookmarksOpen: false,
+  timelineOpen: false,
   layersCanvasId: null,
   toastMessage: null,
   transformPadMode: 'joystick',
@@ -295,11 +299,19 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   },
 
   setBookmarksOpen(bookmarksOpen) {
-    set({ bookmarksOpen });
+    set(bookmarksOpen ? { bookmarksOpen: true, timelineOpen: false } : { bookmarksOpen: false });
   },
 
   toggleBookmarks() {
-    set((state) => ({ bookmarksOpen: !state.bookmarksOpen }));
+    get().setBookmarksOpen(!get().bookmarksOpen);
+  },
+
+  setTimelineOpen(timelineOpen) {
+    set(timelineOpen ? { timelineOpen: true, bookmarksOpen: false } : { timelineOpen: false });
+  },
+
+  toggleTimeline() {
+    get().setTimelineOpen(!get().timelineOpen);
   },
 
   setLayersCanvasId(layersCanvasId) {

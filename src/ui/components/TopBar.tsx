@@ -2,6 +2,7 @@ import { useEffect, useId, useRef } from 'react';
 import {
   Aperture,
   Circle,
+  Clapperboard,
   ClipboardPaste,
   Contrast,
   Copy,
@@ -75,12 +76,14 @@ export function TopBar({
   const theme = useGuratStore((s) => s.theme);
   const handedness = useGuratStore((s) => s.handedness);
   const bookmarksOpen = useGuratStore((s) => s.bookmarksOpen);
+  const timelineOpen = useGuratStore((s) => s.timelineOpen);
   const toastMessage = useGuratStore((s) => s.toastMessage);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const togglePopover = useGuratStore((s) => s.togglePopover);
   const setStageOpen = useGuratStore((s) => s.setStageOpen);
   const toggleTheme = useGuratStore((s) => s.toggleTheme);
   const toggleBookmarks = useGuratStore((s) => s.toggleBookmarks);
+  const toggleTimeline = useGuratStore((s) => s.toggleTimeline);
   const openSettings = useGuratStore((s) => s.openSettings);
   const currentUser = useGuratStore((s) => s.currentUser);
   const openCommunity = useGuratStore((s) => s.openCommunity);
@@ -843,6 +846,33 @@ export function TopBar({
                 >
                   <Contrast className="h-4 w-4 shrink-0" strokeWidth={1.7} />
                   <span>Context Fade</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleTimeline();
+                    setOpenPopover('none');
+                  }}
+                  aria-label="Animation Timeline"
+                  aria-pressed={timelineOpen || snapshot.animation.enabled}
+                  className={`studio-chip w-full justify-between gap-2 px-3 ${
+                    timelineOpen || snapshot.animation.enabled ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Clapperboard className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                    <span>Animation Timeline</span>
+                  </span>
+                  {snapshot.animation.enabled ? (
+                    <span className="rounded-md bg-black/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums">
+                      F{snapshot.animation.currentFrame + 1}
+                    </span>
+                  ) : (
+                    <kbd className="font-mono text-[10px] text-[var(--studio-fg-muted)]">
+                      Alt+A
+                    </kbd>
+                  )}
                 </button>
 
                 <button

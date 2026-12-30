@@ -24,6 +24,7 @@ import { ColorMaterialPopover } from './ui/components/ColorMaterialPopover';
 import { CanvasesRail } from './ui/components/CanvasesRail';
 import { BottomContextDock } from './ui/components/BottomContextDock';
 import { BookmarksBar } from './ui/components/BookmarksBar';
+import { TimelineBar } from './ui/components/TimelineBar';
 import { StageDrawer } from './ui/components/StageDrawer';
 import { CameraCubeWidget } from './ui/components/CameraCubeWidget';
 import { ProjectGalleryModal } from './ui/components/ProjectGalleryModal';
@@ -1134,7 +1135,21 @@ export default function App() {
         return;
       }
 
-      if (e.altKey) return;
+      if (e.altKey) {
+        if (!e.shiftKey && key === 'a') {
+          e.preventDefault();
+          useGuratStore.getState().toggleTimeline();
+        }
+        return;
+      }
+
+      if (e.key === ',' || e.key === '.') {
+        if (useGuratStore.getState().timelineOpen || snap.animation.enabled) {
+          e.preventDefault();
+          engine.stepAnimationFrame(e.key === ',' ? 'prev' : 'next');
+        }
+        return;
+      }
 
       if (key === 'b') {
         engine.setTool('draw');
@@ -1228,6 +1243,7 @@ export default function App() {
       <CanvasesRail />
       <BottomContextDock />
       <BookmarksBar />
+      <TimelineBar />
       <StageDrawer />
       <CameraCubeWidget />
 
@@ -1266,6 +1282,8 @@ export default function App() {
         bookmarkCount={snapshot.bookmarks.length}
         strokeCount={snapshot.strokeCount}
         fillCount={snapshot.fillCount}
+        populatedFrameCount={snapshot.populatedFrames.length}
+        animationFps={snapshot.animation.fps}
         isRecordingVideo={isRecordingVideo}
         videoProgress={videoProgress}
         exportError={exportError}

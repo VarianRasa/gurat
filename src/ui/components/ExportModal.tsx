@@ -20,6 +20,8 @@ export interface ExportModalProps {
   bookmarkCount?: number;
   strokeCount?: number;
   fillCount?: number;
+  populatedFrameCount?: number;
+  animationFps?: number;
   isRecordingVideo?: boolean;
   videoProgress?: number | null;
   exportError?: string | null;
@@ -45,6 +47,8 @@ export function ExportModal({
   bookmarkCount = 0,
   strokeCount = 0,
   fillCount = 0,
+  populatedFrameCount = 0,
+  animationFps = 12,
   isRecordingVideo = false,
   videoProgress = null,
   exportError = null,
@@ -68,6 +72,7 @@ export function ExportModal({
   const canFlythrough = bookmarkCount >= 2 && !isRecordingVideo;
   const totalArtworkItems = strokeCount + fillCount;
   const canTimelapse = totalArtworkItems > 0 && !isRecordingVideo;
+  const canAnimation = populatedFrameCount > 0 && !isRecordingVideo;
   const pct = Math.max(0, Math.min(100, Math.round((videoProgress ?? 0) * 100)));
 
   return (
@@ -289,7 +294,7 @@ export function ExportModal({
                 type="button"
                 disabled={!canTimelapse}
                 onClick={() => onExportVideo?.({ mode: 'timelapse', durationSec })}
-                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left sm:col-span-2"
+                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
               >
                 <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                   <Film className="h-4 w-4" strokeWidth={1.75} />
@@ -301,7 +306,30 @@ export function ExportModal({
                     : 'Draw strokes to record a timelapse'}
                 </span>
               </button>
+
+              <button
+                type="button"
+                disabled={!canAnimation}
+                onClick={() => onExportVideo?.({ mode: 'animation', durationSec })}
+                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+              >
+                <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+                  <Video className="h-4 w-4" strokeWidth={1.75} />
+                  Animation Sequence (WebM)
+                </span>
+                <span className="text-[10.5px] font-normal text-[var(--studio-fg-muted)]">
+                  {populatedFrameCount > 0
+                    ? `${populatedFrameCount} animated ${populatedFrameCount === 1 ? 'frame' : 'frames'} at ${animationFps} FPS`
+                    : 'Needs 1+ animated frame'}
+                </span>
+              </button>
             </div>
+
+            {populatedFrameCount === 0 ? (
+              <p className="text-[11px] leading-snug text-[var(--studio-fg-muted)]">
+                Enable Animation Timeline and draw on at least 1 frame first.
+              </p>
+            ) : null}
 
             {totalArtworkItems === 0 ? (
               <p className="text-[11px] leading-snug text-[var(--studio-fg-muted)]">

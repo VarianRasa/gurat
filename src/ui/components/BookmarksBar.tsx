@@ -29,6 +29,7 @@ export function BookmarksBar() {
   const activeTool = useGuratStore((s) => s.snapshot.activeTool);
   const stageOpen = useGuratStore((s) => s.stageOpen);
   const bookmarksOpen = useGuratStore((s) => s.bookmarksOpen);
+  const timelineOpen = useGuratStore((s) => s.timelineOpen);
   const handedness = useGuratStore((s) => s.handedness);
   const setBookmarksOpen = useGuratStore((s) => s.setBookmarksOpen);
   const isLeftHanded = handedness === 'left';
@@ -42,6 +43,10 @@ export function BookmarksBar() {
     }
     prevCountRef.current = bookmarks.length;
   }, [bookmarks.length]);
+
+  if (timelineOpen) {
+    return null;
+  }
 
   const isExpanded =
     bookmarksOpen || (bookmarks.length > 0 && !dismissedWhenPopulated);
