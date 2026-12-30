@@ -93,6 +93,8 @@ export interface GuratStoreState {
   layersCanvasId: string | null;
   toastMessage: string | null;
   transformPadMode: TransformPadMode;
+  customBrushModalOpen: boolean;
+  editingBrushId: string | null;
   attachEngine(engine: GuratEngine): () => void;
   setOpenPopover(p: OpenPopover): void;
   togglePopover(p: Exclude<OpenPopover, 'none'>): void;
@@ -113,6 +115,8 @@ export interface GuratStoreState {
   setSettingsOpen(open: boolean): void;
   setSettingsTab(tab: SettingsTab): void;
   openSettings(tab?: SettingsTab): void;
+  openCustomBrushStudio(sourceBrushId?: string | null): void;
+  closeCustomBrushStudio(): void;
 }
 
 function applyThemeToDocument(theme: ThemeMode): void {
@@ -166,6 +170,8 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   layersCanvasId: null,
   toastMessage: null,
   transformPadMode: 'joystick',
+  customBrushModalOpen: false,
+  editingBrushId: null,
 
   attachEngine(engine) {
     applyThemeToDocument(get().theme);
@@ -330,5 +336,20 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
       settingsTab: tab ?? state.settingsTab,
       openPopover: 'none',
     }));
+  },
+
+  openCustomBrushStudio(sourceBrushId = null) {
+    set({
+      customBrushModalOpen: true,
+      editingBrushId: sourceBrushId ?? null,
+      openPopover: 'none',
+    });
+  },
+
+  closeCustomBrushStudio() {
+    set({
+      customBrushModalOpen: false,
+      editingBrushId: null,
+    });
   },
 }));
