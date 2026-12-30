@@ -160,7 +160,7 @@ describe('Custom Brush Studio & 8-category BrushLibraryPopover', () => {
     const searchInput = screen.getByLabelText(/search brushes/i);
     fireEvent.change(searchInput, { target: { value: 'foliage' } });
     expect(screen.getByText('Foliage / Leaves')).toBeTruthy();
-    expect(screen.getByText('Scatter')).toBeTruthy();
+    expect(screen.getAllByText('Scatter').length).toBeGreaterThan(0);
 
     fireEvent.change(searchInput, { target: { value: 'neon' } });
     expect(screen.getByText('Neon Glow')).toBeTruthy();

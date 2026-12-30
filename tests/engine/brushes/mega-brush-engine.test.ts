@@ -77,8 +77,8 @@ const VALID_PNG_DATA_URL =
 const VALID_WEBP_DATA_URL = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
 
 describe('Mega Brush Engine: 48 Presets & 16 Grains', () => {
-  it('defines 48 unique built-in brushes with exact category distribution, legacy IDs, and zero em dashes', () => {
-    expect(BRUSH_PRESETS).toHaveLength(48);
+  it('defines 640+ unique built-in brushes with all 48 legacy IDs preserved, valid categories, and zero em dashes', () => {
+    expect(BRUSH_PRESETS.length).toBeGreaterThanOrEqual(640);
 
     const ids = new Set<string>();
     const categoryCounts = new Map<string, number>();
@@ -88,7 +88,16 @@ describe('Mega Brush Engine: 48 Presets & 16 Grains', () => {
       ids.add(preset.id);
       categoryCounts.set(preset.category, (categoryCounts.get(preset.category) ?? 0) + 1);
 
-      expect(['ribbon', 'tube', 'textured-ribbon', 'scatter']).toContain(preset.builder);
+      expect([
+        'ribbon',
+        'tube',
+        'textured-ribbon',
+        'scatter',
+        'multi-bristle',
+        'chain-stamp',
+        'bevel-ribbon',
+        'volumetric-cluster',
+      ]).toContain(preset.builder);
       expect(GRAIN_TEXTURE_IDS).toContain(preset.grainTextureId);
       expect(preset.pressureSizeInfluence).toBeGreaterThanOrEqual(0);
       expect(preset.pressureSizeInfluence).toBeLessThanOrEqual(1);
@@ -99,13 +108,13 @@ describe('Mega Brush Engine: 48 Presets & 16 Grains', () => {
       expect(preset.description ?? '').not.toContain('\u2014');
     }
 
-    expect(categoryCounts.get('sketch')).toBe(8);
-    expect(categoryCounts.get('ink')).toBe(7);
-    expect(categoryCounts.get('paint')).toBe(9);
-    expect(categoryCounts.get('marker')).toBe(6);
-    expect(categoryCounts.get('sculpt')).toBe(6);
-    expect(categoryCounts.get('nature')).toBe(6);
-    expect(categoryCounts.get('pattern')).toBe(6);
+    expect(categoryCounts.get('sketch')).toBeGreaterThanOrEqual(8);
+    expect(categoryCounts.get('ink')).toBeGreaterThanOrEqual(7);
+    expect(categoryCounts.get('paint')).toBeGreaterThanOrEqual(9);
+    expect(categoryCounts.get('marker')).toBeGreaterThanOrEqual(6);
+    expect(categoryCounts.get('sculpt')).toBeGreaterThanOrEqual(6);
+    expect(categoryCounts.get('nature')).toBeGreaterThanOrEqual(6);
+    expect(categoryCounts.get('pattern')).toBeGreaterThanOrEqual(6);
 
     const legacyIds = [
       'technical-pen',
@@ -132,8 +141,8 @@ describe('Mega Brush Engine: 48 Presets & 16 Grains', () => {
     }
   });
 
-  it('generates deterministic RGBA DataTextures for all 16 grains and manages custom tip textures safely', () => {
-    expect(GRAIN_TEXTURE_IDS).toHaveLength(16);
+  it('generates deterministic RGBA DataTextures for all 40 grains and manages custom tip textures safely', () => {
+    expect(GRAIN_TEXTURE_IDS).toHaveLength(40);
     const factoryA = new BrushTextureFactory(64);
     const factoryB = new BrushTextureFactory(64);
 
@@ -166,7 +175,7 @@ describe('Mega Brush Engine: 48 Presets & 16 Grains', () => {
       expect(maxA).toBeGreaterThan(128);
       signatures.add(`${id}:${alphaSum}:${minA}:${maxA}`);
     }
-    expect(signatures.size).toBe(16);
+    expect(signatures.size).toBe(40);
 
     // Continuous grains (including cloud and all 6 new procedural bands) repeat seamlessly along U
     const continuousGrains = [

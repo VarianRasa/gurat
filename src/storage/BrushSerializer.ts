@@ -1,10 +1,14 @@
 import {
   BRUSH_CATEGORIES,
+  BRUSH_GEOMETRY_KINDS,
+  BRUSH_PACK_IDS,
   GRAIN_TEXTURE_IDS,
   MAX_CUSTOM_TIP_DATA_URL_LENGTH,
   SAFE_CUSTOM_TIP_DATA_URL,
+  TUBE_PROFILES,
   type BrushCategory,
   type BrushGeometryKind,
+  type BrushPackId,
   type CustomBrushDefinition,
   type GrainTextureId,
   type MaterialMode,
@@ -23,23 +27,16 @@ export type ParseCustomBrushResult =
 
 const VALID_CATEGORIES: ReadonlySet<string> = new Set<string>(BRUSH_CATEGORIES);
 const VALID_GRAINS: ReadonlySet<string> = new Set<string>(GRAIN_TEXTURE_IDS);
-const VALID_BUILDERS: ReadonlySet<string> = new Set<BrushGeometryKind>([
-  'ribbon',
-  'tube',
-  'textured-ribbon',
-  'scatter',
-]);
+const VALID_BUILDERS: ReadonlySet<string> = new Set<string>(BRUSH_GEOMETRY_KINDS);
 const VALID_MATERIAL_MODES: ReadonlySet<string> = new Set<MaterialMode>([
   'shaded',
   'shadeless',
   'glow',
   'cutout',
 ]);
-const VALID_TUBE_PROFILES: ReadonlySet<string> = new Set<TubeProfile>([
-  'round',
-  'oval',
-  'square-bevel',
-]);
+const VALID_TUBE_PROFILES: ReadonlySet<string> = new Set<string>(TUBE_PROFILES);
+const VALID_PACK_IDS: ReadonlySet<string> = new Set<string>(BRUSH_PACK_IDS);
+const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -194,6 +191,53 @@ export function parseCustomBrushDefinition(raw: unknown): ParseCustomBrushResult
   }
   if (isFiniteNumber(raw.jitterOffset)) {
     brush.jitterOffset = round4(clamp(raw.jitterOffset, 0, 3, 0));
+  }
+  if (typeof raw.packId === 'string' && VALID_PACK_IDS.has(raw.packId)) {
+    brush.packId = raw.packId as BrushPackId;
+  }
+  if (Array.isArray(raw.tags)) {
+    const cleanTags: string[] = [];
+    for (const entry of raw.tags) {
+      if (typeof entry !== 'string') continue;
+      const tag = sanitizeText(entry, 32).toLowerCase();
+      if (tag.length > 0 && !cleanTags.includes(tag)) {
+        cleanTags.push(tag);
+      }
+      if (cleanTags.length >= 12) break;
+    }
+    if (cleanTags.length > 0) {
+      brush.tags = cleanTags;
+    }
+  }
+  if (isFiniteNumber(raw.bristleCount)) {
+    brush.bristleCount = Math.round(clamp(raw.bristleCount, 2, 12, 5));
+  }
+  if (isFiniteNumber(raw.bristleSpread)) {
+    brush.bristleSpread = round4(clamp(raw.bristleSpread, 0.2, 2.5, 1.2));
+  }
+  if (isFiniteNumber(raw.bevelDepth)) {
+    brush.bevelDepth = round4(clamp(raw.bevelDepth, 0.08, 0.8, 0.32));
+  }
+  if (isFiniteNumber(raw.chainRepeat)) {
+    brush.chainRepeat = round4(clamp(raw.chainRepeat, 0.3, 3.0, 0.9));
+  }
+  if (isFiniteNumber(raw.clusterPuffs)) {
+    brush.clusterPuffs = Math.round(clamp(raw.clusterPuffs, 2, 8, 4));
+  }
+  if (isFiniteNumber(raw.hueJitter)) {
+    brush.hueJitter = round4(clamp(raw.hueJitter, 0, 0.5, 0));
+  }
+  if (isFiniteNumber(raw.saturationJitter)) {
+    brush.saturationJitter = round4(clamp(raw.saturationJitter, 0, 0.5, 0));
+  }
+  if (isFiniteNumber(raw.lightnessJitter)) {
+    brush.lightnessJitter = round4(clamp(raw.lightnessJitter, 0, 0.4, 0));
+  }
+  if (typeof raw.gradientEndColor === 'string') {
+    const trimmedColor = raw.gradientEndColor.trim();
+    if (HEX_COLOR_RE.test(trimmedColor)) {
+      brush.gradientEndColor = trimmedColor.toLowerCase();
+    }
   }
   if (typeof raw.authorName === 'string') {
     const authorName = sanitizeText(raw.authorName, 80);

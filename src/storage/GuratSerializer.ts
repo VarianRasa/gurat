@@ -277,9 +277,11 @@ function roundLight(l: SceneLightData): SceneLightData {
   return out;
 }
 
+const GRADIENT_HEX_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+
 function roundMaterial(mat: StrokeMaterialConfig): StrokeMaterialConfig {
   const defaults = createDefaultMaterial();
-  return {
+  const out: StrokeMaterialConfig = {
     color: mat.color,
     opacity: round4(mat.opacity, defaults.opacity),
     mode: mat.mode,
@@ -289,6 +291,10 @@ function roundMaterial(mat: StrokeMaterialConfig): StrokeMaterialConfig {
     patternContrast: round4(mat.patternContrast, defaults.patternContrast),
     patternScale: roundPositive4(mat.patternScale, defaults.patternScale),
   };
+  if (typeof mat.gradientEndColor === 'string' && GRADIENT_HEX_RE.test(mat.gradientEndColor.trim())) {
+    out.gradientEndColor = mat.gradientEndColor.trim().toLowerCase();
+  }
+  return out;
 }
 
 function roundStrokePoint(p: StrokePoint): StrokePoint {
@@ -596,7 +602,7 @@ function hydrateMirror(raw: unknown, defaults: MirrorPlaneConfig): MirrorPlaneCo
 function hydrateMaterial(raw: unknown): StrokeMaterialConfig {
   const defaults = createDefaultMaterial();
   if (!isPlainObject(raw)) return defaults;
-  return {
+  const out: StrokeMaterialConfig = {
     color: isNonEmptyString(raw.color) ? raw.color : defaults.color,
     opacity: isFiniteNumber(raw.opacity) ? raw.opacity : defaults.opacity,
     mode:
@@ -619,6 +625,10 @@ function hydrateMaterial(raw: unknown): StrokeMaterialConfig {
         ? raw.patternScale
         : defaults.patternScale,
   };
+  if (typeof raw.gradientEndColor === 'string' && GRADIENT_HEX_RE.test(raw.gradientEndColor.trim())) {
+    out.gradientEndColor = raw.gradientEndColor.trim().toLowerCase();
+  }
+  return out;
 }
 
 function parseGroup(raw: unknown, index: number): GroupData | string {

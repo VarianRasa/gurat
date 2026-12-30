@@ -22,6 +22,9 @@ export interface GuratMaterialUniforms {
   uPatternAngle: { value: number };
   uPatternContrast: { value: number };
   uPatternScale: { value: number };
+  uPointColorReplace: { value: number };
+  uRefTintMix: { value: number };
+  uRefTintColor: { value: THREE.Color };
   uToonEnabled?: { value: number };
 }
 
@@ -46,18 +49,20 @@ function finiteOr(value: number, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
-function buildPatternHeaderGlsl(isGlow: boolean, usePointOpacity: boolean): string {
+function buildPatternHeaderGlsl(isGlow: boolean, usePointDynamics: boolean): string {
   const glowVaryings = isGlow
     ? /* glsl */ `
 varying vec3 vGuratViewNormal;
 varying vec3 vGuratViewPos;
 `
     : '';
-  const opacityVarying = usePointOpacity ? '\nvarying float vPointOpacity;\n' : '';
+  const pointVaryings = usePointDynamics
+    ? '\nvarying float vPointOpacity;\nvarying vec3 vPointColor;\nuniform float uPointColorReplace;\nuniform float uRefTintMix;\nuniform vec3 uRefTintColor;\n'
+    : '';
 
   return /* glsl */ `
 varying vec2 vGuratUv;
-${opacityVarying}${glowVaryings}
+${pointVaryings}${glowVaryings}
 uniform float uPatternType;
 uniform float uPatternIntensity;
 uniform float uPatternAngle;
@@ -261,10 +266,13 @@ export class StrokeMaterialFactory {
     grainId: GrainTextureId,
     customTipDataUrl?: string,
     usePointOpacity = true,
+    hasPointColor?: boolean,
   ): THREE.Material {
     const mode = config.mode;
     const isLit = mode === 'shaded' || mode === 'cutout';
     const isGlow = mode === 'glow';
+    const pointColorReplace =
+      usePointOpacity && (hasPointColor ?? Boolean(config.gradientEndColor)) ? 1 : 0;
     const customTexture = customTipDataUrl
       ? this.textures.getCustomTipTexture(customTipDataUrl)
       : null;
@@ -277,6 +285,9 @@ export class StrokeMaterialFactory {
       uPatternAngle: { value: finiteOr(config.patternAngle, 0) },
       uPatternContrast: { value: clamp01(config.patternContrast) },
       uPatternScale: { value: clampPatternScale(config.patternScale) },
+      uPointColorReplace: { value: pointColorReplace },
+      uRefTintMix: { value: 0 },
+      uRefTintColor: { value: REF_TINT_COLOR.clone() },
       ...(isLit ? { uToonEnabled: this.toonEnabledUniform } : {}),
     };
 
@@ -304,6 +315,7 @@ export class StrokeMaterialFactory {
     material.userData.guratGrainId = grainId;
     material.userData.guratCustomTipDataUrl = hasCustomTip ? customTipDataUrl : undefined;
     material.userData.guratHasCustomTip = hasCustomTip;
+    material.userData.guratHasPointColor = pointColorReplace > 0.5;
     material.userData.guratUniforms = uniforms;
     material.userData.guratBaseColor = new THREE.Color(config.color);
     material.customProgramCacheKey = () =>
@@ -315,44 +327,53 @@ export class StrokeMaterialFactory {
       shader.uniforms.uPatternAngle = uniforms.uPatternAngle;
       shader.uniforms.uPatternContrast = uniforms.uPatternContrast;
       shader.uniforms.uPatternScale = uniforms.uPatternScale;
+      if (usePointOpacity) {
+        shader.uniforms.uPointColorReplace = uniforms.uPointColorReplace;
+        shader.uniforms.uRefTintMix = uniforms.uRefTintMix;
+        shader.uniforms.uRefTintColor = uniforms.uRefTintColor;
+      }
       if (isLit) {
         shader.uniforms.uToonEnabled = this.toonEnabledUniform;
       }
 
-      const opacityVertHeader = usePointOpacity
-        ? 'attribute float aOpacity;\nvarying float vPointOpacity;\n'
+      const pointVertHeader = usePointOpacity
+        ? 'attribute float aOpacity;\nattribute vec3 aColor;\nvarying float vPointOpacity;\nvarying vec3 vPointColor;\n'
         : '';
-      const opacityVertAssign = usePointOpacity ? '\tvPointOpacity = aOpacity;\n' : '';
+      const pointVertAssign = usePointOpacity
+        ? '\tvPointOpacity = aOpacity;\n\tvPointColor = aColor;\n'
+        : '';
       const vertexHeader = isGlow
         ? `
 varying vec2 vGuratUv;
-${opacityVertHeader}varying vec3 vGuratViewNormal;
+${pointVertHeader}varying vec3 vGuratViewNormal;
 varying vec3 vGuratViewPos;
 `
         : `
 varying vec2 vGuratUv;
-${opacityVertHeader}`;
+${pointVertHeader}`;
       const vertexAssign = isGlow
         ? `
 	vGuratUv = uv;
-${opacityVertAssign}	vGuratViewNormal = normalMatrix * normal;
+${pointVertAssign}	vGuratViewNormal = normalMatrix * normal;
 	vGuratViewPos = -mvPosition.xyz;
 `
         : `
 	vGuratUv = uv;
-${opacityVertAssign}`;
+${pointVertAssign}`;
 
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>\n${vertexHeader}`)
         .replace('#include <project_vertex>', `#include <project_vertex>\n${vertexAssign}`);
 
       const fragHeader = `${buildPatternHeaderGlsl(isGlow, usePointOpacity)}${isLit ? TOON_HEADER_GLSL : ''}`;
-      const opacityFragApply = usePointOpacity ? '\tdiffuseColor.a *= vPointOpacity;\n' : '';
+      const pointFragApply = usePointOpacity
+        ? `\tdiffuseColor.a *= vPointOpacity;\n\tvec3 guratVertexRgb = mix( vPointColor, uRefTintColor, uRefTintMix );\n\tdiffuseColor.rgb = mix( diffuseColor.rgb * vPointColor, guratVertexRgb, uPointColorReplace );\n`
+        : '';
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>\n${fragHeader}`)
         .replace(
           '#include <color_fragment>',
-          `#include <color_fragment>\n${opacityFragApply}${PATTERN_APPLY_GLSL}`,
+          `#include <color_fragment>\n${pointFragApply}${PATTERN_APPLY_GLSL}`,
         );
 
       if (isLit) {
@@ -384,7 +405,7 @@ ${opacityVertAssign}`;
     return material;
   }
 
-  updateMaterial(material: THREE.Material, config: StrokeMaterialConfig): void {
+  updateMaterial(material: THREE.Material, config: StrokeMaterialConfig, hasPointColor?: boolean): void {
     const stdOrBasic = material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
     if ('color' in stdOrBasic && stdOrBasic.color instanceof THREE.Color) {
       stdOrBasic.color.set(config.color);
@@ -407,7 +428,23 @@ ${opacityVertAssign}`;
       uniforms.uPatternAngle.value = finiteOr(config.patternAngle, 0);
       uniforms.uPatternContrast.value = clamp01(config.patternContrast);
       uniforms.uPatternScale.value = clampPatternScale(config.patternScale);
+      if (hasPointColor !== undefined) {
+        uniforms.uPointColorReplace.value = hasPointColor ? 1 : 0;
+        material.userData.guratHasPointColor = hasPointColor;
+      } else if (config.gradientEndColor !== undefined) {
+        const enabled = Boolean(config.gradientEndColor);
+        uniforms.uPointColorReplace.value = enabled ? 1 : 0;
+        material.userData.guratHasPointColor = enabled;
+      }
     }
+  }
+
+  setPointColorMode(material: THREE.Material, enabled: boolean): void {
+    const uniforms = material.userData.guratUniforms as GuratMaterialUniforms | undefined;
+    if (uniforms) {
+      uniforms.uPointColorReplace.value = enabled ? 1 : 0;
+    }
+    material.userData.guratHasPointColor = enabled;
   }
 
   applyRenderModifiers(
@@ -426,6 +463,11 @@ ${opacityVertAssign}`;
       if (refTinted) {
         stdOrBasic.color.lerp(REF_TINT_COLOR, REF_TINT_MIX);
       }
+    }
+
+    const uniforms = material.userData.guratUniforms as GuratMaterialUniforms | undefined;
+    if (uniforms) {
+      uniforms.uRefTintMix.value = refTinted ? REF_TINT_MIX : 0;
     }
 
     const mode = (material.userData.guratMode as MaterialMode | undefined) ?? 'shaded';

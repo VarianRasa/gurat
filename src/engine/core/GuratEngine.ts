@@ -9,6 +9,7 @@ import { BrushTextureFactory } from '../brushes/BrushTextureFactory';
 import {
   DynamicStrokeBuffer,
   buildStrokeGeometry,
+  hasBrushColorDynamics,
 } from '../brushes/StrokeGeometryBuilder';
 import { StrokeMaterialFactory } from '../brushes/StrokeMaterialFactory';
 import {
@@ -997,6 +998,7 @@ export class GuratEngine {
     this.brushOpacity = preset.defaultOpacity;
     this.material.mode = preset.defaultMaterialMode;
     this.material.opacity = preset.defaultOpacity;
+    brushRegistry.recordRecent(preset.id);
     this.emitSnapshot();
   }
 
@@ -4753,11 +4755,13 @@ export class GuratEngine {
       }
     }
 
+    const previewHasPointColor = hasBrushColorDynamics(previewStroke.material, preset);
     this.primaryPreviewMat = this.syncMaterialInstance(
       this.primaryPreviewMat,
       previewStroke.material,
       preset.grainTextureId,
       preset.customTipDataUrl,
+      previewHasPointColor,
     );
     this.primaryPreviewMesh.material = this.primaryPreviewMat;
     this.primaryPreviewBuffer.update(previewStroke, preset);
@@ -4771,6 +4775,7 @@ export class GuratEngine {
         mirrored.material,
         preset.grainTextureId,
         preset.customTipDataUrl,
+        hasBrushColorDynamics(mirrored.material, preset),
       );
       this.mirrorPreviewMesh.material = this.mirrorPreviewMat;
       this.mirrorPreviewBuffer.update(mirrored, preset);
@@ -5267,6 +5272,8 @@ export class GuratEngine {
       cloned.material,
       preset.grainTextureId,
       preset.customTipDataUrl,
+      true,
+      Boolean(geometry.userData.guratHasPointColor),
     );
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = cloned.id;
@@ -5327,6 +5334,7 @@ export class GuratEngine {
       cloned.material,
       preset.grainTextureId,
       preset.customTipDataUrl,
+      Boolean(nextGeo.userData.guratHasPointColor),
     );
 
     const targetParent =
@@ -5547,17 +5555,24 @@ export class GuratEngine {
     config: StrokeMaterialConfig,
     grainId: GrainTextureId,
     customTipDataUrl?: string,
+    hasPointColor?: boolean,
   ): THREE.Material {
     if (
       current.userData.guratMode !== config.mode ||
       current.userData.guratGrainId !== grainId ||
       current.userData.guratCustomTipDataUrl !== customTipDataUrl
     ) {
-      const next = this.materialFactory.createMaterial(config, grainId, customTipDataUrl);
+      const next = this.materialFactory.createMaterial(
+        config,
+        grainId,
+        customTipDataUrl,
+        true,
+        hasPointColor,
+      );
       this.materialFactory.releaseMaterial(current);
       return next;
     }
-    this.materialFactory.updateMaterial(current, config);
+    this.materialFactory.updateMaterial(current, config, hasPointColor);
     return current;
   }
 

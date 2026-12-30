@@ -11,6 +11,9 @@ const STAMP_TEXTURES: ReadonlySet<GrainTextureId> = new Set<GrainTextureId>([
   'leaf',
   'spray',
   'dot',
+  'petal',
+  'bubble',
+  'sparkle',
 ]);
 
 const GRAIN_SEEDS: Readonly<Record<GrainTextureId, number>> = {
@@ -30,6 +33,30 @@ const GRAIN_SEEDS: Readonly<Record<GrainTextureId, number>> = {
   hatch: 1433,
   fur: 1543,
   cloud: 1657,
+  crosshatch: 1759,
+  sumi: 1861,
+  'oil-bristle': 1973,
+  'palette-knife': 2081,
+  'felt-tip': 2179,
+  airbrush: 2287,
+  conte: 2393,
+  crayon: 2477,
+  woodcut: 2591,
+  halftone: 2699,
+  linen: 2797,
+  bark: 2903,
+  grass: 3001,
+  petal: 3109,
+  bubble: 3209,
+  sparkle: 3313,
+  chain: 3413,
+  stitch: 3527,
+  scale: 3631,
+  lace: 3733,
+  brick: 3847,
+  foam: 3947,
+  smoke: 4057,
+  glitch: 4159,
 };
 
 function createMulberry32(seed: number): () => number {
@@ -538,6 +565,455 @@ function fillCloud(data: Uint8Array, size: number, seed: number): void {
   }
 }
 
+function fillCrosshatch(data: Uint8Array, size: number, seed: number): void {
+  const freqA = 9;
+  const freqB = 9;
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const outerFade = smoothstep(0.02, 0.14, Math.min(v, 1 - v));
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const wobble = (periodicValueNoise(u, v, 4, 8, seed + 17, true) - 0.5) * 0.16;
+      const p1 = (u + v + wobble) * freqA;
+      const p2 = (u - v + 2 + wobble * 0.8) * freqB;
+      const d1 = Math.abs(p1 - Math.floor(p1) - 0.5);
+      const d2 = Math.abs(p2 - Math.floor(p2) - 0.5);
+      const s1 = 1 - smoothstep(0.11, 0.21, d1);
+      const s2 = (1 - smoothstep(0.1, 0.2, d2)) * 0.82;
+      const tooth = 0.28 + 0.72 * periodicFbm(u, v, 8, 12, 2, seed + 43, true);
+      const alpha = outerFade * Math.max(0.24, Math.max(s1, s2)) * tooth;
+      writeAlphaPixel(data, y * size + x, Math.min(0.98, alpha));
+    }
+  }
+}
+
+function fillSumi(data: Uint8Array, size: number, seed: number): void {
+  const rng = createMulberry32(seed);
+  const fibers = new Float32Array(22);
+  for (let i = 0; i < fibers.length; i++) fibers[i] = 0.45 + 0.55 * rng();
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const edgeDist = Math.min(v, 1 - v);
+    const fIdx = Math.min(fibers.length - 1, Math.floor(v * fibers.length));
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const warp = (periodicFbm(u, v, 3, 6, 3, seed + 13, false) - 0.5) * 0.12;
+      const edge = smoothstep(0.02, 0.22, edgeDist + warp);
+      const dryBreak = periodicFbm(u, v, 4, 18, 3, seed + 57, false);
+      const inkPool = 0.46 + 0.42 * periodicFbm(u, v, 3, 5, 3, seed + 91, false);
+      const alpha = edge * Math.min(1, inkPool * (0.62 + 0.38 * fibers[fIdx] * dryBreak));
+      writeAlphaPixel(data, y * size + x, alpha);
+    }
+  }
+}
+
+function fillOilBristle(data: Uint8Array, size: number, seed: number): void {
+  const rng = createMulberry32(seed);
+  const count = 20;
+  const heights = new Float32Array(count);
+  for (let i = 0; i < count; i++) heights[i] = 0.55 + 0.45 * rng();
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const edge = smoothstep(0.02, 0.14, Math.min(v, 1 - v));
+    const sp = v * count;
+    const idx = Math.min(count - 1, Math.floor(sp));
+    const local = sp - Math.floor(sp);
+    const ridge = 1 - Math.abs(local * 2 - 1);
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const drag = periodicFbm(u, v, 3, 14, 3, seed + 31, true);
+      const body = 0.42 + 0.58 * smoothstep(0.08, 0.72, ridge) * heights[idx];
+      const alpha = edge * Math.min(1, body * (0.72 + 0.28 * drag));
+      writeAlphaPixel(data, y * size + x, alpha);
+    }
+  }
+}
+
+function fillPaletteKnife(data: Uint8Array, size: number, seed: number): void {
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const edge = smoothstep(0.01, 0.08, Math.min(v, 1 - v));
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const scrape = periodicValueNoise(u, v, 2, 34, seed + 19, true);
+      const band = periodicFbm(u, v, 3, 10, 3, seed + 67, true);
+      const chatter = Math.sin(u * Math.PI * 2 * 6 + band * 4) * 0.5 + 0.5;
+      const thickness = 0.62 + 0.28 * scrape + 0.16 * chatter * band;
+      writeAlphaPixel(data, y * size + x, edge * Math.min(1, thickness));
+    }
+  }
+}
+
+function fillFeltTip(data: Uint8Array, size: number, seed: number): void {
+  const rng = createMulberry32(seed);
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const edge = smoothstep(0.03, 0.16, Math.min(v, 1 - v));
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const micro = rng();
+      const bleed = periodicFbm(u, v, 6, 12, 2, seed + 29, true);
+      const core = 0.78 + 0.18 * bleed + 0.04 * micro;
+      writeAlphaPixel(data, y * size + x, edge * Math.min(0.98, core));
+    }
+  }
+}
+
+function fillAirbrush(data: Uint8Array, size: number, seed: number): void {
+  const rng = createMulberry32(seed);
+  for (let y = 0; y < size; y++) {
+    const dy = ((y + 0.5) / size - 0.5) * 2;
+    const gauss = Math.exp(-dy * dy * 2.9);
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const mist = periodicFbm(u, (y + 0.5) / size, 6, 6, 2, seed + 41, false);
+      const speck = 0.88 + 0.12 * rng();
+      const alpha = gauss * (0.72 + 0.28 * mist) * speck;
+      writeAlphaPixel(data, y * size + x, alpha);
+    }
+  }
+}
+
+function fillConte(data: Uint8Array, size: number, seed: number): void {
+  const rng = createMulberry32(seed);
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const edge = smoothstep(0.04, 0.2, Math.min(v, 1 - v));
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const weave = periodicFbm(u + v * 0.2, v, 14, 18, 3, seed + 23, true);
+      const wax = smoothstep(0.28, 0.74, weave * 0.82 + rng() * 0.18);
+      writeAlphaPixel(data, y * size + x, edge * (0.26 + 0.72 * wax));
+    }
+  }
+}
+
+function fillCrayon(data: Uint8Array, size: number, seed: number): void {
+  const rng = createMulberry32(seed);
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const edge = smoothstep(0.05, 0.22, Math.min(v, 1 - v));
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const tooth = periodicFbm(u, v, 18, 22, 3, seed + 37, true);
+      const streak = periodicValueNoise(u, v, 4, 24, seed + 73, true);
+      const chunk = smoothstep(0.32, 0.64, tooth * 0.65 + streak * 0.2 + rng() * 0.15);
+      writeAlphaPixel(data, y * size + x, edge * (0.2 + 0.78 * chunk));
+    }
+  }
+}
+
+function fillWoodcut(data: Uint8Array, size: number, seed: number): void {
+  const grooves = 12;
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const edge = smoothstep(0.02, 0.12, Math.min(v, 1 - v));
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const jitter = (periodicValueNoise(u, v, 6, 8, seed + 11, true) - 0.5) * 0.25;
+      const phase = (v * grooves + jitter + Math.sin(u * Math.PI * 2 * 2) * 0.2);
+      const bar = smoothstep(0.18, 0.34, Math.abs(phase - Math.floor(phase) - 0.5));
+      const cut = periodicFbm(u, v, 10, 4, 2, seed + 53, true);
+      writeAlphaPixel(data, y * size + x, edge * (0.24 + 0.74 * bar * (0.65 + 0.35 * cut)));
+    }
+  }
+}
+
+function fillHalftone(data: Uint8Array, size: number, seed: number): void {
+  const cells = 8;
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    for (let x = 0; x < size; x++) {
+      const u = (x + 0.5) / size;
+      const row = Math.floor(v * cells);
+      const su = u * cells + (row % 2 === 1 ? 0.5 : 0);
+      const sv = v * cells;
+      const fu = su - Math.floor(su) - 0.5;
+      const fv = sv - Math.floor(sv) - 0.5;
+      const d = Math.hypot(fu, fv);
+      const mod = 0.27 + 0.08 * periodicValueNoise(u, v, 4, 4, seed + 7, true);
+      const dot = 1 - smoothstep(mod - 0.06, mod + 0.04, d);
+      writeAlphaPixel(data, y * size + x, 0.16 + 0.84 * dot);
+    }
+  }
+}
+
+function fillLinen(data: Uint8Array, size: number, seed: number): void {
+  const threads = 16;
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    for (let x = 0; x < size; x++) {
+      const u = (x + 0.5) / size;
+      const warp = Math.abs(Math.sin(u * Math.PI * threads));
+      const weft = Math.abs(Math.sin(v * Math.PI * threads));
+      const checker = ((Math.floor(u * threads) + Math.floor(v * threads)) & 1) === 0;
+      const weave = checker ? warp * 0.85 + weft * 0.35 : weft * 0.85 + warp * 0.35;
+      const tooth = 0.8 + 0.2 * periodicValueNoise(u, v, 8, 8, seed + 19, true);
+      writeAlphaPixel(data, y * size + x, (0.34 + 0.62 * Math.min(1, weave)) * tooth);
+    }
+  }
+}
+
+function fillBark(data: Uint8Array, size: number, seed: number): void {
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const ridge = periodicFbm(u, v, 4, 16, 4, seed + 13, true);
+      const fissure = Math.abs(Math.sin((v * 8 + ridge * 2.1) * Math.PI));
+      const crust = smoothstep(0.18, 0.72, fissure * 0.65 + ridge * 0.5);
+      writeAlphaPixel(data, y * size + x, 0.34 + 0.64 * crust);
+    }
+  }
+}
+
+function fillGrass(data: Uint8Array, size: number, seed: number): void {
+  const rng = createMulberry32(seed);
+  const blades = 24;
+  const lens = new Float32Array(blades);
+  const leans = new Float32Array(blades);
+  for (let i = 0; i < blades; i++) {
+    lens[i] = 0.55 + 0.45 * rng();
+    leans[i] = (rng() - 0.5) * 0.25;
+  }
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const edge = smoothstep(0.02, 0.16, Math.min(v, 1 - v));
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const shiftedV = ((v + Math.sin(u * Math.PI * 2 * 2) * 0.04) % 1 + 1) % 1;
+      const pos = shiftedV * blades;
+      const idx = Math.min(blades - 1, Math.floor(pos));
+      const f = pos - Math.floor(pos);
+      const center = 0.5 + leans[idx] * Math.sin(u * Math.PI * 2);
+      const blade = 1 - smoothstep(0.18, 0.46, Math.abs(f - center));
+      const tuft = 0.5 + 0.5 * Math.sin(u * Math.PI * 2 * 3 + idx * 0.9);
+      const alpha = edge * Math.max(0.22, blade * lens[idx] * (0.55 + 0.45 * tuft));
+      writeAlphaPixel(data, y * size + x, alpha);
+    }
+  }
+}
+
+function fillPetal(data: Uint8Array, size: number, seed: number): void {
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    for (let x = 0; x < size; x++) {
+      const u = (x + 0.5) / size;
+      const t = (u - 0.12) / 0.76;
+      if (t <= 0 || t >= 1) {
+        writeAlphaPixel(data, y * size + x, 0);
+        continue;
+      }
+      const notch = t > 0.78 ? Math.sin(((t - 0.78) / 0.22) * Math.PI) * 0.06 : 0;
+      const hw = Math.pow(Math.sin(t * Math.PI), 0.78) * (0.14 + 0.22 * t);
+      const dy = Math.abs(v - 0.5);
+      const edge = 1 - smoothstep(hw - 0.03, hw + 0.02, dy);
+      const tipCut = 1 - smoothstep(0.92 - notch, 1.0 - notch * 0.5, t);
+      const vein = 0.85 + 0.15 * periodicValueNoise(u, v, 8, 12, seed + 17);
+      writeAlphaPixel(data, y * size + x, edge * tipCut * vein);
+    }
+  }
+}
+
+function fillBubble(data: Uint8Array, size: number): void {
+  for (let y = 0; y < size; y++) {
+    const dy = (y + 0.5) / size - 0.5;
+    for (let x = 0; x < size; x++) {
+      const dx = (x + 0.5) / size - 0.5;
+      const dist = Math.hypot(dx, dy);
+      const outer = 1 - smoothstep(0.36, 0.41, dist);
+      const innerBody = (1 - smoothstep(0.0, 0.37, dist)) * 0.28;
+      const rim = smoothstep(0.29, 0.36, dist) * outer * 0.92;
+      const specD = Math.hypot(dx + 0.13, dy + 0.14);
+      const spec = (1 - smoothstep(0.04, 0.11, specD)) * 0.88;
+      writeAlphaPixel(data, y * size + x, outer * Math.min(1, Math.max(innerBody + rim, spec)));
+    }
+  }
+}
+
+function fillSparkle(data: Uint8Array, size: number): void {
+  for (let y = 0; y < size; y++) {
+    const dy = (y + 0.5) / size - 0.5;
+    for (let x = 0; x < size; x++) {
+      const dx = (x + 0.5) / size - 0.5;
+      const dist = Math.hypot(dx, dy);
+      const border = 1 - smoothstep(0.39, 0.45, dist);
+      const mainRay = Math.exp(-Math.abs(dx) * 26) * Math.exp(-Math.abs(dy) * 5.2);
+      const crossRay = Math.exp(-Math.abs(dy) * 26) * Math.exp(-Math.abs(dx) * 5.2);
+      const diagA = (dx + dy) * 0.7071;
+      const diagB = (dx - dy) * 0.7071;
+      const secRay =
+        (Math.exp(-Math.abs(diagA) * 34) * Math.exp(-Math.abs(diagB) * 10) +
+          Math.exp(-Math.abs(diagB) * 34) * Math.exp(-Math.abs(diagA) * 10)) *
+        0.48;
+      const core = Math.exp(-dist * dist * 55);
+      writeAlphaPixel(data, y * size + x, border * Math.min(1, core + mainRay + crossRay + secRay));
+    }
+  }
+}
+
+function fillChain(data: Uint8Array, size: number, seed: number): void {
+  const links = 3;
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size - 0.5;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const lu = ((u * links) % 1) - 0.5;
+      const ringD = Math.abs(Math.hypot(lu * 1.15, v * 1.95) - 0.42);
+      const oval = 1 - smoothstep(0.11, 0.17, ringD);
+      const bar = (1 - smoothstep(0.06, 0.11, Math.abs(v))) * smoothstep(0.14, 0.25, Math.abs(lu));
+      const patina = 0.85 + 0.15 * periodicValueNoise(u, y / size, 6, 8, seed + 5, true);
+      writeAlphaPixel(data, y * size + x, Math.max(0.16, Math.max(oval, bar)) * patina);
+    }
+  }
+}
+
+function fillStitch(data: Uint8Array, size: number, seed: number): void {
+  const stitches = 4;
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size - 0.5;
+    const absV = Math.abs(v);
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const lu = (u * stitches) % 1;
+      const dash = (1 - smoothstep(0.16, 0.24, absV)) * (1 - smoothstep(0.56, 0.68, lu));
+      const seamLine = (1 - smoothstep(0.03, 0.08, absV)) * 0.32;
+      const twist = 0.88 + 0.12 * periodicValueNoise(u, y / size, 12, 8, seed + 29, true);
+      writeAlphaPixel(data, y * size + x, Math.max(dash, seamLine) * twist);
+    }
+  }
+}
+
+function fillScale(data: Uint8Array, size: number, seed: number): void {
+  const cols = 4;
+  const rows = 4;
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const row = Math.floor(v * rows);
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const su = u * cols + (row % 2 === 1 ? 0.5 : 0);
+      const fu = su - Math.floor(su) - 0.5;
+      const fv = (v * rows - row) - 0.12;
+      const d = Math.hypot(fu * 1.1, fv * 1.05);
+      const rim = smoothstep(0.42, 0.52, d) * (1 - smoothstep(0.52, 0.62, d));
+      const body = 0.42 + 0.48 * (1 - smoothstep(0.0, 0.56, d));
+      const gleam = 0.88 + 0.12 * periodicValueNoise(u, v, 8, 8, seed + 13, true);
+      writeAlphaPixel(data, y * size + x, Math.min(1, (body + rim * 0.28) * gleam));
+    }
+  }
+}
+
+function fillLace(data: Uint8Array, size: number, seed: number): void {
+  const scallops = 4;
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const lu = ((u * scallops) % 1) - 0.5;
+      const dEdge = Math.hypot(lu, v - 0.5);
+      const eyelet = smoothstep(0.14, 0.2, dEdge);
+      const outer = 1 - smoothstep(0.36, 0.44, Math.abs(v - 0.5) - Math.cos(lu * Math.PI * 2) * 0.08);
+      const ring = 1 - smoothstep(0.04, 0.09, Math.abs(dEdge - 0.26));
+      const mesh = 0.26 + 0.35 * Math.abs(Math.sin(u * Math.PI * 20) * Math.sin(v * Math.PI * 16));
+      const tex = 0.85 + 0.15 * periodicValueNoise(u, v, 10, 10, seed + 47, true);
+      const tulleFloor = 0.14;
+      writeAlphaPixel(
+        data,
+        y * size + x,
+        outer * Math.min(1, Math.max(tulleFloor, Math.max(mesh * eyelet, ring) * tex)),
+      );
+    }
+  }
+}
+
+function fillBrick(data: Uint8Array, size: number, seed: number): void {
+  const cols = 3;
+  const rows = 4;
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    const r = Math.floor(v * rows);
+    const fv = v * rows - r;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const su = u * cols + (r % 2 === 1 ? 0.5 : 0);
+      const fu = su - Math.floor(su);
+      const mortarX = smoothstep(0.04, 0.1, Math.min(fu, 1 - fu));
+      const mortarY = smoothstep(0.05, 0.12, Math.min(fv, 1 - fv));
+      const brick = mortarX * mortarY;
+      const grain = 0.82 + 0.18 * periodicFbm(u, v, 12, 12, 2, seed + 19, true);
+      writeAlphaPixel(data, y * size + x, (0.28 + 0.72 * brick) * grain);
+    }
+  }
+}
+
+function fillFoam(data: Uint8Array, size: number, seed: number): void {
+  const rng = createMulberry32(seed);
+  const cells: Array<{ u: number; v: number; r: number }> = [];
+  for (let i = 0; i < 42; i++) {
+    cells.push({ u: rng(), v: rng(), r: 0.05 + rng() * 0.11 });
+  }
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    for (let x = 0; x < size; x++) {
+      const u = (x + 0.5) / size;
+      let alpha = 0.88;
+      for (let i = 0; i < cells.length; i++) {
+        const c = cells[i];
+        let du = Math.abs(u - c.u);
+        let dv = Math.abs(v - c.v);
+        if (du > 0.5) du = 1 - du;
+        if (dv > 0.5) dv = 1 - dv;
+        const d = Math.hypot(du, dv);
+        if (d < c.r) {
+          const hollow = 1 - smoothstep(c.r * 0.55, c.r, d);
+          alpha -= hollow * 0.62;
+        }
+      }
+      const shimmer = 0.86 + 0.14 * periodicFbm(u, v, 8, 8, 2, seed + 71, true);
+      writeAlphaPixel(data, y * size + x, Math.max(0.2, Math.min(1, alpha * shimmer)));
+    }
+  }
+}
+
+function fillSmoke(data: Uint8Array, size: number, seed: number): void {
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const edgeDist = Math.min(v, 1 - v);
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const w1 = periodicFbm(u, v, 3, 4, 4, seed + 17, false);
+      const w2 = periodicFbm(u + w1 * 0.28, v + (w1 - 0.5) * 0.22, 5, 6, 3, seed + 61, false);
+      const edge = smoothstep(0.02, 0.26, edgeDist + (w1 - 0.5) * 0.14);
+      const density = 0.36 + 0.58 * w2;
+      writeAlphaPixel(data, y * size + x, edge * Math.min(0.95, density));
+    }
+  }
+}
+
+function fillGlitch(data: Uint8Array, size: number, seed: number): void {
+  const rng = createMulberry32(seed);
+  const bands = 16;
+  const bandStrength = new Float32Array(bands);
+  const bandShift = new Float32Array(bands);
+  for (let i = 0; i < bands; i++) {
+    bandStrength[i] = 0.4 + 0.6 * rng();
+    bandShift[i] = rng();
+  }
+  for (let y = 0; y < size; y++) {
+    const v = (y + 0.5) / size;
+    const bIdx = Math.min(bands - 1, Math.floor(v * bands));
+    const scanline = (y & 1) === 0 ? 1 : 0.62;
+    for (let x = 0; x < size; x++) {
+      const u = (x / size + bandShift[bIdx]) % 1;
+      const block = periodicValueNoise(u, v, 8, bands, seed + 23, true);
+      const bar = smoothstep(0.24, 0.6, block);
+      const alpha = (0.3 + 0.7 * bar) * bandStrength[bIdx] * scanline;
+      writeAlphaPixel(data, y * size + x, alpha);
+    }
+  }
+}
+
 export function isValidCustomTipDataUrl(dataUrl: string): boolean {
   return (
     typeof dataUrl === 'string' &&
@@ -614,6 +1090,78 @@ export class BrushTextureFactory {
         break;
       case 'cloud':
         fillCloud(data, size, seed);
+        break;
+      case 'crosshatch':
+        fillCrosshatch(data, size, seed);
+        break;
+      case 'sumi':
+        fillSumi(data, size, seed);
+        break;
+      case 'oil-bristle':
+        fillOilBristle(data, size, seed);
+        break;
+      case 'palette-knife':
+        fillPaletteKnife(data, size, seed);
+        break;
+      case 'felt-tip':
+        fillFeltTip(data, size, seed);
+        break;
+      case 'airbrush':
+        fillAirbrush(data, size, seed);
+        break;
+      case 'conte':
+        fillConte(data, size, seed);
+        break;
+      case 'crayon':
+        fillCrayon(data, size, seed);
+        break;
+      case 'woodcut':
+        fillWoodcut(data, size, seed);
+        break;
+      case 'halftone':
+        fillHalftone(data, size, seed);
+        break;
+      case 'linen':
+        fillLinen(data, size, seed);
+        break;
+      case 'bark':
+        fillBark(data, size, seed);
+        break;
+      case 'grass':
+        fillGrass(data, size, seed);
+        break;
+      case 'petal':
+        fillPetal(data, size, seed);
+        break;
+      case 'bubble':
+        fillBubble(data, size);
+        break;
+      case 'sparkle':
+        fillSparkle(data, size);
+        break;
+      case 'chain':
+        fillChain(data, size, seed);
+        break;
+      case 'stitch':
+        fillStitch(data, size, seed);
+        break;
+      case 'scale':
+        fillScale(data, size, seed);
+        break;
+      case 'lace':
+        fillLace(data, size, seed);
+        break;
+      case 'brick':
+        fillBrick(data, size, seed);
+        break;
+      case 'foam':
+        fillFoam(data, size, seed);
+        break;
+      case 'smoke':
+        fillSmoke(data, size, seed);
+        break;
+      case 'glitch':
+        fillGlitch(data, size, seed);
         break;
     }
 

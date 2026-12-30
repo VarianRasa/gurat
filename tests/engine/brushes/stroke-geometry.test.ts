@@ -115,12 +115,11 @@ function assertValidGeometry(
 const FOUR_BUILDERS = ['tapered-ink', 'round-paint', 'soft-charcoal', 'foliage-leaves'] as const;
 
 describe('BrushPresets', () => {
-  it('defines 48 unique presets spanning all 7 built-in categories and all 4 builders', () => {
-    expect(BRUSH_PRESETS.length).toBeGreaterThanOrEqual(48);
-    expect(BRUSH_PRESETS.length).toBe(48);
+  it('defines 640+ unique presets spanning all 7 built-in categories and all 8 builders', () => {
+    expect(BRUSH_PRESETS.length).toBeGreaterThanOrEqual(640);
 
     const ids = BRUSH_PRESETS.map((p) => p.id);
-    expect(new Set(ids).size).toBe(48);
+    expect(new Set(ids).size).toBe(BRUSH_PRESETS.length);
 
     const categories = new Set<BrushCategory>(BRUSH_PRESETS.map((p) => p.category));
     expect(categories).toEqual(
@@ -129,7 +128,16 @@ describe('BrushPresets', () => {
 
     const builders = new Set<BrushGeometryKind>(BRUSH_PRESETS.map((p) => p.builder));
     expect(builders).toEqual(
-      new Set<BrushGeometryKind>(['ribbon', 'tube', 'textured-ribbon', 'scatter']),
+      new Set<BrushGeometryKind>([
+        'ribbon',
+        'tube',
+        'textured-ribbon',
+        'scatter',
+        'multi-bristle',
+        'chain-stamp',
+        'bevel-ribbon',
+        'volumetric-cluster',
+      ]),
     );
 
     const requiredIds = [
@@ -281,7 +289,7 @@ describe('StrokeGeometryBuilder', () => {
     }
   });
 
-  it('builds valid geometry for every single one of the 18 presets', () => {
+  it('builds valid geometry for every single built-in preset', () => {
     const pts = makeSCurvePoints(12);
     for (const preset of BRUSH_PRESETS) {
       const geom = buildStrokeGeometry(makeStroke(`preset-${preset.id}`, preset.id, pts, preset.defaultSize), preset);
@@ -289,7 +297,7 @@ describe('StrokeGeometryBuilder', () => {
       assertOutwardWinding(geom);
       geom.dispose();
     }
-  });
+  }, 30_000);
 
   it('produces outward-facing normals on tubes and rounded end caps', () => {
     const pts = [

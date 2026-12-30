@@ -11,6 +11,96 @@ const SURFACE_BIAS = 0.002;
 const MAX_SCATTER_STAMPS = 4000;
 const DISC_SEGMENTS = 12;
 const CAP_RINGS = 3;
+const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
+const WHITE_RGB: readonly [number, number, number] = [1, 1, 1];
+
+interface ColorSampler {
+  readonly active: boolean;
+  sample(t: number, jitterSeed?: number): readonly [number, number, number];
+}
+
+function clampRange(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
+}
+
+function signedHashUnit(seed: number): number {
+  let h = Math.imul(seed ^ 0x9e3779b9, 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return (((h ^ (h >>> 16)) >>> 0) / 4294967296) * 2 - 1;
+}
+
+function createColorSampler(stroke: StrokeData, preset: BrushPreset): ColorSampler {
+  const endHexRaw =
+    typeof stroke.material.gradientEndColor === 'string' && stroke.material.gradientEndColor.trim()
+      ? stroke.material.gradientEndColor.trim()
+      : typeof preset.gradientEndColor === 'string' && preset.gradientEndColor.trim()
+        ? preset.gradientEndColor.trim()
+        : undefined;
+  const hasGradient = Boolean(endHexRaw && HEX_COLOR_RE.test(endHexRaw));
+  const hueJitter = clampRange(preset.hueJitter ?? 0, 0, 0.5);
+  const satJitter = clampRange(preset.saturationJitter ?? 0, 0, 0.5);
+  const lightJitter = clampRange(preset.lightnessJitter ?? 0, 0, 0.4);
+  const hasJitter = hueJitter > 1e-5 || satJitter > 1e-5 || lightJitter > 1e-5;
+
+  if (!hasGradient && !hasJitter) {
+    return { active: false, sample: () => WHITE_RGB };
+  }
+
+  const startColor = new THREE.Color(
+    HEX_COLOR_RE.test(stroke.material.color) ? stroke.material.color : '#1e293b',
+  );
+  const endColor = hasGradient ? new THREE.Color(endHexRaw!) : null;
+  const work = new THREE.Color();
+  const baseSeed = hashStringFNV1a(stroke.id || 'gurat-color-seed');
+  const hsl = { h: 0, s: 0, l: 0 };
+
+  return {
+    active: true,
+    sample(t: number, jitterSeed = 0): readonly [number, number, number] {
+      const clampedT = clampRange(t, 0, 1);
+      work.copy(startColor);
+      if (endColor) {
+        work.lerp(endColor, clampedT);
+      }
+      if (hasJitter) {
+        const s0 = (baseSeed + Math.imul(jitterSeed + 1, 73856093)) >>> 0;
+        const dH = hueJitter > 1e-5 ? signedHashUnit(s0) * hueJitter : 0;
+        const dS = satJitter > 1e-5 ? signedHashUnit(s0 ^ 0x27d4eb2d) * satJitter : 0;
+        const dL = lightJitter > 1e-5 ? signedHashUnit(s0 ^ 0x165667b1) * lightJitter : 0;
+        work.getHSL(hsl);
+        const h = ((hsl.h + dH) % 1 + 1) % 1;
+        const s = clampRange(hsl.s + dS, 0, 1);
+        const l = clampRange(hsl.l + dL, 0.02, 0.98);
+        work.setHSL(h, s, l);
+      }
+      return [
+        Number.isFinite(work.r) ? Math.max(0, work.r) : 1,
+        Number.isFinite(work.g) ? Math.max(0, work.g) : 1,
+        Number.isFinite(work.b) ? Math.max(0, work.b) : 1,
+      ];
+    },
+  };
+}
+
+export function hasBrushColorDynamics(
+  material: StrokeData['material'],
+  preset: BrushPreset,
+): boolean {
+  const endHexRaw =
+    typeof material.gradientEndColor === 'string' && material.gradientEndColor.trim()
+      ? material.gradientEndColor.trim()
+      : typeof preset.gradientEndColor === 'string' && preset.gradientEndColor.trim()
+        ? preset.gradientEndColor.trim()
+        : undefined;
+  if (endHexRaw && HEX_COLOR_RE.test(endHexRaw)) return true;
+  if ((preset.hueJitter ?? 0) > 1e-5) return true;
+  if ((preset.saturationJitter ?? 0) > 1e-5) return true;
+  if ((preset.lightnessJitter ?? 0) > 1e-5) return true;
+  return false;
+}
 
 interface GeometrySink {
   vertexCount: number;
@@ -25,6 +115,9 @@ interface GeometrySink {
     u: number,
     v: number,
     opacity?: number,
+    r?: number,
+    g?: number,
+    b?: number,
   ): number;
   pushTriangle(a: number, b: number, c: number): void;
 }
@@ -34,6 +127,7 @@ class GrowableGeometrySink implements GeometrySink {
   normals: Float32Array;
   uvs: Float32Array;
   opacities: Float32Array;
+  colors: Float32Array;
   indices: Uint32Array;
   vertexCount = 0;
   indexCount = 0;
@@ -46,6 +140,8 @@ class GrowableGeometrySink implements GeometrySink {
     this.normals = new Float32Array(vCap * 3);
     this.uvs = new Float32Array(vCap * 2);
     this.opacities = new Float32Array(vCap);
+    this.colors = new Float32Array(vCap * 3);
+    this.colors.fill(1);
     this.indices = new Uint32Array(iCap);
   }
 
@@ -65,6 +161,9 @@ class GrowableGeometrySink implements GeometrySink {
     u: number,
     v: number,
     opacity = 1,
+    r = 1,
+    g = 1,
+    b = 1,
   ): number {
     const idx = this.vertexCount;
     if (idx * 3 + 3 > this.positions.length) {
@@ -81,6 +180,9 @@ class GrowableGeometrySink implements GeometrySink {
     this.uvs[p2] = u;
     this.uvs[p2 + 1] = v;
     this.opacities[idx] = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 1;
+    this.colors[p3] = Number.isFinite(r) ? Math.max(0, r) : 1;
+    this.colors[p3 + 1] = Number.isFinite(g) ? Math.max(0, g) : 1;
+    this.colors[p3 + 2] = Number.isFinite(b) ? Math.max(0, b) : 1;
     this.vertexCount = idx + 1;
     return idx;
   }
@@ -112,6 +214,11 @@ class GrowableGeometrySink implements GeometrySink {
     const nextOpacity = new Float32Array(newCapacity);
     nextOpacity.set(this.opacities);
     this.opacities = nextOpacity;
+
+    const nextColors = new Float32Array(newCapacity * 3);
+    nextColors.fill(1);
+    nextColors.set(this.colors);
+    this.colors = nextColors;
 
     this.resized = true;
   }
@@ -187,6 +294,7 @@ function emitDabDisc(
   guideNormal: THREE.Vector3,
   radiusScale = 1,
   opacity = 1,
+  rgb: readonly [number, number, number] = WHITE_RGB,
 ): void {
   const r = Math.max(1e-4, frame.radius * radiusScale);
   const n = guideNormal;
@@ -202,7 +310,7 @@ function emitDabDisc(
   const cy = frame.position.y + n.y * SURFACE_BIAS;
   const cz = frame.position.z + n.z * SURFACE_BIAS;
 
-  const centerIdx = sink.pushVertex(cx, cy, cz, n.x, n.y, n.z, 0.5, 0.5, opacity);
+  const centerIdx = sink.pushVertex(cx, cy, cz, n.x, n.y, n.z, 0.5, 0.5, opacity, rgb[0], rgb[1], rgb[2]);
   const ringIndices: number[] = [];
   for (let s = 0; s <= DISC_SEGMENTS; s++) {
     const theta = (s / DISC_SEGMENTS) * Math.PI * 2;
@@ -212,7 +320,7 @@ function emitDabDisc(
     const py = cy + (uAxis.y * ct + vAxis.y * st) * r;
     const pz = cz + (uAxis.z * ct + vAxis.z * st) * r;
     ringIndices.push(
-      sink.pushVertex(px, py, pz, n.x, n.y, n.z, 0.5 + 0.5 * ct, 0.5 + 0.5 * st, opacity),
+      sink.pushVertex(px, py, pz, n.x, n.y, n.z, 0.5 + 0.5 * ct, 0.5 + 0.5 * st, opacity, rgb[0], rgb[1], rgb[2]),
     );
   }
 
@@ -227,6 +335,7 @@ function emitUvSphereDab(
   frame: TransportFrame,
   radialSegments: number,
   opacity = 1,
+  rgb: readonly [number, number, number] = WHITE_RGB,
 ): void {
   const segs = Math.max(6, radialSegments);
   const rings = Math.max(4, Math.floor(segs / 2));
@@ -256,7 +365,7 @@ function emitUvSphereDab(
       const uy = ny / nLen;
       const uz = nz / nLen;
 
-      sink.pushVertex(c.x + ux * r, c.y + uy * r, c.z + uz * r, ux, uy, uz, u, v, opacity);
+      sink.pushVertex(c.x + ux * r, c.y + uy * r, c.z + uz * r, ux, uy, uz, u, v, opacity, rgb[0], rgb[1], rgb[2]);
     }
   }
 
@@ -302,12 +411,13 @@ function emitRibbonHalfCap(
   uvScale: number,
   directionSign: -1 | 1,
   opacity = 1,
+  rgb: readonly [number, number, number] = WHITE_RGB,
 ): void {
   const n = guideNormal;
   const cx = frame.position.x + n.x * SURFACE_BIAS;
   const cy = frame.position.y + n.y * SURFACE_BIAS;
   const cz = frame.position.z + n.z * SURFACE_BIAS;
-  const centerIdx = sink.pushVertex(cx, cy, cz, n.x, n.y, n.z, uCoord, 0.5, opacity);
+  const centerIdx = sink.pushVertex(cx, cy, cz, n.x, n.y, n.z, uCoord, 0.5, opacity, rgb[0], rgb[1], rgb[2]);
 
   const capSegs = 5;
   const ring: number[] = [];
@@ -323,7 +433,7 @@ function emitRibbonHalfCap(
       cz + sideDir.z * cs * radius + frame.tangent.z * sn * radius * directionSign;
     const capU = uCoord + (directionSign * sn * radius) / uvScale;
     const vCoord = 0.5 + 0.5 * cs;
-    ring.push(sink.pushVertex(px, py, pz, n.x, n.y, n.z, capU, vCoord, opacity));
+    ring.push(sink.pushVertex(px, py, pz, n.x, n.y, n.z, capU, vCoord, opacity, rgb[0], rgb[1], rgb[2]));
   }
 
   for (let s = 0; s < capSegs; s++) {
@@ -345,11 +455,13 @@ function buildRibbon(
   baseRadius: number,
   widthColumns: 2 | 3,
   uvTileMultiplier: number,
+  colorSampler: ColorSampler,
 ): void {
   const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
   if (frames.length === 1) {
     const op = computePointOpacity(frames[0].pressure, 0.5, opacityInfluence, false);
-    emitDabDisc(sink, frames[0], guideNormals[0], 1, op);
+    const rgb = colorSampler.sample(0.5, 0);
+    emitDabDisc(sink, frames[0], guideNormals[0], 1, op, rgb);
     return;
   }
 
@@ -388,6 +500,7 @@ function buildRibbon(
     const w = widths[i];
     const u = f.arcLength / uvScale;
     const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+    const rgb = colorSampler.sample(f.t, i);
     const bx = f.position.x + n.x * SURFACE_BIAS;
     const by = f.position.y + n.y * SURFACE_BIAS;
     const bz = f.position.z + n.z * SURFACE_BIAS;
@@ -405,6 +518,9 @@ function buildRibbon(
         u,
         v,
         op,
+        rgb[0],
+        rgb[1],
+        rgb[2],
       );
     }
   }
@@ -425,9 +541,11 @@ function buildRibbon(
 
   // Add subtle rounded caps to prevent harsh rectangular stroke ends
   const startOp = computePointOpacity(frames[0].pressure, frames[0].t, opacityInfluence, true);
-  emitRibbonHalfCap(sink, frames[0], guideNormals[0], sides[0], widths[0], 0, uvScale, -1, startOp);
+  const startRgb = colorSampler.sample(frames[0].t, 0);
+  emitRibbonHalfCap(sink, frames[0], guideNormals[0], sides[0], widths[0], 0, uvScale, -1, startOp, startRgb);
   const last = frames.length - 1;
   const endOp = computePointOpacity(frames[last].pressure, frames[last].t, opacityInfluence, true);
+  const endRgb = colorSampler.sample(frames[last].t, last);
   emitRibbonHalfCap(
     sink,
     frames[last],
@@ -438,7 +556,49 @@ function buildRibbon(
     uvScale,
     1,
     endOp,
+    endRgb,
   );
+}
+
+function evalTubeProfilePoint(profile: TubeProfile, theta: number): [number, number] {
+  const ct = Math.cos(theta);
+  const st = Math.sin(theta);
+
+  if (profile === 'oval') {
+    return [ct, st * 0.52];
+  }
+
+  if (profile === 'square-bevel') {
+    const exp = 0.55;
+    return [Math.sign(ct) * Math.pow(Math.abs(ct), exp), Math.sign(st) * Math.pow(Math.abs(st), exp)];
+  }
+
+  if (profile === 'triangle') {
+    const twoPi = Math.PI * 2;
+    const normT = (((theta % twoPi) + twoPi) % twoPi) / twoPi;
+    const sector = Math.min(2, Math.floor(normT * 3));
+    const f = normT * 3 - sector;
+    const a0 = sector * (twoPi / 3);
+    const a1 = (sector + 1) * (twoPi / 3);
+    const tx = Math.cos(a0) + (Math.cos(a1) - Math.cos(a0)) * f;
+    const ty = Math.sin(a0) + (Math.sin(a1) - Math.sin(a0)) * f;
+    return [tx * 0.88 + ct * 0.12, ty * 0.88 + st * 0.12];
+  }
+
+  if (profile === 'star') {
+    const r = 0.72 + 0.28 * Math.cos(theta * 5);
+    return [ct * r, st * r];
+  }
+
+  if (profile === 'flat-extrude') {
+    const exp = 0.44;
+    return [
+      Math.sign(ct) * Math.pow(Math.abs(ct), exp),
+      Math.sign(st) * Math.pow(Math.abs(st), exp) * 0.28,
+    ];
+  }
+
+  return [ct, st];
 }
 
 function sampleTubeProfile(
@@ -462,12 +622,22 @@ function sampleTubeProfile(
     const exp = 0.55;
     const rx = Math.sign(ct) * Math.pow(Math.abs(ct), exp);
     const ry = Math.sign(st) * Math.pow(Math.abs(st), exp);
-    // Outward normal for superellipse |x|^p + |y|^p = 1 where p = 2/exp
     const p = 2 / exp;
     const nx = Math.sign(rx) * Math.pow(Math.abs(rx), p - 1);
     const ny = Math.sign(ry) * Math.pow(Math.abs(ry), p - 1);
     const len = Math.hypot(nx, ny) || 1;
     return { rx, ry, nx: nx / len, ny: ny / len };
+  }
+
+  if (profile === 'triangle' || profile === 'star' || profile === 'flat-extrude') {
+    const eps = 1e-3;
+    const [rx, ry] = evalTubeProfilePoint(profile, theta);
+    const [x0, y0] = evalTubeProfilePoint(profile, theta - eps);
+    const [x1, y1] = evalTubeProfilePoint(profile, theta + eps);
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len = Math.hypot(dx, dy) || 1;
+    return { rx, ry, nx: dy / len, ny: -dx / len };
   }
 
   return { rx: ct, ry: st, nx: ct, ny: st };
@@ -483,6 +653,7 @@ function emitTubeRing(
   axialNormalWeight: number,
   uCoord: number,
   opacity = 1,
+  rgb: readonly [number, number, number] = WHITE_RGB,
 ): number {
   const startIdx = sink.vertexCount;
   const cx = frame.position.x + frame.tangent.x * axialOffset;
@@ -512,7 +683,7 @@ function emitTubeRing(
     ny /= len;
     nz /= len;
 
-    sink.pushVertex(px, py, pz, nx, ny, nz, uCoord, v, opacity);
+    sink.pushVertex(px, py, pz, nx, ny, nz, uCoord, v, opacity, rgb[0], rgb[1], rgb[2]);
   }
 
   return startIdx;
@@ -535,6 +706,7 @@ function buildTube(
   frames: TransportFrame[],
   preset: BrushPreset,
   baseRadius: number,
+  colorSampler: ColorSampler,
 ): void {
   const sides = Math.max(4, Math.round(preset.tubeSides ?? 10));
   const profile: TubeProfile = preset.tubeProfile ?? 'round';
@@ -542,7 +714,8 @@ function buildTube(
 
   if (frames.length === 1) {
     const op = computePointOpacity(frames[0].pressure, 0.5, opacityInfluence, false);
-    emitUvSphereDab(sink, frames[0], sides, op);
+    const rgb = colorSampler.sample(0.5, 0);
+    emitUvSphereDab(sink, frames[0], sides, op, rgb);
     return;
   }
 
@@ -552,6 +725,7 @@ function buildTube(
   // Start hemisphere dome cap (pole -> ring0)
   const first = frames[0];
   const firstOp = computePointOpacity(first.pressure, first.t, opacityInfluence, true);
+  const firstRgb = colorSampler.sample(first.t, 0);
   const startCapLen = Math.min(first.radius * 0.85, totalLength * 0.25);
   const startPoleIdx = sink.pushVertex(
     first.position.x - first.tangent.x * startCapLen,
@@ -563,6 +737,9 @@ function buildTube(
     0,
     0.5,
     firstOp,
+    firstRgb[0],
+    firstRgb[1],
+    firstRgb[2],
   );
 
   let prevRing = -1;
@@ -578,6 +755,7 @@ function buildTube(
       -Math.cos(alpha),
       0,
       firstOp,
+      firstRgb,
     );
     if (k === 1) {
       for (let s = 0; s < sides; s++) {
@@ -594,13 +772,14 @@ function buildTube(
     const f = frames[i];
     const u = f.arcLength / uvScale;
     const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+    const rgb = colorSampler.sample(f.t, i);
     const prevF = frames[Math.max(0, i - 1)];
     const nextF = frames[Math.min(frames.length - 1, i + 1)];
     const ds = nextF.arcLength - prevF.arcLength;
     const slope = ds > 1e-8 ? (nextF.radius - prevF.radius) / ds : 0;
     const bodyAxialWeight = -slope / Math.hypot(1, slope);
 
-    const ring = emitTubeRing(sink, f, profile, sides, 1, 0, bodyAxialWeight, u, op);
+    const ring = emitTubeRing(sink, f, profile, sides, 1, 0, bodyAxialWeight, u, op, rgb);
     if (i === 0) {
       if (prevRing >= 0) {
         stitchTubeRings(sink, prevRing, ring, sides);
@@ -614,6 +793,7 @@ function buildTube(
   // End hemisphere dome cap (lastRing -> pole)
   const last = frames[frames.length - 1];
   const lastOp = computePointOpacity(last.pressure, last.t, opacityInfluence, true);
+  const lastRgb = colorSampler.sample(last.t, frames.length - 1);
   const endU = last.arcLength / uvScale;
   const endCapLen = Math.min(last.radius * 0.85, totalLength * 0.25);
   for (let k = CAP_RINGS - 1; k >= 1; k--) {
@@ -628,6 +808,7 @@ function buildTube(
       Math.cos(alpha),
       endU,
       lastOp,
+      lastRgb,
     );
     stitchTubeRings(sink, prevRing, ring, sides);
     prevRing = ring;
@@ -643,6 +824,9 @@ function buildTube(
     endU,
     0.5,
     lastOp,
+    lastRgb[0],
+    lastRgb[1],
+    lastRgb[2],
   );
   for (let s = 0; s < sides; s++) {
     sink.pushTriangle(prevRing + s, prevRing + s + 1, endPoleIdx);
@@ -660,6 +844,8 @@ function emitScatterStamp(
   tiltY: number,
   biasOffset: number,
   opacity = 1,
+  rgb: readonly [number, number, number] = WHITE_RGB,
+  aspectY = 1,
 ): void {
   const n = guideNormal.clone().normalize();
   const baseU = tangent.clone().addScaledVector(n, -tangent.dot(n));
@@ -693,51 +879,65 @@ function emitScatterStamp(
   const cx = center.x + n.x * biasOffset;
   const cy = center.y + n.y * biasOffset;
   const cz = center.z + n.z * biasOffset;
+  const rx = radius;
+  const ry = radius * aspectY;
 
   // (uAxis x vAxis) = +stampN
   const i0 = sink.pushVertex(
-    cx + (-uAxis.x - vAxis.x) * radius,
-    cy + (-uAxis.y - vAxis.y) * radius,
-    cz + (-uAxis.z - vAxis.z) * radius,
+    cx - uAxis.x * rx - vAxis.x * ry,
+    cy - uAxis.y * rx - vAxis.y * ry,
+    cz - uAxis.z * rx - vAxis.z * ry,
     stampN.x,
     stampN.y,
     stampN.z,
     0,
     0,
     opacity,
+    rgb[0],
+    rgb[1],
+    rgb[2],
   );
   const i1 = sink.pushVertex(
-    cx + (uAxis.x - vAxis.x) * radius,
-    cy + (uAxis.y - vAxis.y) * radius,
-    cz + (uAxis.z - vAxis.z) * radius,
+    cx + uAxis.x * rx - vAxis.x * ry,
+    cy + uAxis.y * rx - vAxis.y * ry,
+    cz + uAxis.z * rx - vAxis.z * ry,
     stampN.x,
     stampN.y,
     stampN.z,
     1,
     0,
     opacity,
+    rgb[0],
+    rgb[1],
+    rgb[2],
   );
   const i2 = sink.pushVertex(
-    cx + (uAxis.x + vAxis.x) * radius,
-    cy + (uAxis.y + vAxis.y) * radius,
-    cz + (uAxis.z + vAxis.z) * radius,
+    cx + uAxis.x * rx + vAxis.x * ry,
+    cy + uAxis.y * rx + vAxis.y * ry,
+    cz + uAxis.z * rx + vAxis.z * ry,
     stampN.x,
     stampN.y,
     stampN.z,
     1,
     1,
     opacity,
+    rgb[0],
+    rgb[1],
+    rgb[2],
   );
   const i3 = sink.pushVertex(
-    cx + (-uAxis.x + vAxis.x) * radius,
-    cy + (-uAxis.y + vAxis.y) * radius,
-    cz + (-uAxis.z + vAxis.z) * radius,
+    cx - uAxis.x * rx + vAxis.x * ry,
+    cy - uAxis.y * rx + vAxis.y * ry,
+    cz - uAxis.z * rx + vAxis.z * ry,
     stampN.x,
     stampN.y,
     stampN.z,
     0,
     1,
     opacity,
+    rgb[0],
+    rgb[1],
+    rgb[2],
   );
 
   sink.pushTriangle(i0, i1, i2);
@@ -751,6 +951,7 @@ function buildScatter(
   guideNormals: THREE.Vector3[],
   preset: BrushPreset,
   baseRadius: number,
+  colorSampler: ColorSampler,
 ): void {
   const seed = hashStringFNV1a(strokeId || 'gurat-default-scatter');
   const rng = createMulberry32(seed);
@@ -759,7 +960,7 @@ function buildScatter(
   const jitterOffset = Math.max(0, preset.jitterOffset ?? 0);
   const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
   const isSpray = preset.grainTextureId === 'spray';
-  const isFoliage = preset.grainTextureId === 'leaf';
+  const isFoliage = preset.grainTextureId === 'leaf' || preset.grainTextureId === 'petal';
 
   const emitAtSample = (
     pos: THREE.Vector3,
@@ -768,6 +969,7 @@ function buildScatter(
     radius: number,
     stampIndex: number,
     opacity: number,
+    t: number,
   ): void => {
     const side = new THREE.Vector3().crossVectors(tangent, guideN);
     if (side.lengthSq() < 1e-8) {
@@ -789,6 +991,7 @@ function buildScatter(
       .addScaledVector(side, offsetSide)
       .addScaledVector(tangent, offsetFwd);
     const bias = SURFACE_BIAS + (stampIndex % 7) * 0.00025;
+    const rgb = colorSampler.sample(t, stampIndex);
 
     emitScatterStamp(
       sink,
@@ -801,6 +1004,7 @@ function buildScatter(
       tiltY,
       bias,
       opacity,
+      rgb,
     );
   };
 
@@ -810,7 +1014,7 @@ function buildScatter(
     const op = computePointOpacity(f.pressure, 0.5, opacityInfluence, false);
     const tapCount = isSpray ? 4 : 1;
     for (let k = 0; k < tapCount; k++) {
-      emitAtSample(f.position, f.tangent, n, f.radius * (isSpray ? 0.85 : 1.05), k, op);
+      emitAtSample(f.position, f.tangent, n, f.radius * (isSpray ? 0.85 : 1.05), k, op, 0.5);
     }
     return;
   }
@@ -859,15 +1063,542 @@ function buildScatter(
     const interpT = f0.t + (f1.t - f0.t) * localU;
     const op = computePointOpacity(interpPressure, interpT, opacityInfluence, true);
     for (let k = 0; k < subCount && stampIndex < MAX_SCATTER_STAMPS; k++) {
-      emitAtSample(interpPos, interpTan, interpNorm, r, stampIndex, op);
+      emitAtSample(interpPos, interpTan, interpNorm, r, stampIndex, op, interpT);
       stampIndex++;
     }
   }
 }
 
-function populateSink(sink: GeometrySink, stroke: StrokeData, preset?: BrushPreset): void {
-  if (stroke.points.length === 0) {
+function buildMultiBristle(
+  sink: GeometrySink,
+  strokeId: string,
+  frames: TransportFrame[],
+  guideNormals: THREE.Vector3[],
+  preset: BrushPreset,
+  baseRadius: number,
+  colorSampler: ColorSampler,
+): void {
+  const count = Math.round(clampRange(preset.bristleCount ?? 5, 2, 12));
+  const spread = clampRange(preset.bristleSpread ?? 1.2, 0.2, 2.5);
+  const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
+  const rng = createMulberry32(hashStringFNV1a(strokeId || 'gurat-multi-bristle'));
+
+  if (frames.length === 1) {
+    const f = frames[0];
+    const n = guideNormals[0];
+    const side = new THREE.Vector3().crossVectors(f.tangent, n);
+    if (side.lengthSq() < 1e-8) side.copy(f.binormal);
+    side.normalize();
+    const op = computePointOpacity(f.pressure, 0.5, opacityInfluence, false);
+    for (let b = 0; b < count; b++) {
+      const frac = count > 1 ? b / (count - 1) - 0.5 : 0;
+      const offset = frac * spread * Math.max(baseRadius, f.radius) * 1.4;
+      const localFrame: TransportFrame = {
+        ...f,
+        position: f.position.clone().addScaledVector(side, offset),
+        radius: Math.max(1e-4, f.radius * (0.28 + 0.14 * rng())),
+      };
+      emitDabDisc(sink, localFrame, n, 1, op, colorSampler.sample(0.5, b));
+    }
     return;
+  }
+
+  const sides: THREE.Vector3[] = new Array(frames.length);
+  const baseWidths: number[] = new Array(frames.length);
+  const prevSide = new THREE.Vector3();
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    const n = guideNormals[i];
+    const side = new THREE.Vector3().crossVectors(f.tangent, n);
+    if (side.lengthSq() < 1e-8) {
+      if (i > 0) side.copy(prevSide).addScaledVector(f.tangent, -prevSide.dot(f.tangent));
+      if (side.lengthSq() < 1e-8) side.copy(f.binormal);
+    }
+    side.normalize();
+    sides[i] = side;
+    prevSide.copy(side);
+    const nibScale = computeNibWidthScale(f.tangent, n, preset.nibAngle);
+    baseWidths[i] = Math.max(1e-4, baseRadius * 0.08, f.radius * nibScale);
+  }
+
+  const uvScale = Math.max(baseRadius * 3.0, 1e-4);
+  const widthFactorBase = Math.max(0.14, (spread * 0.65) / count);
+
+  for (let b = 0; b < count; b++) {
+    const frac = count > 1 ? b / (count - 1) - 0.5 : 0;
+    const laneShift = frac * spread + (rng() - 0.5) * (spread / count) * 0.35;
+    const hairWidthScale = widthFactorBase * (0.65 + 0.6 * rng());
+    const uPhase = rng() * 2.5;
+    const lift = SURFACE_BIAS + (b % 4) * 0.00025;
+    const startV = sink.vertexCount;
+
+    for (let i = 0; i < frames.length; i++) {
+      const f = frames[i];
+      const n = guideNormals[i];
+      const side = sides[i];
+      const w = baseWidths[i];
+      const centerOff = laneShift * w * 1.15;
+      const hairW = Math.max(1e-4, w * hairWidthScale);
+      const u = f.arcLength / uvScale + uPhase;
+      const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+      const rgb = colorSampler.sample(f.t, b * 131 + i);
+      const cx = f.position.x + side.x * centerOff + n.x * lift;
+      const cy = f.position.y + side.y * centerOff + n.y * lift;
+      const cz = f.position.z + side.z * centerOff + n.z * lift;
+
+      sink.pushVertex(
+        cx - side.x * hairW,
+        cy - side.y * hairW,
+        cz - side.z * hairW,
+        n.x,
+        n.y,
+        n.z,
+        u,
+        0,
+        op,
+        rgb[0],
+        rgb[1],
+        rgb[2],
+      );
+      sink.pushVertex(
+        cx + side.x * hairW,
+        cy + side.y * hairW,
+        cz + side.z * hairW,
+        n.x,
+        n.y,
+        n.z,
+        u,
+        1,
+        op,
+        rgb[0],
+        rgb[1],
+        rgb[2],
+      );
+    }
+
+    for (let i = 0; i < frames.length - 1; i++) {
+      const a = startV + i * 2;
+      const c = a + 2;
+      sink.pushTriangle(a, a + 1, c);
+      sink.pushTriangle(a + 1, c + 1, c);
+    }
+  }
+}
+
+function emitBevelSlab(
+  sink: GeometrySink,
+  frames: TransportFrame[],
+  guideNormals: THREE.Vector3[],
+  sides: THREE.Vector3[],
+  widths: number[],
+  bevelDepth: number,
+  uvScale: number,
+  opacityInfluence: number,
+  colorSampler: ColorSampler,
+): void {
+  // 8-segment chamfered cross-section with flat-panel normals for sharp 3D beveled reflections.
+  const panelCount = 8;
+  const profilePts: Array<[number, number]> = [
+    [-0.82, 1.0],
+    [0.82, 1.0],
+    [1.0, 0.42],
+    [1.0, -0.42],
+    [0.82, -1.0],
+    [-0.82, -1.0],
+    [-1.0, -0.42],
+    [-1.0, 0.42],
+  ];
+
+  // For each panel p: emits two vertices (a, b) per frame with exact outward normal (dP x tangent).
+  for (let p = 0; p < panelCount; p++) {
+    const [ax, ay] = profilePts[p];
+    const [bx, by] = profilePts[(p + 1) % panelCount];
+    const startV = sink.vertexCount;
+    const v0 = p / panelCount;
+    const v1 = (p + 1) / panelCount;
+
+    for (let i = 0; i < frames.length; i++) {
+      const f = frames[i];
+      const n = guideNormals[i];
+      const side = sides[i];
+      const w = widths[i];
+      const h = Math.max(1e-4, w * bevelDepth * 0.55);
+      const u = f.arcLength / uvScale;
+      const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+      const rgb = colorSampler.sample(f.t, i);
+
+      const dpx = side.x * ((bx - ax) * w) + n.x * ((by - ay) * h);
+      const dpy = side.y * ((bx - ax) * w) + n.y * ((by - ay) * h);
+      const dpz = side.z * ((bx - ax) * w) + n.z * ((by - ay) * h);
+      // (dP x tangent) points outward along every panel around the perimeter
+      let nx = dpy * f.tangent.z - dpz * f.tangent.y;
+      let ny = dpz * f.tangent.x - dpx * f.tangent.z;
+      let nz = dpx * f.tangent.y - dpy * f.tangent.x;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      nx /= nLen;
+      ny /= nLen;
+      nz /= nLen;
+
+      sink.pushVertex(
+        f.position.x + side.x * (ax * w) + n.x * (ay * h),
+        f.position.y + side.y * (ax * w) + n.y * (ay * h),
+        f.position.z + side.z * (ax * w) + n.z * (ay * h),
+        nx,
+        ny,
+        nz,
+        u,
+        v0,
+        op,
+        rgb[0],
+        rgb[1],
+        rgb[2],
+      );
+      sink.pushVertex(
+        f.position.x + side.x * (bx * w) + n.x * (by * h),
+        f.position.y + side.y * (bx * w) + n.y * (by * h),
+        f.position.z + side.z * (bx * w) + n.z * (by * h),
+        nx,
+        ny,
+        nz,
+        u,
+        v1,
+        op,
+        rgb[0],
+        rgb[1],
+        rgb[2],
+      );
+    }
+
+    for (let i = 0; i < frames.length - 1; i++) {
+      const r0 = startV + i * 2;
+      const r1 = r0 + 2;
+      sink.pushTriangle(r0, r0 + 1, r1);
+      sink.pushTriangle(r0 + 1, r1 + 1, r1);
+    }
+  }
+
+  // Flat start and end caps to keep the 3D ribbon watertight
+  const emitCap = (frameIdx: number, sign: -1 | 1): void => {
+    const f = frames[frameIdx];
+    const n = guideNormals[frameIdx];
+    const side = sides[frameIdx];
+    const w = widths[frameIdx];
+    const h = Math.max(1e-4, w * bevelDepth * 0.55);
+    const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+    const rgb = colorSampler.sample(f.t, frameIdx);
+    const u = f.arcLength / uvScale;
+    const cnX = f.tangent.x * sign;
+    const cnY = f.tangent.y * sign;
+    const cnZ = f.tangent.z * sign;
+    const cIdx = sink.pushVertex(
+      f.position.x,
+      f.position.y,
+      f.position.z,
+      cnX,
+      cnY,
+      cnZ,
+      u,
+      0.5,
+      op,
+      rgb[0],
+      rgb[1],
+      rgb[2],
+    );
+    const ring: number[] = [];
+    for (let p = 0; p < panelCount; p++) {
+      const [px, py] = profilePts[p];
+      ring.push(
+        sink.pushVertex(
+          f.position.x + side.x * (px * w) + n.x * (py * h),
+          f.position.y + side.y * (px * w) + n.y * (py * h),
+          f.position.z + side.z * (px * w) + n.z * (py * h),
+          cnX,
+          cnY,
+          cnZ,
+          u,
+          p / panelCount,
+          op,
+          rgb[0],
+          rgb[1],
+          rgb[2],
+        ),
+      );
+    }
+    for (let p = 0; p < panelCount; p++) {
+      const next = (p + 1) % panelCount;
+      // Start cap (-tangent): (n x side) = +tangent, so ring[next] -> ring[p] faces -tangent
+      if (sign < 0) {
+        sink.pushTriangle(cIdx, ring[next], ring[p]);
+      } else {
+        sink.pushTriangle(cIdx, ring[p], ring[next]);
+      }
+    }
+  };
+
+  emitCap(0, -1);
+  emitCap(frames.length - 1, 1);
+}
+
+function buildBevelRibbon(
+  sink: GeometrySink,
+  frames: TransportFrame[],
+  guideNormals: THREE.Vector3[],
+  preset: BrushPreset,
+  baseRadius: number,
+  colorSampler: ColorSampler,
+): void {
+  const bevelDepth = clampRange(preset.bevelDepth ?? 0.34, 0.08, 0.8);
+  const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
+  const uvScale = Math.max(baseRadius * 3.2, 1e-4);
+
+  if (frames.length === 1) {
+    const f = frames[0];
+    const n = guideNormals[0];
+    const side = new THREE.Vector3().crossVectors(f.tangent, n);
+    if (side.lengthSq() < 1e-8) side.copy(f.binormal);
+    side.normalize();
+    const halfLen = Math.max(1e-4, f.radius * 0.7);
+    const fStart: TransportFrame = {
+      ...f,
+      position: f.position.clone().addScaledVector(f.tangent, -halfLen),
+      arcLength: 0,
+      t: 0,
+    };
+    const fEnd: TransportFrame = {
+      ...f,
+      position: f.position.clone().addScaledVector(f.tangent, halfLen),
+      arcLength: halfLen * 2,
+      t: 1,
+    };
+    emitBevelSlab(sink, [fStart, fEnd], [n, n], [side, side], [f.radius, f.radius], bevelDepth, uvScale, 0, colorSampler);
+    return;
+  }
+
+  const sides: THREE.Vector3[] = new Array(frames.length);
+  const widths: number[] = new Array(frames.length);
+  const prevSide = new THREE.Vector3();
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    const n = guideNormals[i];
+    const side = new THREE.Vector3().crossVectors(f.tangent, n);
+    if (side.lengthSq() < 1e-8) {
+      if (i > 0) side.copy(prevSide).addScaledVector(f.tangent, -prevSide.dot(f.tangent));
+      if (side.lengthSq() < 1e-8) side.copy(f.binormal);
+    }
+    side.normalize();
+    sides[i] = side;
+    prevSide.copy(side);
+    const nibScale = computeNibWidthScale(f.tangent, n, preset.nibAngle);
+    widths[i] = Math.max(1e-4, baseRadius * 0.12, f.radius * nibScale);
+  }
+
+  emitBevelSlab(sink, frames, guideNormals, sides, widths, bevelDepth, uvScale, opacityInfluence, colorSampler);
+}
+
+function buildChainStamp(
+  sink: GeometrySink,
+  strokeId: string,
+  frames: TransportFrame[],
+  guideNormals: THREE.Vector3[],
+  preset: BrushPreset,
+  baseRadius: number,
+  colorSampler: ColorSampler,
+): void {
+  const rng = createMulberry32(hashStringFNV1a(strokeId || 'gurat-chain-stamp'));
+  const chainRepeat = clampRange(preset.chainRepeat ?? 0.9, 0.3, 3.0);
+  const jitterScale = Math.max(0, preset.jitterScale ?? 0.05);
+  const jitterOffset = Math.max(0, preset.jitterOffset ?? 0);
+  const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
+
+  const emitLink = (
+    pos: THREE.Vector3,
+    tan: THREE.Vector3,
+    guideN: THREE.Vector3,
+    radius: number,
+    linkIdx: number,
+    opacity: number,
+    t: number,
+  ): void => {
+    const side = new THREE.Vector3().crossVectors(tan, guideN);
+    if (side.lengthSq() < 1e-8) {
+      const ref = Math.abs(guideN.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+      side.crossVectors(ref, guideN);
+    }
+    side.normalize();
+    const orthoN = new THREE.Vector3().crossVectors(side, tan).normalize();
+
+    const scale = Math.max(0.35, 1 + (rng() * 2 - 1) * jitterScale);
+    const offsetSide = (rng() * 2 - 1) * jitterOffset * radius * 0.3;
+    const center = pos.clone().addScaledVector(side, offsetSide);
+    const rgb = colorSampler.sample(t, linkIdx);
+    // Alternate link plane by 90 degrees around the tangent axis for real interlocking 3D silhouette
+    const linkNormal = linkIdx % 2 === 0 ? orthoN : side;
+    emitScatterStamp(
+      sink,
+      center,
+      tan,
+      linkNormal,
+      Math.max(1e-4, radius * scale * 1.05),
+      0,
+      0,
+      0,
+      0,
+      opacity,
+      rgb,
+      0.72,
+    );
+  };
+
+  if (frames.length === 1) {
+    const f = frames[0];
+    const op = computePointOpacity(f.pressure, 0.5, opacityInfluence, false);
+    emitLink(f.position, f.tangent, guideNormals[0], f.radius, 0, op, 0.5);
+    emitLink(f.position, f.tangent, guideNormals[0], f.radius, 1, op, 0.5);
+    return;
+  }
+
+  const totalLength = frames[frames.length - 1].arcLength;
+  const step = Math.max(baseRadius * chainRepeat * 1.45, 1e-3);
+  let frameCursor = 0;
+  let linkIdx = 0;
+  const interpPos = new THREE.Vector3();
+  const interpTan = new THREE.Vector3();
+  const interpNorm = new THREE.Vector3();
+
+  for (let dist = 0; dist <= totalLength + 1e-6 && linkIdx < MAX_SCATTER_STAMPS; dist += step) {
+    const clampedDist = Math.min(dist, totalLength);
+    while (frameCursor < frames.length - 2 && frames[frameCursor + 1].arcLength < clampedDist) {
+      frameCursor++;
+    }
+    const f0 = frames[frameCursor];
+    const f1 = frames[frameCursor + 1];
+    const span = f1.arcLength - f0.arcLength;
+    const localU = span > 1e-8 ? Math.max(0, Math.min(1, (clampedDist - f0.arcLength) / span)) : 0;
+    interpPos.lerpVectors(f0.position, f1.position, localU);
+    interpTan.lerpVectors(f0.tangent, f1.tangent, localU);
+    if (interpTan.lengthSq() < 1e-10) interpTan.copy(f0.tangent);
+    else interpTan.normalize();
+    interpNorm.lerpVectors(guideNormals[frameCursor], guideNormals[frameCursor + 1], localU);
+    if (interpNorm.lengthSq() < 1e-10) interpNorm.copy(guideNormals[frameCursor]);
+    else interpNorm.normalize();
+    const r = f0.radius + (f1.radius - f0.radius) * localU;
+    const interpPressure = f0.pressure + (f1.pressure - f0.pressure) * localU;
+    const interpT = f0.t + (f1.t - f0.t) * localU;
+    const op = computePointOpacity(interpPressure, interpT, opacityInfluence, true);
+    emitLink(interpPos, interpTan, interpNorm, r, linkIdx, op, interpT);
+    linkIdx++;
+  }
+}
+
+function buildVolumetricCluster(
+  sink: GeometrySink,
+  strokeId: string,
+  frames: TransportFrame[],
+  guideNormals: THREE.Vector3[],
+  preset: BrushPreset,
+  baseRadius: number,
+  colorSampler: ColorSampler,
+): void {
+  const rng = createMulberry32(hashStringFNV1a(strokeId || 'gurat-volumetric-cluster'));
+  const puffs = Math.round(clampRange(preset.clusterPuffs ?? 4, 2, 8));
+  const jitterScale = Math.max(0, preset.jitterScale ?? 0.35);
+  const jitterOffset = Math.max(0, preset.jitterOffset ?? 0.55);
+  const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
+
+  let cardIndex = 0;
+  const emitClusterAt = (
+    pos: THREE.Vector3,
+    tan: THREE.Vector3,
+    guideN: THREE.Vector3,
+    radius: number,
+    opacity: number,
+    t: number,
+  ): void => {
+    const side = new THREE.Vector3().crossVectors(tan, guideN);
+    if (side.lengthSq() < 1e-8) {
+      const ref = Math.abs(guideN.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+      side.crossVectors(ref, guideN);
+    }
+    side.normalize();
+    const orthoN = new THREE.Vector3().crossVectors(side, tan).normalize();
+
+    for (let p = 0; p < puffs && cardIndex < MAX_SCATTER_STAMPS; p++) {
+      const offS = (rng() * 2 - 1) * jitterOffset * radius * 0.85;
+      const offN = (rng() * 2 - 1) * jitterOffset * radius * 0.55;
+      const offT = (rng() * 2 - 1) * jitterOffset * radius * 0.45;
+      const center = pos
+        .clone()
+        .addScaledVector(side, offS)
+        .addScaledVector(orthoN, offN)
+        .addScaledVector(tan, offT);
+
+      const mode = p % 3;
+      const planeNormal = mode === 0 ? orthoN : mode === 1 ? side : tan;
+      const planeTan = mode === 2 ? side : tan;
+      const scale = Math.max(0.3, 1 + (rng() * 2 - 1) * jitterScale);
+      const angle = (rng() * 2 - 1) * Math.PI;
+      const tiltX = (rng() * 2 - 1) * 0.45;
+      const tiltY = (rng() * 2 - 1) * 0.45;
+      const rgb = colorSampler.sample(t, cardIndex);
+
+      emitScatterStamp(
+        sink,
+        center,
+        planeTan,
+        planeNormal,
+        Math.max(1e-4, radius * scale),
+        angle,
+        tiltX,
+        tiltY,
+        0,
+        opacity,
+        rgb,
+      );
+      cardIndex++;
+    }
+  };
+
+  if (frames.length === 1) {
+    const f = frames[0];
+    const op = computePointOpacity(f.pressure, 0.5, opacityInfluence, false);
+    emitClusterAt(f.position, f.tangent, guideNormals[0], f.radius, op, 0.5);
+    return;
+  }
+
+  const totalLength = frames[frames.length - 1].arcLength;
+  const step = Math.max(baseRadius * (preset.spacing ?? 0.85), 1e-3);
+  let frameCursor = 0;
+  const interpPos = new THREE.Vector3();
+  const interpTan = new THREE.Vector3();
+  const interpNorm = new THREE.Vector3();
+
+  for (let dist = 0; dist <= totalLength + 1e-6 && cardIndex < MAX_SCATTER_STAMPS; dist += step) {
+    const clampedDist = Math.min(dist, totalLength);
+    while (frameCursor < frames.length - 2 && frames[frameCursor + 1].arcLength < clampedDist) {
+      frameCursor++;
+    }
+    const f0 = frames[frameCursor];
+    const f1 = frames[frameCursor + 1];
+    const span = f1.arcLength - f0.arcLength;
+    const localU = span > 1e-8 ? Math.max(0, Math.min(1, (clampedDist - f0.arcLength) / span)) : 0;
+    interpPos.lerpVectors(f0.position, f1.position, localU);
+    interpTan.lerpVectors(f0.tangent, f1.tangent, localU);
+    if (interpTan.lengthSq() < 1e-10) interpTan.copy(f0.tangent);
+    else interpTan.normalize();
+    interpNorm.lerpVectors(guideNormals[frameCursor], guideNormals[frameCursor + 1], localU);
+    if (interpNorm.lengthSq() < 1e-10) interpNorm.copy(guideNormals[frameCursor]);
+    else interpNorm.normalize();
+    const r = f0.radius + (f1.radius - f0.radius) * localU;
+    const interpPressure = f0.pressure + (f1.pressure - f0.pressure) * localU;
+    const interpT = f0.t + (f1.t - f0.t) * localU;
+    const op = computePointOpacity(interpPressure, interpT, opacityInfluence, true);
+    emitClusterAt(interpPos, interpTan, interpNorm, r, op, interpT);
+  }
+}
+
+function populateSink(sink: GeometrySink, stroke: StrokeData, preset?: BrushPreset): boolean {
+  if (stroke.points.length === 0) {
+    return false;
   }
 
   const resolvedPreset = preset ?? getBrushPreset(stroke.brushId);
@@ -875,7 +1606,8 @@ function populateSink(sink: GeometrySink, stroke: StrokeData, preset?: BrushPres
     1e-4,
     Number.isFinite(stroke.size) ? Math.abs(stroke.size) : resolvedPreset.defaultSize,
   );
-  const subdivisions = resolvedPreset.builder === 'tube' ? 4 : 3;
+  const subdivisions =
+    resolvedPreset.builder === 'tube' || resolvedPreset.builder === 'bevel-ribbon' ? 4 : 3;
   const resampled = resampleStrokePoints(stroke.points, subdivisions);
   const frames = computeParallelTransportFrames(
     resampled,
@@ -885,25 +1617,49 @@ function populateSink(sink: GeometrySink, stroke: StrokeData, preset?: BrushPres
     resolvedPreset.pressureSizeInfluence ?? 0.65,
   );
   if (frames.length === 0) {
-    return;
+    return false;
   }
 
   const guideNormals = resolveGuideNormals(resampled, frames);
+  const colorSampler = createColorSampler(stroke, resolvedPreset);
 
   switch (resolvedPreset.builder) {
     case 'ribbon':
-      buildRibbon(sink, frames, guideNormals, resolvedPreset, baseRadius, 2, 4);
+      buildRibbon(sink, frames, guideNormals, resolvedPreset, baseRadius, 2, 4, colorSampler);
       break;
     case 'textured-ribbon':
-      buildRibbon(sink, frames, guideNormals, resolvedPreset, baseRadius * 1.12, 3, 3.5);
+      buildRibbon(
+        sink,
+        frames,
+        guideNormals,
+        resolvedPreset,
+        baseRadius * 1.12,
+        3,
+        3.5,
+        colorSampler,
+      );
       break;
     case 'tube':
-      buildTube(sink, frames, resolvedPreset, baseRadius);
+      buildTube(sink, frames, resolvedPreset, baseRadius, colorSampler);
       break;
     case 'scatter':
-      buildScatter(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius);
+      buildScatter(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
+      break;
+    case 'multi-bristle':
+      buildMultiBristle(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
+      break;
+    case 'bevel-ribbon':
+      buildBevelRibbon(sink, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
+      break;
+    case 'chain-stamp':
+      buildChainStamp(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
+      break;
+    case 'volumetric-cluster':
+      buildVolumetricCluster(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
       break;
   }
+
+  return colorSampler.active;
 }
 
 function computeActiveBounds(
@@ -949,7 +1705,7 @@ export function buildStrokeGeometry(
   preset?: BrushPreset,
 ): THREE.BufferGeometry {
   const sink = new GrowableGeometrySink(256, 768);
-  populateSink(sink, stroke, preset);
+  const hasColorDynamics = populateSink(sink, stroke, preset);
 
   const vCount = sink.vertexCount;
   const iCount = sink.indexCount;
@@ -959,6 +1715,7 @@ export function buildStrokeGeometry(
   const normals = sink.normals.slice(0, vCount * 3);
   const uvs = sink.uvs.slice(0, vCount * 2);
   const opacities = sink.opacities.slice(0, vCount);
+  const colors = sink.colors.slice(0, vCount * 3);
   const indices =
     vCount <= 65535
       ? Uint16Array.from(sink.indices.subarray(0, iCount))
@@ -968,7 +1725,9 @@ export function buildStrokeGeometry(
   geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geometry.setAttribute('aOpacity', new THREE.BufferAttribute(opacities, 1));
+  geometry.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  geometry.userData.guratHasPointColor = hasColorDynamics;
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
 
@@ -982,6 +1741,7 @@ export class DynamicStrokeBuffer {
   private normalAttr: THREE.BufferAttribute;
   private uvAttr: THREE.BufferAttribute;
   private opacityAttr: THREE.BufferAttribute;
+  private colorAttr: THREE.BufferAttribute;
   private indexAttr: THREE.BufferAttribute;
   private readonly boundsBox = new THREE.Box3();
   private readonly boundsSphere = new THREE.Sphere();
@@ -994,27 +1754,32 @@ export class DynamicStrokeBuffer {
     this.normalAttr = new THREE.BufferAttribute(this.sink.normals, 3);
     this.uvAttr = new THREE.BufferAttribute(this.sink.uvs, 2);
     this.opacityAttr = new THREE.BufferAttribute(this.sink.opacities, 1);
+    this.colorAttr = new THREE.BufferAttribute(this.sink.colors, 3);
     this.indexAttr = new THREE.BufferAttribute(this.sink.indices, 1);
 
     this.positionAttr.setUsage(THREE.DynamicDrawUsage);
     this.normalAttr.setUsage(THREE.DynamicDrawUsage);
     this.uvAttr.setUsage(THREE.DynamicDrawUsage);
     this.opacityAttr.setUsage(THREE.DynamicDrawUsage);
+    this.colorAttr.setUsage(THREE.DynamicDrawUsage);
     this.indexAttr.setUsage(THREE.DynamicDrawUsage);
 
     this.geometry.setAttribute('position', this.positionAttr);
     this.geometry.setAttribute('normal', this.normalAttr);
     this.geometry.setAttribute('uv', this.uvAttr);
     this.geometry.setAttribute('aOpacity', this.opacityAttr);
+    this.geometry.setAttribute('aColor', this.colorAttr);
     this.geometry.setIndex(this.indexAttr);
     this.geometry.setDrawRange(0, 0);
+    this.geometry.userData.guratHasPointColor = false;
     this.geometry.boundingBox = this.boundsBox;
     this.geometry.boundingSphere = this.boundsSphere;
   }
 
   update(stroke: StrokeData, preset?: BrushPreset): void {
     this.sink.reset();
-    populateSink(this.sink, stroke, preset);
+    const hasColorDynamics = populateSink(this.sink, stroke, preset);
+    this.geometry.userData.guratHasPointColor = hasColorDynamics;
 
     const vCount = this.sink.vertexCount;
     const iCount = this.sink.indexCount;
@@ -1025,14 +1790,17 @@ export class DynamicStrokeBuffer {
         this.normalAttr = new THREE.BufferAttribute(this.sink.normals, 3);
         this.uvAttr = new THREE.BufferAttribute(this.sink.uvs, 2);
         this.opacityAttr = new THREE.BufferAttribute(this.sink.opacities, 1);
+        this.colorAttr = new THREE.BufferAttribute(this.sink.colors, 3);
         this.positionAttr.setUsage(THREE.DynamicDrawUsage);
         this.normalAttr.setUsage(THREE.DynamicDrawUsage);
         this.uvAttr.setUsage(THREE.DynamicDrawUsage);
         this.opacityAttr.setUsage(THREE.DynamicDrawUsage);
+        this.colorAttr.setUsage(THREE.DynamicDrawUsage);
         this.geometry.setAttribute('position', this.positionAttr);
         this.geometry.setAttribute('normal', this.normalAttr);
         this.geometry.setAttribute('uv', this.uvAttr);
         this.geometry.setAttribute('aOpacity', this.opacityAttr);
+        this.geometry.setAttribute('aColor', this.colorAttr);
       }
       if (this.indexAttr.array !== this.sink.indices) {
         this.indexAttr = new THREE.BufferAttribute(this.sink.indices, 1);
@@ -1057,6 +1825,10 @@ export class DynamicStrokeBuffer {
       this.opacityAttr.clearUpdateRanges();
       this.opacityAttr.addUpdateRange(0, vCount);
       this.opacityAttr.needsUpdate = true;
+
+      this.colorAttr.clearUpdateRanges();
+      this.colorAttr.addUpdateRange(0, vCount * 3);
+      this.colorAttr.needsUpdate = true;
     }
 
     if (iCount > 0) {
@@ -1071,6 +1843,7 @@ export class DynamicStrokeBuffer {
 
   reset(): void {
     this.sink.reset();
+    this.geometry.userData.guratHasPointColor = false;
     this.geometry.setDrawRange(0, 0);
     this.boundsBox.makeEmpty();
     this.boundsSphere.center.set(0, 0, 0);

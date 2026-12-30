@@ -29,6 +29,30 @@ export const GRAIN_TEXTURE_IDS = [
   'hatch',
   'fur',
   'cloud',
+  'crosshatch',
+  'sumi',
+  'oil-bristle',
+  'palette-knife',
+  'felt-tip',
+  'airbrush',
+  'conte',
+  'crayon',
+  'woodcut',
+  'halftone',
+  'linen',
+  'bark',
+  'grass',
+  'petal',
+  'bubble',
+  'sparkle',
+  'chain',
+  'stitch',
+  'scale',
+  'lace',
+  'brick',
+  'foam',
+  'smoke',
+  'glitch',
 ] as const;
 
 export type GrainTextureId = (typeof GRAIN_TEXTURE_IDS)[number];
@@ -46,8 +70,61 @@ export const BRUSH_CATEGORIES = [
 
 export type BrushCategory = (typeof BRUSH_CATEGORIES)[number];
 
-export type BrushGeometryKind = 'ribbon' | 'tube' | 'textured-ribbon' | 'scatter';
-export type TubeProfile = 'round' | 'oval' | 'square-bevel';
+export const BRUSH_PACK_IDS = [
+  'pencils-graphite',
+  'charcoal-conte',
+  'technical-pens',
+  'manga-comic',
+  'calligraphy-sumi',
+  'watercolor-wash',
+  'gouache-tempera',
+  'oil-impasto',
+  'acrylic-knife',
+  'markers-highlighters',
+  'airbrush-mist',
+  'pastels-chalk',
+  'clay-sculpt',
+  'hatching-etching',
+  'botanical-foliage',
+  'clouds-weather',
+  'hair-fur-feathers',
+  'chains-fabrics',
+  'neon-scifi-fx',
+  'halftone-retro',
+] as const;
+
+export type BrushPackId = (typeof BRUSH_PACK_IDS)[number];
+
+export interface BrushPackMeta {
+  id: BrushPackId;
+  name: string;
+  category: BrushCategory;
+  description: string;
+}
+
+export const BRUSH_GEOMETRY_KINDS = [
+  'ribbon',
+  'tube',
+  'textured-ribbon',
+  'scatter',
+  'multi-bristle',
+  'chain-stamp',
+  'bevel-ribbon',
+  'volumetric-cluster',
+] as const;
+
+export type BrushGeometryKind = (typeof BRUSH_GEOMETRY_KINDS)[number];
+
+export const TUBE_PROFILES = [
+  'round',
+  'oval',
+  'square-bevel',
+  'triangle',
+  'star',
+  'flat-extrude',
+] as const;
+
+export type TubeProfile = (typeof TUBE_PROFILES)[number];
 
 export const SAFE_CUSTOM_TIP_DATA_URL = /^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/i;
 export const MAX_CUSTOM_TIP_DATA_URL_LENGTH = 360_000;
@@ -72,6 +149,17 @@ export interface BrushPreset {
   jitterScale?: number;
   jitterRotation?: number;
   jitterOffset?: number;
+  packId?: BrushPackId;
+  tags?: readonly string[];
+  bristleCount?: number;
+  bristleSpread?: number;
+  bevelDepth?: number;
+  chainRepeat?: number;
+  clusterPuffs?: number;
+  hueJitter?: number;
+  saturationJitter?: number;
+  lightnessJitter?: number;
+  gradientEndColor?: string;
   isBuiltIn?: boolean;
   authorName?: string;
   description?: string;
@@ -98,6 +186,7 @@ export interface StrokeMaterialConfig {
   patternAngle: number;
   patternContrast: number;
   patternScale: number;
+  gradientEndColor?: string;
 }
 
 export type SunMode = 'sun' | 'moon';

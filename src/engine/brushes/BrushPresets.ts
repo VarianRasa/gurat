@@ -1,20 +1,26 @@
 import type {
   BrushCategory,
   BrushGeometryKind,
+  BrushPackId,
+  BrushPackMeta,
   BrushPreset,
   CustomBrushDefinition,
   TubeProfile,
 } from '../core/types';
+import { BRUSH_PACKS, LEGACY_PACK_MAP, buildPackBrushes } from './BrushPackCatalog';
 
+export { BRUSH_PACKS };
 export type {
   BrushCategory,
   BrushGeometryKind,
+  BrushPackId,
+  BrushPackMeta,
   BrushPreset,
   CustomBrushDefinition,
   TubeProfile,
 };
 
-export const BRUSH_PRESETS: readonly BrushPreset[] = Object.freeze([
+export const LEGACY_BRUSH_PRESETS: readonly BrushPreset[] = Object.freeze([
   // Sketch & Pencil (8)
   Object.freeze({
     id: 'technical-pen',
@@ -857,6 +863,27 @@ export const BRUSH_PRESETS: readonly BrushPreset[] = Object.freeze([
     isBuiltIn: true,
     description: 'Sparkling scattered orbs for bokeh, embers, and starlight.',
   }),
+]);
+
+const LEGACY_WITH_PACKS: readonly BrushPreset[] = Object.freeze(
+  LEGACY_BRUSH_PRESETS.map((preset) => {
+    const packId = LEGACY_PACK_MAP[preset.id];
+    const tags = Object.freeze([preset.category, preset.builder, preset.grainTextureId, packId]);
+    return Object.freeze({ ...preset, packId, tags });
+  }),
+);
+
+const LEGACY_IDS = new Set<string>(LEGACY_WITH_PACKS.map((p) => p.id));
+const LEGACY_PACK_COUNTS = new Map<BrushPackId, number>();
+for (const preset of LEGACY_WITH_PACKS) {
+  if (preset.packId) {
+    LEGACY_PACK_COUNTS.set(preset.packId, (LEGACY_PACK_COUNTS.get(preset.packId) ?? 0) + 1);
+  }
+}
+
+export const BRUSH_PRESETS: readonly BrushPreset[] = Object.freeze([
+  ...LEGACY_WITH_PACKS,
+  ...buildPackBrushes(LEGACY_IDS, LEGACY_PACK_COUNTS),
 ]);
 
 const PRESET_MAP = new Map<string, BrushPreset>(BRUSH_PRESETS.map((preset) => [preset.id, preset]));
