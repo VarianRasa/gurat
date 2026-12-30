@@ -103,6 +103,14 @@ describe('Surface textures (StageManager & GuratSerializer)', () => {
     expect(stage.getEnvironment().surfaceTexture).toBe('smooth');
     expect(stage.getEnvironment().paperGrainEnabled).toBe(false);
 
+    // Turning Paper Grain off without specifying surfaceTexture resets surfaceTexture to 'smooth'.
+    stage.updateEnvironment({ surfaceTexture: 'watercolor' });
+    expect(stage.getEnvironment().surfaceTexture).toBe('watercolor');
+    expect(stage.getEnvironment().paperGrainEnabled).toBe(true);
+    stage.updateEnvironment({ paperGrainEnabled: false });
+    expect(stage.getEnvironment().paperGrainEnabled).toBe(false);
+    expect(stage.getEnvironment().surfaceTexture).toBe('smooth');
+
     // Invalid IDs are ignored.
     stage.updateEnvironment({
       surfaceTexture: 'not-a-texture' as SurfaceTextureId,

@@ -149,19 +149,19 @@ export function TopBar({
     <>
       <header
         ref={headerRef}
-        className={`pointer-events-none fixed inset-x-0 top-0 z-40 flex flex-wrap items-start justify-between gap-2 p-3 sm:gap-3 sm:p-4 ${
+        className={`pointer-events-none fixed inset-x-0 top-0 z-40 flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-2 sm:gap-2 sm:p-3 md:flex-nowrap md:items-start md:gap-3 md:p-4 ${
           isLeftHanded ? 'md:flex-row-reverse' : ''
         }`}
       >
-        {/* Primary Ergonomic Cluster: App Menu + History + Primary Tools */}
+        {/* Row 1 Left (Desktop Right in Kidal): App Menu + History */}
         <div
-          className={`pointer-events-none flex max-w-full flex-wrap items-center gap-2 ${
-            isLeftHanded ? 'md:flex-row-reverse md:justify-start' : ''
+          className={`pointer-events-none order-1 flex min-w-0 items-center gap-1 sm:gap-2 ${
+            isLeftHanded ? 'md:flex-row-reverse' : ''
           }`}
         >
           {/* App Menu (Hamburger) + Project Name + Save status */}
-          <div className="relative pointer-events-auto">
-            <div className="studio-pill flex max-w-full items-center gap-1 rounded-full px-1.5 py-1">
+          <div className="relative min-w-0 pointer-events-auto">
+            <div className="studio-pill flex max-w-full items-center gap-0.5 rounded-full px-1 py-1 sm:gap-1 sm:px-1.5">
               <button
                 type="button"
                 onClick={() => togglePopover('app-menu')}
@@ -182,13 +182,13 @@ export function TopBar({
                 type="button"
                 onClick={onOpenGallery}
                 title={`${snapshot.projectName} (Open Projects)`}
-                className="flex min-h-10 min-w-0 flex-col justify-center rounded-full px-2 text-left transition-colors hover:bg-[var(--studio-hover)]"
+                className="flex min-h-10 min-w-0 flex-col justify-center rounded-full px-1.5 text-left transition-colors hover:bg-[var(--studio-hover)] sm:px-2"
               >
-                <span className="max-w-[84px] truncate text-[12.5px] font-semibold leading-tight tracking-tight sm:max-w-[152px]">
+                <span className="max-w-[52px] truncate text-[12px] font-semibold leading-tight tracking-tight sm:max-w-[120px] sm:text-[12.5px] lg:max-w-[152px]">
                   {snapshot.projectName}
                 </span>
                 {saveStatus ? (
-                  <span className="max-w-[84px] truncate text-[10px] leading-tight text-[var(--studio-fg-muted)] sm:max-w-[152px]">
+                  <span className="max-w-[52px] truncate text-[10px] leading-tight text-[var(--studio-fg-muted)] sm:max-w-[120px] lg:max-w-[152px]">
                     {saveStatus}
                   </span>
                 ) : null}
@@ -200,7 +200,7 @@ export function TopBar({
                 role="menu"
                 aria-label="App menu"
                 className={`studio-popover absolute top-full z-50 mt-2.5 flex min-w-[232px] flex-col gap-1 rounded-2xl p-1.5 ${
-                  isLeftHanded ? 'right-0' : 'left-0'
+                  isLeftHanded ? 'left-0 md:left-auto md:right-0' : 'left-0'
                 }`}
               >
                 <button
@@ -271,7 +271,7 @@ export function TopBar({
           <div
             role="group"
             aria-label="History"
-            className="studio-pill pointer-events-auto flex items-center gap-0.5 rounded-full px-1 py-1"
+            className="studio-pill pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-full px-1 py-1"
           >
             <button
               type="button"
@@ -294,13 +294,16 @@ export function TopBar({
               <Redo2 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
             </button>
           </div>
+        </div>
 
-          {/* Primary Tools pill right beside History */}
-          <nav
-            aria-label="Primary tools"
-            className="pointer-events-auto flex max-w-full items-center"
-          >
-            <div className="studio-pill flex max-w-full flex-wrap items-center gap-0.5 rounded-3xl px-1.5 py-1 sm:rounded-full">
+        {/* Row 2 Centered (Desktop beside History): Primary Tools */}
+        <nav
+          aria-label="Primary tools"
+          className={`pointer-events-none order-3 flex w-full justify-center md:order-2 md:w-auto md:justify-start ${
+            isLeftHanded ? 'md:ml-auto' : 'md:mr-auto'
+          }`}
+        >
+          <div className="studio-pill pointer-events-auto flex max-w-full items-center gap-0.5 rounded-full px-1.5 py-1">
               <button
                 type="button"
                 onClick={() => engine?.setTool('draw')}
@@ -330,7 +333,7 @@ export function TopBar({
                     role="menu"
                     aria-label="Shape kinds"
                     className={`studio-popover absolute top-full z-50 mt-2.5 flex items-center gap-1 rounded-2xl p-1.5 ${
-                      isLeftHanded ? 'right-0' : 'left-0'
+                      isLeftHanded ? 'left-0 md:left-auto md:right-0' : 'left-0'
                     }`}
                   >
                     {SHAPE_OPTIONS.map((opt) => {
@@ -420,16 +423,15 @@ export function TopBar({
                 <Waves className="h-4 w-4" strokeWidth={1.7} />
               </button>
             </div>
-          </nav>
-        </div>
+        </nav>
 
-        {/* Secondary Utility Cluster: Theme quick toggle + Stage + More overflow */}
+        {/* Row 1 Right (Desktop Far Left in Kidal): Theme quick toggle + Stage + More overflow */}
         <div
-          className={`pointer-events-auto relative flex items-center ${
+          className={`pointer-events-auto relative order-2 flex shrink-0 items-center md:order-3 ${
             isLeftHanded ? 'md:justify-start' : 'justify-end'
           }`}
         >
-          <div className="studio-pill flex items-center gap-0.5 rounded-full px-1.5 py-1">
+          <div className="studio-pill flex items-center gap-0.5 rounded-full px-1 py-1 sm:px-1.5">
             <button
               type="button"
               onClick={toggleTheme}
@@ -475,7 +477,7 @@ export function TopBar({
               role="dialog"
               aria-label="More workspace options"
               className={`studio-popover studio-scrollbar absolute top-full z-50 mt-2.5 flex max-h-[calc(100vh-88px)] w-[min(284px,calc(100vw-24px))] flex-col gap-2.5 overflow-y-auto rounded-[22px] p-3 ${
-                isLeftHanded ? 'left-0' : 'right-0'
+                isLeftHanded ? 'right-0 md:left-0 md:right-auto' : 'right-0'
               }`}
             >
               {/* Focal Length */}

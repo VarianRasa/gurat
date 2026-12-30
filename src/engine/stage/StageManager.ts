@@ -430,6 +430,9 @@ export class StageManager {
     }
     if (patch.paperGrainEnabled !== undefined) {
       this.environment.paperGrainEnabled = patch.paperGrainEnabled;
+      if (patch.paperGrainEnabled === false && patch.surfaceTexture === undefined) {
+        this.environment.surfaceTexture = 'smooth';
+      }
     }
     if (patch.paperGrainIntensity !== undefined && Number.isFinite(patch.paperGrainIntensity)) {
       this.environment.paperGrainIntensity = clampOpacity(

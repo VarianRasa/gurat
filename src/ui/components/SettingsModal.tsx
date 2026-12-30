@@ -34,14 +34,14 @@ import {
 } from '../store/useGuratStore';
 
 export interface SettingsModalProps {
-  onCreateFromTemplate: (templateId: StarterTemplateId) => void;
+  onCreateFromTemplate: (templateId: StarterTemplateId) => Promise<boolean> | boolean | void;
 }
 
 const TABS: Array<{ id: SettingsTab; label: string; icon: ReactNode }> = [
-  { id: 'workspace', label: 'Workspace', icon: <SlidersHorizontal className="h-4 w-4" strokeWidth={1.75} /> },
-  { id: 'drawing', label: 'Drawing', icon: <PenTool className="h-4 w-4" strokeWidth={1.75} /> },
-  { id: 'canvas', label: 'Canvas & Templates', icon: <Palette className="h-4 w-4" strokeWidth={1.75} /> },
-  { id: 'shortcuts', label: 'Shortcuts', icon: <Keyboard className="h-4 w-4" strokeWidth={1.75} /> },
+  { id: 'workspace', label: 'Workspace', icon: <SlidersHorizontal className="h-4 w-4 shrink-0" strokeWidth={1.75} /> },
+  { id: 'drawing', label: 'Drawing', icon: <PenTool className="h-4 w-4 shrink-0" strokeWidth={1.75} /> },
+  { id: 'canvas', label: 'Canvas', icon: <Palette className="h-4 w-4 shrink-0" strokeWidth={1.75} /> },
+  { id: 'shortcuts', label: 'Shortcuts', icon: <Keyboard className="h-4 w-4 shrink-0" strokeWidth={1.75} /> },
 ];
 
 const DRAWING_PLANES: Array<{ id: DefaultPlaneMode; label: string; detail: string }> = [
@@ -225,7 +225,7 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
 
   const { environment } = snapshot;
   const activeTexture: SurfaceTextureId = environment.surfaceTexture ?? 'smooth';
-  const intensityDisabled = activeTexture === 'smooth';
+  const intensityDisabled = activeTexture === 'smooth' && !environment.paperGrainEnabled;
 
   return (
     <div
@@ -265,7 +265,7 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
           <div
             role="tablist"
             aria-label="Settings sections"
-            className="studio-scrollbar flex gap-1 overflow-x-auto rounded-2xl bg-[var(--studio-surface-subtle)] p-1 sm:grid sm:grid-cols-4"
+            className="grid grid-cols-2 gap-1 rounded-2xl bg-[var(--studio-surface-subtle)] p-1 sm:grid-cols-4"
           >
             {TABS.map((tab) => {
               const active = settingsTab === tab.id;
@@ -831,8 +831,7 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
                       key={tpl.id}
                       type="button"
                       onClick={() => {
-                        onCreateFromTemplate(tpl.id);
-                        setSettingsOpen(false);
+                        void onCreateFromTemplate(tpl.id);
                       }}
                       className="flex min-h-[68px] items-start gap-3 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3 text-left transition-colors hover:border-[var(--studio-ring)] hover:bg-[var(--studio-hover)]"
                     >

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { PenLine, X } from 'lucide-react';
 import {
   BRUSH_PRESETS,
@@ -190,6 +190,7 @@ export function BrushLibraryPopover() {
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const isLeftHanded = handedness === 'left';
   const idPrefix = useId();
+  const popoverRef = useRef<HTMLElement | null>(null);
 
   const [category, setCategory] = useState<BrushCategory>(() => getBrushPreset(snapshot.brushId).category);
 
@@ -198,6 +199,22 @@ export function BrushLibraryPopover() {
       setCategory(getBrushPreset(snapshot.brushId).category);
     }
   }, [openPopover, snapshot.brushId]);
+
+  useEffect(() => {
+    if (openPopover !== 'brush') return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (popoverRef.current?.contains(target)) return;
+      const el = target instanceof Element ? target : target.parentElement;
+      if (el?.closest('[aria-label="Brush controls"]')) return;
+      setOpenPopover('none');
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [openPopover, setOpenPopover]);
 
   if (openPopover !== 'brush') return null;
 
@@ -221,6 +238,7 @@ export function BrushLibraryPopover() {
 
   return (
     <section
+      ref={popoverRef}
       aria-label="Brush Library"
       className={`studio-popover fixed top-1/2 z-30 flex max-h-[calc(100vh-132px)] w-[min(324px,calc(100vw-88px))] -translate-y-1/2 flex-col overflow-hidden rounded-[22px] ${
         isLeftHanded ? 'right-[74px] sm:right-[78px]' : 'left-[74px] sm:left-[78px]'

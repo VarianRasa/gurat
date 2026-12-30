@@ -624,8 +624,10 @@ export function BrushSidebar() {
         <section
           ref={popoverRef}
           aria-label="Plane & Guides"
-          className={`studio-popover studio-scrollbar fixed top-1/2 z-30 flex max-h-[calc(100vh-110px)] w-[min(312px,calc(100vw-88px))] -translate-y-1/2 flex-col gap-3 overflow-y-auto rounded-[22px] p-3.5 ${
-            isLeftHanded ? 'right-[74px] sm:right-[78px]' : 'left-[74px] sm:left-[78px]'
+          className={`studio-popover studio-scrollbar fixed top-[calc(var(--gurat-topbar-h,124px)+8px)] z-30 flex max-h-[calc(100vh-var(--gurat-topbar-h,124px)-24px)] flex-col gap-3 overflow-y-auto rounded-[22px] p-3.5 md:top-1/2 md:max-h-[calc(100vh-140px)] md:w-[282px] md:-translate-y-1/2 ${
+            isLeftHanded
+              ? 'left-3 right-[74px] md:left-auto md:right-[78px]'
+              : 'left-[74px] right-3 md:left-[78px] md:right-auto'
           }`}
         >
           {/* Header */}

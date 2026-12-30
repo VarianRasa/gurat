@@ -17,6 +17,9 @@ import { CameraCubeWidget } from '../../src/ui/components/CameraCubeWidget';
 import { StageDrawer } from '../../src/ui/components/StageDrawer';
 import { BookmarksBar } from '../../src/ui/components/BookmarksBar';
 import { ProjectGalleryModal } from '../../src/ui/components/ProjectGalleryModal';
+import { CanvasesRail } from '../../src/ui/components/CanvasesRail';
+import { BrushLibraryPopover } from '../../src/ui/components/BrushLibraryPopover';
+import { ColorMaterialPopover } from '../../src/ui/components/ColorMaterialPopover';
 
 const uiSourceModules = import.meta.glob<string>(
   ['../../src/ui/**/*.{ts,tsx}', '../../src/App.tsx'],
@@ -344,8 +347,8 @@ describe('Ergonomic Studio Redesign (Approach A: L-Dock + Kidal + SettingsModal)
     fireEvent.click(screen.getByRole('button', { name: /yz\s*side wall/i }));
     expect(engine.setDefaultPlaneMode).toHaveBeenCalledWith('yz');
 
-    // Canvas & Templates tab: surface textures + starter templates
-    fireEvent.click(screen.getByRole('tab', { name: /canvas & templates/i }));
+    // Canvas tab: surface textures + starter templates
+    fireEvent.click(screen.getByRole('tab', { name: /^canvas$/i }));
     fireEvent.click(screen.getByRole('button', { name: /cold-press watercolor/i }));
     expect(engine.updateEnvironment).toHaveBeenCalledWith({ surfaceTexture: 'watercolor' });
 
@@ -357,7 +360,8 @@ describe('Ergonomic Studio Redesign (Approach A: L-Dock + Kidal + SettingsModal)
 
     fireEvent.click(screen.getByRole('button', { name: /isometric corner/i }));
     expect(onCreateFromTemplate).toHaveBeenCalledWith('isometric-room');
-    expect(useGuratStore.getState().settingsOpen).toBe(false);
+    // SettingsModal does not prematurely close before onCreateFromTemplate resolves/succeeds
+    expect(useGuratStore.getState().settingsOpen).toBe(true);
 
     // Reopen to Shortcuts tab
     act(() => {
@@ -408,6 +412,127 @@ describe('Ergonomic Studio Redesign (Approach A: L-Dock + Kidal + SettingsModal)
 
     fireEvent.click(screen.getByRole('button', { name: /shadow box stage/i }));
     expect(onCreateFromTemplate).toHaveBeenCalledWith('shadow-box-stage');
+  });
+
+  it('scopes Kidal TopBar popovers to md+, uses compact 2-row mobile order, anchors Plane & Guides below TopBar, and keeps all 4 Settings tabs visible', () => {
+    const { engine, emitSnapshot } = createErgonomicMockEngine();
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    act(() => {
+      useGuratStore.getState().setHandedness('left');
+      useGuratStore.getState().openSettings('canvas');
+    });
+
+    render(
+      <>
+        <TopBar onOpenGallery={vi.fn()} onOpenExport={vi.fn()} onQuickSave={vi.fn()} />
+        <BrushSidebar />
+        <SettingsModal onCreateFromTemplate={vi.fn()} />
+      </>,
+    );
+
+    const toolsNav = screen.getByRole('navigation', { name: /primary tools/i });
+    expect(toolsNav.className).toContain('order-3');
+    expect(toolsNav.className).toContain('md:order-2');
+
+    // App menu popover scopes Kidal right alignment to md+
+    fireEvent.click(screen.getByRole('button', { name: /app menu/i }));
+    const appMenu = screen.getByRole('menu', { name: /app menu/i });
+    expect(appMenu.className).toContain('left-0');
+    expect(appMenu.className).toContain('md:right-0');
+
+    // Shapes popover scopes Kidal right alignment to md+
+    fireEvent.click(screen.getByRole('button', { name: /^shape$/i }));
+    const shapesMenu = screen.getByRole('menu', { name: /shape kinds/i });
+    expect(shapesMenu.className).toContain('left-0');
+    expect(shapesMenu.className).toContain('md:right-0');
+
+    // More menu popover scopes Kidal left alignment to md+
+    fireEvent.click(screen.getByRole('button', { name: /more actions/i }));
+    const moreDialog = screen.getByRole('dialog', { name: /more workspace options/i });
+    expect(moreDialog.className).toContain('right-0');
+    expect(moreDialog.className).toContain('md:left-0');
+
+    // Plane & Guides anchors below TopBar on < md and mirrors in Kidal
+    fireEvent.click(screen.getByRole('button', { name: /plane & guides/i }));
+    const planePopover = screen.getByLabelText(/^plane & guides$/i);
+    expect(planePopover.className).toContain('top-[calc(var(--gurat-topbar-h,124px)+8px)]');
+    expect(planePopover.className).toContain('left-3');
+    expect(planePopover.className).toContain('right-[74px]');
+    expect(planePopover.className).toContain('md:w-[282px]');
+    expect(planePopover.className).toContain('md:right-[78px]');
+
+    // SettingsModal tabs use 2x2 mobile / 4-col desktop grid with no horizontal overflow
+    const tablist = screen.getByRole('tablist', { name: /settings sections/i });
+    expect(tablist.className).toContain('grid-cols-2');
+    expect(tablist.className).toContain('sm:grid-cols-4');
+    expect(tablist.className).not.toContain('overflow-x-auto');
+    expect(screen.getByRole('tab', { name: /^canvas$/i })).toBeTruthy();
+
+    // Texture Intensity slider enables when classic paperGrainEnabled is true even on 'smooth'
+    const intensitySlider = screen.getByLabelText(/texture intensity/i) as HTMLInputElement;
+    expect(intensitySlider.disabled).toBe(true);
+    act(() => {
+      emitSnapshot({
+        environment: {
+          ...engine.getSnapshot().environment,
+          surfaceTexture: 'smooth',
+          paperGrainEnabled: true,
+        },
+      });
+    });
+    expect(intensitySlider.disabled).toBe(false);
+  });
+
+  it('dismisses CanvasesRail new-canvas menu, BrushLibraryPopover, and ColorMaterialPopover on outside pointerdown while ignoring rail controls', () => {
+    const { engine } = createErgonomicMockEngine();
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    act(() => {
+      useGuratStore.getState().setCanvasesRailOpen(true);
+      useGuratStore.getState().setOpenPopover('new-canvas');
+    });
+
+    render(
+      <>
+        <div data-testid="outside-area">Canvas</div>
+        <BrushSidebar />
+        <BrushLibraryPopover />
+        <ColorMaterialPopover />
+        <CanvasesRail />
+      </>,
+    );
+
+    const outside = screen.getByTestId('outside-area');
+    const rail = screen.getByLabelText(/brush controls/i);
+
+    // new-canvas menu stays open on inside click, closes on outside pointerdown
+    fireEvent.pointerDown(screen.getByRole('menu', { name: /new canvas options/i }));
+    expect(useGuratStore.getState().openPopover).toBe('new-canvas');
+    fireEvent.pointerDown(outside);
+    expect(useGuratStore.getState().openPopover).toBe('none');
+
+    // BrushLibraryPopover ignores clicks inside itself or Brush controls, closes outside
+    act(() => {
+      useGuratStore.getState().setOpenPopover('brush');
+    });
+    fireEvent.pointerDown(screen.getByRole('region', { name: /^brush library$/i }));
+    expect(useGuratStore.getState().openPopover).toBe('brush');
+    fireEvent.pointerDown(rail);
+    expect(useGuratStore.getState().openPopover).toBe('brush');
+    fireEvent.pointerDown(outside);
+    expect(useGuratStore.getState().openPopover).toBe('none');
+
+    // ColorMaterialPopover ignores clicks inside itself or Brush controls, closes outside
+    act(() => {
+      useGuratStore.getState().setOpenPopover('color');
+    });
+    fireEvent.pointerDown(screen.getByRole('region', { name: /^color & material$/i }));
+    expect(useGuratStore.getState().openPopover).toBe('color');
+    fireEvent.pointerDown(rail);
+    expect(useGuratStore.getState().openPopover).toBe('color');
+    fireEvent.pointerDown(outside);
+    expect(useGuratStore.getState().openPopover).toBe('none');
   });
 
   it('contains zero em dashes across src/ui/ and src/App.tsx', () => {

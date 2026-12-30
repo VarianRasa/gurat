@@ -337,18 +337,22 @@ export default function App() {
   }, [engine, flushAutoSaveNow, refreshProjects]);
 
   const handleCreateFromTemplate = useCallback(
-    async (templateId: StarterTemplateId) => {
-      if (!engine) return;
+    async (templateId: StarterTemplateId): Promise<boolean> => {
+      if (!engine) return false;
       const store = projectStoreRef.current;
       const flushed = await flushAutoSaveNow(store);
       if (!flushed) {
-        setImportError('Could not save your current sketch before opening a template.');
-        return;
+        const message = 'Could not save your current sketch before opening a template.';
+        setImportError(message);
+        useGuratStore.getState().showToast(message);
+        return false;
       }
 
       const template = STARTER_TEMPLATES.find((t) => t.id === templateId);
       const name = template ? template.name : 'Untitled Sketch';
       const fresh = createProjectFromTemplate(createProjectId(), name, templateId);
+      useGuratStore.getState().setLayersCanvasId(null);
+      useGuratStore.getState().setOpenPopover('none');
       engine.hydrateProject(fresh);
       if (store && storageAvailableRef.current) {
         try {
@@ -357,14 +361,17 @@ export default function App() {
           setSaveStatus('Saved');
         } catch {
           setSaveStatus('Save failed');
+          useGuratStore.getState().showToast(`Could not save template "${name}".`);
+          return false;
         }
       }
       setImportError(null);
       setGalleryOpen(false);
-      setSettingsOpen(false);
+      useGuratStore.getState().setSettingsOpen(false);
       useGuratStore.getState().showToast(`Started from ${name}`);
+      return true;
     },
-    [engine, flushAutoSaveNow, refreshProjects, setSettingsOpen],
+    [engine, flushAutoSaveNow, refreshProjects],
   );
 
   const handleOpenProject = useCallback(
@@ -933,9 +940,7 @@ export default function App() {
       />
 
       <SettingsModal
-        onCreateFromTemplate={(templateId) => {
-          void handleCreateFromTemplate(templateId);
-        }}
+        onCreateFromTemplate={(templateId) => handleCreateFromTemplate(templateId)}
       />
     </main>
   );

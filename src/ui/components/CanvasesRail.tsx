@@ -86,10 +86,25 @@ export function CanvasesRail() {
     value: number;
   } | null>(null);
   const engineRef = useRef(engine);
+  const newCanvasMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     engineRef.current = engine;
   }, [engine]);
+
+  useEffect(() => {
+    if (openPopover !== 'new-canvas') return;
+    const onPointerDown = (e: PointerEvent) => {
+      const container = newCanvasMenuRef.current;
+      if (container && !container.contains(e.target as Node)) {
+        setOpenPopover('none');
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [openPopover, setOpenPopover]);
 
   const commitPendingOpacity = () => {
     const pending = pendingOpacityRef.current;
@@ -246,7 +261,7 @@ export function CanvasesRail() {
         <div className="studio-divider-x" aria-hidden="true" />
 
         {/* Add canvas menu + 1-tap Portal Frame */}
-        <div className="relative flex flex-col gap-1">
+        <div ref={newCanvasMenuRef} className="relative flex flex-col gap-1">
           <button
             type="button"
             onClick={() => togglePopover('new-canvas')}
