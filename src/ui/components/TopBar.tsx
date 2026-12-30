@@ -14,8 +14,10 @@ import {
   MousePointer2,
   PaintBucket,
   PenTool,
+  Redo2,
   Save,
   Shapes,
+  Undo2,
   Waves,
   Wind,
 } from 'lucide-react';
@@ -140,56 +142,86 @@ export function TopBar({
         ref={headerRef}
         className="pointer-events-none fixed inset-x-0 top-0 z-40 flex flex-wrap items-start justify-between gap-2 p-3 sm:gap-3 sm:p-4"
       >
-      {/* Top-left floating document pill */}
-      <div className="studio-pill pointer-events-auto flex max-w-full items-center gap-1 rounded-full px-1.5 py-1">
-        <button
-          type="button"
-          onClick={onOpenGallery}
-          aria-label="Open project gallery"
-          title="Projects & Gallery"
-          className="studio-btn gap-2 px-3 text-[13px] font-semibold tracking-tight"
-        >
-          <Menu className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-          <span className="hidden sm:inline">Gurat</span>
-        </button>
-
-        <span className="studio-divider-y" aria-hidden="true" />
-
-        <div className="flex min-w-0 flex-col px-2.5">
-          <span
-            className="max-w-[116px] truncate text-[12.5px] font-medium leading-tight tracking-tight sm:max-w-[190px]"
-            title={snapshot.projectName}
+      {/* Top-left floating document + history pills */}
+      <div className="pointer-events-none flex max-w-full flex-wrap items-center gap-2">
+        <div className="studio-pill pointer-events-auto flex max-w-full items-center gap-1 rounded-full px-1.5 py-1">
+          <button
+            type="button"
+            onClick={onOpenGallery}
+            aria-label="Open project gallery"
+            title="Projects & Gallery"
+            className="studio-btn gap-2 px-3 text-[13px] font-semibold tracking-tight"
           >
-            {snapshot.projectName}
-          </span>
-          {saveStatus ? (
-            <span className="truncate text-[10px] leading-tight text-[var(--studio-fg-muted)]">
-              {saveStatus}
+            <Menu className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+            <span className="hidden sm:inline">Gurat</span>
+          </button>
+
+          <span className="studio-divider-y" aria-hidden="true" />
+
+          <div className="flex min-w-0 flex-col px-2">
+            <span
+              className="max-w-[96px] truncate text-[12.5px] font-medium leading-tight tracking-tight sm:max-w-[168px]"
+              title={snapshot.projectName}
+            >
+              {snapshot.projectName}
             </span>
-          ) : null}
+            {saveStatus ? (
+              <span className="truncate text-[10px] leading-tight text-[var(--studio-fg-muted)]">
+                {saveStatus}
+              </span>
+            ) : null}
+          </div>
+
+          <span className="studio-divider-y hidden sm:block" aria-hidden="true" />
+
+          <button
+            type="button"
+            onClick={onQuickSave}
+            aria-label="Save project"
+            title="Save (Ctrl+S)"
+            className="studio-btn"
+          >
+            <Save className="h-4 w-4" strokeWidth={1.65} />
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenExport}
+            aria-label="Export"
+            title="Export PNG / JPG / WebM / GLB"
+            className="studio-btn"
+          >
+            <Download className="h-4 w-4" strokeWidth={1.65} />
+          </button>
         </div>
 
-        <span className="studio-divider-y hidden sm:block" aria-hidden="true" />
-
-        <button
-          type="button"
-          onClick={onQuickSave}
-          aria-label="Save project"
-          title="Save (Ctrl+S)"
-          className="studio-btn"
+        {/* Dedicated Undo / Redo quick-access pill */}
+        <div
+          role="group"
+          aria-label="History"
+          className="studio-pill pointer-events-auto flex items-center gap-0.5 rounded-full px-1 py-1"
         >
-          <Save className="h-4 w-4" strokeWidth={1.65} />
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenExport}
-          aria-label="Export"
-          title="Export PNG / JPG / WebM / GLB"
-          className="studio-btn"
-        >
-          <Download className="h-4 w-4" strokeWidth={1.65} />
-        </button>
+          <button
+            type="button"
+            disabled={!snapshot.canUndo}
+            onClick={() => engine?.undo()}
+            aria-label="Undo"
+            title="Undo (Ctrl+Z)"
+            className="studio-btn shrink-0"
+          >
+            <Undo2 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            disabled={!snapshot.canRedo}
+            onClick={() => engine?.redo()}
+            aria-label="Redo"
+            title="Redo (Ctrl+Shift+Z)"
+            className="studio-btn shrink-0"
+          >
+            <Redo2 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       {/* Top-center floating focal length pill (wraps cleanly on narrow mobile) */}
