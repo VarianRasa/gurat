@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { CameraState, Vec3 } from './types';
 
 export type ViewPreset = 'home' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
+export type CameraQuaternion = [number, number, number, number];
 
 export const SENSOR_HEIGHT_MM = 24;
 
@@ -36,6 +37,22 @@ const _offset = new THREE.Vector3();
 const _forward = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _up = new THREE.Vector3();
+const _homeMatrix = new THREE.Matrix4();
+const _homeQuat = new THREE.Quaternion();
+const _homeEye = new THREE.Vector3();
+const _homeOrigin = new THREE.Vector3(0, 0, 0);
+
+export function getHomeCameraQuaternion(): CameraQuaternion {
+  const sinPolar = Math.sin(HOME_POLAR);
+  _homeEye.set(
+    HOME_DISTANCE * sinPolar * Math.sin(HOME_AZIMUTH),
+    HOME_DISTANCE * Math.cos(HOME_POLAR),
+    HOME_DISTANCE * sinPolar * Math.cos(HOME_AZIMUTH),
+  );
+  _homeMatrix.lookAt(_homeEye, _homeOrigin, _worldUp);
+  _homeQuat.setFromRotationMatrix(_homeMatrix);
+  return [_homeQuat.x, _homeQuat.y, _homeQuat.z, _homeQuat.w];
+}
 
 function clamp(value: number, min: number, max: number): number {
   if (value < min) return min;
@@ -220,6 +237,11 @@ export class CameraRig {
 
   getTarget(): THREE.Vector3 {
     return this.desiredTarget.clone();
+  }
+
+  getOrientationQuaternion(): CameraQuaternion {
+    const q = this.camera.quaternion;
+    return [q.x, q.y, q.z, q.w];
   }
 
   getFocalLengthMm(): number {

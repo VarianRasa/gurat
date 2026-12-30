@@ -616,7 +616,7 @@ describe('GuratSerializer', () => {
     expect(Number.isFinite(p.updatedAt)).toBe(true);
     expect(p.activeGroupId).toBe('g-1');
     expect(p.activeGuideId).toBeNull();
-    expect(p.defaultPlaneMode).toBe('ground');
+    expect(p.defaultPlaneMode).toBe('view');
     expect(p.guideLock).toBe(false);
     expect(p.isolateGuide).toBe(false);
     expect(p.schemaVersion).toBe(3);

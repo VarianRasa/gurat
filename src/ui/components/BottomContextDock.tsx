@@ -1014,7 +1014,7 @@ export function BottomContextDock() {
 
         {renderGuideModifierSliders(activeGuide)}
 
-        {/* Ground / View plane switch */}
+        {/* 3D View / Ground plane switch */}
         <button
           type="button"
           onClick={() =>
@@ -1023,14 +1023,20 @@ export function BottomContextDock() {
             )
           }
           aria-label={`Default plane: ${
-            snapshot.defaultPlaneMode === 'ground' ? 'Ground' : 'View'
+            snapshot.defaultPlaneMode === 'ground' ? 'Ground' : '3D View'
           }`}
-          title="Switch default drawing plane (Ground / View)"
-          className="studio-btn gap-1.5 px-2.5 text-[12px] font-medium tracking-tight"
+          title={
+            snapshot.defaultPlaneMode === 'ground'
+              ? 'Drawing on horizontal Ground plane (Y = 0). Click to switch to 3D View plane'
+              : 'Drawing in 3D View (follows camera angle across X, Y, Z). Click to lock to Ground floor'
+          }
+          className={`studio-btn gap-1.5 px-2.5 text-[12px] font-medium tracking-tight ${
+            snapshot.defaultPlaneMode === 'view' ? 'studio-btn-active' : ''
+          }`}
         >
           <Layers className="h-4 w-4 shrink-0" strokeWidth={1.65} />
           <span className="hidden sm:inline">
-            {snapshot.defaultPlaneMode === 'ground' ? 'Ground' : 'View'}
+            {snapshot.defaultPlaneMode === 'ground' ? 'Ground' : '3D View'}
           </span>
         </button>
 

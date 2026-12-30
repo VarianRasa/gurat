@@ -223,7 +223,7 @@ export class GuideManager {
 
   private entries = new Map<string, GuideEntry>();
   private activeGuideId: string | null = null;
-  private defaultPlaneMode: DefaultPlaneMode = 'ground';
+  private defaultPlaneMode: DefaultPlaneMode = 'view';
   private guideLock = false;
   private isolate = false;
   private nextGuideSeq = 1;

@@ -293,13 +293,59 @@ describe('GuideManager', () => {
     expect(onSphereHit?.clamped).toBe(false);
   });
 
-  it('uses default ground plane (Y = 0) and view-aligned focal plane when no guide is active', () => {
+  it('defaults to view-aligned 3D focal plane and supports switching to ground plane (Y = 0)', () => {
     const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 100);
     camera.position.set(0, 4, 6);
     camera.lookAt(0, 1, -2);
     camera.updateMatrixWorld(true);
     const orbitTarget = new THREE.Vector3(0, 1, -2);
 
+    // Default mode is 'view': draws directly in 3D facing the camera (supports Y-axis & orbiting depth)
+    expect(manager.getDefaultPlaneMode()).toBe('view');
+    const viewDir = new THREE.Vector3();
+    camera.getWorldDirection(viewDir);
+    const centerRay = new THREE.Ray(camera.position.clone(), viewDir.clone());
+    const viewHit = manager.raycastSurface(centerRay, camera, orbitTarget, false, null);
+    expect(viewHit).not.toBeNull();
+    expect(viewHit?.guideId).toBeNull();
+    expect(viewHit?.clamped).toBe(false);
+    expect(viewHit?.position[0]).toBeCloseTo(orbitTarget.x, 3);
+    expect(viewHit?.position[1]).toBeCloseTo(orbitTarget.y, 3);
+    expect(viewHit?.position[2]).toBeCloseTo(orbitTarget.z, 3);
+    const hitNormal = new THREE.Vector3(...viewHit!.normal);
+    expect(hitNormal.dot(viewDir)).toBeCloseTo(-1, 3);
+
+    // Drawing from Front view (+Z) produces vertical Y-axis movement without needing a 3D Guide
+    const frontCam = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 100);
+    frontCam.position.set(0, 0, 10);
+    frontCam.lookAt(0, 0, 0);
+    frontCam.updateMatrixWorld(true);
+    const upRay = new THREE.Ray(
+      frontCam.position.clone(),
+      new THREE.Vector3(0, 2, -10).normalize(),
+    );
+    const frontHit = manager.raycastSurface(upRay, frontCam, new THREE.Vector3(0, 0, 0), false, null);
+    expect(frontHit).not.toBeNull();
+    expect(frontHit!.position[1]).toBeCloseTo(2, 3);
+    expect(frontHit!.position[2]).toBeCloseTo(0, 3);
+
+    // Orbit 90 deg to Right view (+X): drawing produces depth along Z and height along Y
+    const rightCam = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 100);
+    rightCam.position.set(10, 0, 0);
+    rightCam.lookAt(0, 0, 0);
+    rightCam.updateMatrixWorld(true);
+    const sideRay = new THREE.Ray(
+      rightCam.position.clone(),
+      new THREE.Vector3(-10, 1.5, -2.5).normalize(),
+    );
+    const sideHit = manager.raycastSurface(sideRay, rightCam, new THREE.Vector3(0, 0, 0), false, null);
+    expect(sideHit).not.toBeNull();
+    expect(sideHit!.position[0]).toBeCloseTo(0, 3);
+    expect(sideHit!.position[1]).toBeCloseTo(1.5, 3);
+    expect(sideHit!.position[2]).toBeCloseTo(-2.5, 3);
+
+    // Switch explicitly to horizontal ground plane (Y = 0)
+    manager.setDefaultPlaneMode('ground');
     expect(manager.getDefaultPlaneMode()).toBe('ground');
     const angledDownRay = new THREE.Ray(
       new THREE.Vector3(1, 5, 0),
@@ -315,21 +361,6 @@ describe('GuideManager', () => {
     // Parallel ray to ground plane returns null
     const parallelRay = new THREE.Ray(new THREE.Vector3(0, 2, 0), new THREE.Vector3(1, 0, 0));
     expect(manager.raycastSurface(parallelRay, camera, orbitTarget, false, null)).toBeNull();
-
-    // Switch to view-aligned focal plane through orbitTarget
-    manager.setDefaultPlaneMode('view');
-    expect(manager.getDefaultPlaneMode()).toBe('view');
-    const viewDir = new THREE.Vector3();
-    camera.getWorldDirection(viewDir);
-    const centerRay = new THREE.Ray(camera.position.clone(), viewDir.clone());
-    const viewHit = manager.raycastSurface(centerRay, camera, orbitTarget, false, null);
-    expect(viewHit).not.toBeNull();
-    expect(viewHit?.guideId).toBeNull();
-    expect(viewHit?.position[0]).toBeCloseTo(orbitTarget.x, 3);
-    expect(viewHit?.position[1]).toBeCloseTo(orbitTarget.y, 3);
-    expect(viewHit?.position[2]).toBeCloseTo(orbitTarget.z, 3);
-    const hitNormal = new THREE.Vector3(...viewHit!.normal);
-    expect(hitNormal.dot(viewDir)).toBeCloseTo(-1, 3);
   });
 
   it('enforces Guide Isolation by guideId and surface proximity epsilon', () => {
