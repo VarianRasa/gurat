@@ -1,29 +1,35 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import {
+  Aperture,
   Circle,
-  Clipboard,
   ClipboardPaste,
   Contrast,
   Copy,
   Download,
   Eraser,
+  Film,
   FlipHorizontal2,
+  FolderOpen,
   Layers,
   Menu,
   Minus,
+  Moon,
+  MoreVertical,
   MousePointer2,
+  Orbit,
   PaintBucket,
   PenTool,
   Redo2,
   Save,
+  Settings,
   Shapes,
+  Sun,
   Undo2,
   Waves,
   Wind,
 } from 'lucide-react';
 import type { MirrorPlaneConfig, ShapeKind } from '../../engine/core/types';
 import { useGuratStore } from '../store/useGuratStore';
-import { FocalLengthPill } from './FocalLengthPill';
 
 export interface TopBarProps {
   onOpenGallery(): void;
@@ -47,6 +53,7 @@ const SHAPE_OPTIONS: Array<{ kind: ShapeKind; label: string; icon: React.ReactNo
 ];
 
 const MIRROR_AXES: Array<MirrorPlaneConfig['axis']> = ['x', 'y', 'z'];
+const LENS_PRESETS = [24, 35, 50, 85, 120] as const;
 
 export function TopBar({
   onOpenGallery,
@@ -58,13 +65,20 @@ export function TopBar({
   const snapshot = useGuratStore((s) => s.snapshot);
   const openPopover = useGuratStore((s) => s.openPopover);
   const stageOpen = useGuratStore((s) => s.stageOpen);
+  const theme = useGuratStore((s) => s.theme);
+  const handedness = useGuratStore((s) => s.handedness);
+  const bookmarksOpen = useGuratStore((s) => s.bookmarksOpen);
   const toastMessage = useGuratStore((s) => s.toastMessage);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const togglePopover = useGuratStore((s) => s.togglePopover);
   const setStageOpen = useGuratStore((s) => s.setStageOpen);
+  const toggleTheme = useGuratStore((s) => s.toggleTheme);
+  const toggleBookmarks = useGuratStore((s) => s.toggleBookmarks);
+  const openSettings = useGuratStore((s) => s.openSettings);
 
+  const isLeftHanded = handedness === 'left';
+  const idPrefix = useId();
   const headerRef = useRef<HTMLElement | null>(null);
-  const [clipboardOpen, setClipboardOpen] = useState(false);
 
   useEffect(() => {
     const el = headerRef.current;
@@ -84,22 +98,31 @@ export function TopBar({
     };
   }, []);
 
-  useEffect(() => {
-    if (!engine) return;
-    return engine.events.on('strokeStart', () => {
-      setClipboardOpen(false);
-    });
-  }, [engine]);
+  const isTopBarMenuOpen =
+    openPopover === 'app-menu' || openPopover === 'more-menu' || openPopover === 'shapes';
 
   useEffect(() => {
-    if (openPopover !== 'none' && clipboardOpen) {
-      setClipboardOpen(false);
-    }
-  }, [openPopover, clipboardOpen]);
+    if (!isTopBarMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const header = headerRef.current;
+      if (header && !header.contains(e.target as Node)) {
+        setOpenPopover('none');
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [isTopBarMenuOpen, setOpenPopover]);
 
   const isErase = snapshot.activeTool === 'erase';
   const isVacuum = snapshot.activeTool === 'vacuum';
   const isEraseGroupActive = isErase || isVacuum;
+  const roundedMm = Math.round(Math.max(18, Math.min(120, snapshot.focalLengthMm)));
+  const canDuplicate =
+    snapshot.selectedStrokeIds.length > 0 ||
+    snapshot.selectedFillIds.length > 0 ||
+    snapshot.selectedGuideId !== null;
 
   const handleEraseClick = () => {
     if (!engine) return;
@@ -122,362 +145,536 @@ export function TopBar({
     }
   };
 
-  const handleCycleMirrorAxis = () => {
-    if (!engine) return;
-    const idx = MIRROR_AXES.indexOf(snapshot.mirror.axis);
-    const nextAxis = MIRROR_AXES[(idx + 1) % MIRROR_AXES.length];
-    engine.setMirror({ axis: nextAxis });
-  };
-
-  const handleToggleClipboard = () => {
-    if (openPopover !== 'none') {
-      setOpenPopover('none');
-    }
-    setClipboardOpen((prev) => !prev);
-  };
-
   return (
     <>
       <header
         ref={headerRef}
-        className="pointer-events-none fixed inset-x-0 top-0 z-40 flex flex-wrap items-start justify-between gap-2 p-3 sm:gap-3 sm:p-4"
+        className={`pointer-events-none fixed inset-x-0 top-0 z-40 flex flex-wrap items-start justify-between gap-2 p-3 sm:gap-3 sm:p-4 ${
+          isLeftHanded ? 'md:flex-row-reverse' : ''
+        }`}
       >
-      {/* Top-left floating document + history pills */}
-      <div className="pointer-events-none flex max-w-full flex-wrap items-center gap-2">
-        <div className="studio-pill pointer-events-auto flex max-w-full items-center gap-1 rounded-full px-1.5 py-1">
-          <button
-            type="button"
-            onClick={onOpenGallery}
-            aria-label="Open project gallery"
-            title="Projects & Gallery"
-            className="studio-btn gap-2 px-3 text-[13px] font-semibold tracking-tight"
-          >
-            <Menu className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-            <span className="hidden sm:inline">Gurat</span>
-          </button>
-
-          <span className="studio-divider-y" aria-hidden="true" />
-
-          <div className="flex min-w-0 flex-col px-2">
-            <span
-              className="max-w-[96px] truncate text-[12.5px] font-medium leading-tight tracking-tight sm:max-w-[168px]"
-              title={snapshot.projectName}
-            >
-              {snapshot.projectName}
-            </span>
-            {saveStatus ? (
-              <span className="truncate text-[10px] leading-tight text-[var(--studio-fg-muted)]">
-                {saveStatus}
-              </span>
-            ) : null}
-          </div>
-
-          <span className="studio-divider-y hidden sm:block" aria-hidden="true" />
-
-          <button
-            type="button"
-            onClick={onQuickSave}
-            aria-label="Save project"
-            title="Save (Ctrl+S)"
-            className="studio-btn"
-          >
-            <Save className="h-4 w-4" strokeWidth={1.65} />
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenExport}
-            aria-label="Export"
-            title="Export PNG / JPG / WebM / GLB"
-            className="studio-btn"
-          >
-            <Download className="h-4 w-4" strokeWidth={1.65} />
-          </button>
-        </div>
-
-        {/* Dedicated Undo / Redo quick-access pill */}
+        {/* Primary Ergonomic Cluster: App Menu + History + Primary Tools */}
         <div
-          role="group"
-          aria-label="History"
-          className="studio-pill pointer-events-auto flex items-center gap-0.5 rounded-full px-1 py-1"
+          className={`pointer-events-none flex max-w-full flex-wrap items-center gap-2 ${
+            isLeftHanded ? 'md:flex-row-reverse md:justify-start' : ''
+          }`}
         >
-          <button
-            type="button"
-            disabled={!snapshot.canUndo}
-            onClick={() => engine?.undo()}
-            aria-label="Undo"
-            title="Undo (Ctrl+Z)"
-            className="studio-btn shrink-0"
-          >
-            <Undo2 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            disabled={!snapshot.canRedo}
-            onClick={() => engine?.redo()}
-            aria-label="Redo"
-            title="Redo (Ctrl+Shift+Z)"
-            className="studio-btn shrink-0"
-          >
-            <Redo2 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      {/* Top-center floating focal length pill (wraps cleanly on narrow mobile) */}
-      <div className="pointer-events-auto order-3 flex w-full justify-center md:order-none md:w-auto">
-        <FocalLengthPill />
-      </div>
-
-      {/* Top-right floating tool pill bar */}
-      <nav
-        aria-label="Primary tools"
-        className="pointer-events-auto relative flex max-w-full flex-wrap items-center justify-end gap-2"
-      >
-        <div className="studio-pill flex max-w-full flex-wrap items-center gap-0.5 rounded-3xl px-1.5 py-1 sm:rounded-full">
-          {/* Draw */}
-          <button
-            type="button"
-            onClick={() => engine?.setTool('draw')}
-            aria-label="Draw"
-            aria-pressed={snapshot.activeTool === 'draw'}
-            title="Draw (B)"
-            className={`studio-btn ${snapshot.activeTool === 'draw' ? 'studio-btn-active' : ''}`}
-          >
-            <PenTool className="h-4 w-4" strokeWidth={1.7} />
-          </button>
-
-          {/* Shape + anchored picker */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={handleShapeButtonClick}
-              aria-label="Shape"
-              aria-pressed={snapshot.activeTool === 'shape'}
-              aria-expanded={openPopover === 'shapes'}
-              title={`Draw Shape: ${snapshot.shapeKind}`}
-              className={`studio-btn ${snapshot.activeTool === 'shape' ? 'studio-btn-active' : ''}`}
-            >
-              <Shapes className="h-4 w-4" strokeWidth={1.7} />
-            </button>
-
-            {openPopover === 'shapes' ? (
-              <div
-                role="menu"
-                aria-label="Shape kinds"
-                className="studio-popover absolute right-0 top-full mt-2.5 flex items-center gap-1 rounded-2xl p-1.5"
-              >
-                {SHAPE_OPTIONS.map((opt) => {
-                  const active = snapshot.shapeKind === opt.kind;
-                  return (
-                    <button
-                      key={opt.kind}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        engine?.setShapeKind(opt.kind);
-                        engine?.setTool('shape');
-                        setOpenPopover('none');
-                      }}
-                      aria-label={opt.label}
-                      className={`studio-chip gap-1.5 whitespace-nowrap ${active ? 'studio-chip-active' : ''}`}
-                    >
-                      {opt.icon}
-                      <span>{opt.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : null}
-          </div>
-
-          {/* Fill */}
-          <button
-            type="button"
-            onClick={() => engine?.setTool('fill')}
-            aria-label="Fill"
-            aria-pressed={snapshot.activeTool === 'fill'}
-            title="Fill (F)"
-            className={`studio-btn ${snapshot.activeTool === 'fill' ? 'studio-btn-active' : ''}`}
-          >
-            <PaintBucket className="h-4 w-4" strokeWidth={1.7} />
-          </button>
-
-          <span className="studio-divider-y mx-0.5" aria-hidden="true" />
-
-          {/* Erase / Vacuum (2nd tap toggles Vacuum) */}
-          <button
-            type="button"
-            onClick={handleEraseClick}
-            aria-label={isVacuum ? 'Erase (Vacuum mode)' : 'Erase'}
-            aria-pressed={isEraseGroupActive}
-            title={
-              isVacuum
-                ? 'Vacuum (V) - deletes whole strokes · Tap again for Erase'
-                : 'Erase (E) · Tap again for Vacuum (V)'
-            }
-            className={`studio-btn relative gap-1.5 px-2.5 ${
-              isEraseGroupActive ? 'studio-btn-active' : ''
-            }`}
-          >
-            {isVacuum ? (
-              <Wind className="h-4 w-4" strokeWidth={1.75} />
-            ) : (
-              <Eraser className="h-4 w-4" strokeWidth={1.7} />
-            )}
-            {isVacuum ? (
-              <span className="hidden text-[11px] font-medium tracking-tight md:inline">
-                Vacuum
-              </span>
-            ) : null}
-          </button>
-
-          {/* Select */}
-          <button
-            type="button"
-            onClick={() => engine?.setTool('select')}
-            aria-label="Select"
-            aria-pressed={snapshot.activeTool === 'select'}
-            title="Select (S): click to pick or drag to multi-select"
-            className={`studio-btn ${snapshot.activeTool === 'select' ? 'studio-btn-active' : ''}`}
-          >
-            <MousePointer2 className="h-4 w-4" strokeWidth={1.7} />
-          </button>
-
-          {/* Liquify */}
-          <button
-            type="button"
-            onClick={() => engine?.setTool('liquify')}
-            aria-label="Liquify"
-            aria-pressed={snapshot.activeTool === 'liquify'}
-            title="Liquify (L)"
-            className={`studio-btn ${snapshot.activeTool === 'liquify' ? 'studio-btn-active' : ''}`}
-          >
-            <Waves className="h-4 w-4" strokeWidth={1.7} />
-          </button>
-
-          <span className="studio-divider-y mx-0.5" aria-hidden="true" />
-
-          {/* Live Mirror + subtle axis pill when enabled */}
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => engine?.setMirror({ enabled: !snapshot.mirror.enabled })}
-              aria-label="Mirror"
-              aria-pressed={snapshot.mirror.enabled}
-              title={`Live Mirror (M) · ${snapshot.mirror.axis.toUpperCase()} plane`}
-              className={`studio-btn ${snapshot.mirror.enabled ? 'studio-btn-active' : ''}`}
-            >
-              <FlipHorizontal2 className="h-4 w-4" strokeWidth={1.7} />
-            </button>
-            {snapshot.mirror.enabled ? (
+          {/* App Menu (Hamburger) + Project Name + Save status */}
+          <div className="relative pointer-events-auto">
+            <div className="studio-pill flex max-w-full items-center gap-1 rounded-full px-1.5 py-1">
               <button
                 type="button"
-                onClick={handleCycleMirrorAxis}
-                aria-label={`Mirror axis ${snapshot.mirror.axis.toUpperCase()}`}
-                title="Cycle mirror plane axis"
-                className="studio-btn px-2 text-[11px] font-semibold uppercase tracking-wide text-[var(--studio-accent)]"
+                onClick={() => togglePopover('app-menu')}
+                aria-label="App Menu"
+                aria-expanded={openPopover === 'app-menu'}
+                aria-haspopup="menu"
+                title="Menu (Projects, Save, Export, Settings)"
+                className={`studio-btn shrink-0 ${
+                  openPopover === 'app-menu' ? 'studio-btn-active' : ''
+                }`}
               >
-                {snapshot.mirror.axis}
+                <Menu className="h-4 w-4 shrink-0" strokeWidth={1.8} />
               </button>
-            ) : null}
-          </div>
 
-          {/* Clipboard */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={handleToggleClipboard}
-              aria-label="Clipboard"
-              aria-expanded={clipboardOpen}
-              title="Clipboard (Copy / Paste / Duplicate)"
-              className={`studio-btn ${clipboardOpen ? 'studio-btn-active' : ''}`}
-            >
-              <Clipboard className="h-4 w-4" strokeWidth={1.7} />
-            </button>
+              <span className="studio-divider-y" aria-hidden="true" />
 
-            {clipboardOpen ? (
+              <button
+                type="button"
+                onClick={onOpenGallery}
+                title={`${snapshot.projectName} (Open Projects)`}
+                className="flex min-h-10 min-w-0 flex-col justify-center rounded-full px-2 text-left transition-colors hover:bg-[var(--studio-hover)]"
+              >
+                <span className="max-w-[84px] truncate text-[12.5px] font-semibold leading-tight tracking-tight sm:max-w-[152px]">
+                  {snapshot.projectName}
+                </span>
+                {saveStatus ? (
+                  <span className="max-w-[84px] truncate text-[10px] leading-tight text-[var(--studio-fg-muted)] sm:max-w-[152px]">
+                    {saveStatus}
+                  </span>
+                ) : null}
+              </button>
+            </div>
+
+            {openPopover === 'app-menu' ? (
               <div
                 role="menu"
-                aria-label="Clipboard actions"
-                className="studio-popover absolute right-0 top-full mt-2.5 flex min-w-[164px] flex-col gap-1 rounded-2xl p-1.5"
+                aria-label="App menu"
+                className={`studio-popover absolute top-full z-50 mt-2.5 flex min-w-[232px] flex-col gap-1 rounded-2xl p-1.5 ${
+                  isLeftHanded ? 'right-0' : 'left-0'
+                }`}
               >
                 <button
                   type="button"
                   role="menuitem"
-                  disabled={snapshot.selectedStrokeIds.length === 0}
                   onClick={() => {
-                    engine?.copySelected();
-                    setClipboardOpen(false);
+                    setOpenPopover('none');
+                    onOpenGallery();
                   }}
-                  className="studio-chip w-full justify-start gap-2 disabled:opacity-35"
+                  className="studio-chip w-full justify-start gap-2.5 px-3"
                 >
-                  <Copy className="h-3.5 w-3.5" strokeWidth={1.7} />
-                  <span>Copy</span>
+                  <FolderOpen className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                  <span>Projects &amp; Templates</span>
                 </button>
                 <button
                   type="button"
                   role="menuitem"
-                  disabled={snapshot.clipboardCount === 0}
                   onClick={() => {
-                    engine?.pasteClipboard();
-                    setClipboardOpen(false);
+                    setOpenPopover('none');
+                    onQuickSave();
                   }}
-                  className="studio-chip w-full justify-start gap-2 disabled:opacity-35"
+                  className="studio-chip w-full justify-between gap-2 px-3"
                 >
-                  <ClipboardPaste className="h-3.5 w-3.5" strokeWidth={1.7} />
-                  <span>
-                    Paste{snapshot.clipboardCount > 0 ? ` (${snapshot.clipboardCount})` : ''}
+                  <span className="flex items-center gap-2.5">
+                    <Save className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                    <span>Save Sketch</span>
                   </span>
+                  <kbd className="font-mono text-[10px] text-[var(--studio-fg-muted)]">
+                    Ctrl+S
+                  </kbd>
                 </button>
                 <button
                   type="button"
                   role="menuitem"
-                  disabled={
-                    snapshot.selectedStrokeIds.length === 0 &&
-                    snapshot.selectedFillIds.length === 0 &&
-                    snapshot.selectedGuideId === null
-                  }
                   onClick={() => {
-                    engine?.duplicateSelected();
-                    setClipboardOpen(false);
+                    setOpenPopover('none');
+                    onOpenExport();
                   }}
-                  className="studio-chip w-full justify-start gap-2 disabled:opacity-35"
+                  className="studio-chip w-full justify-start gap-2.5 px-3"
                 >
-                  <Copy className="h-3.5 w-3.5" strokeWidth={1.7} />
-                  <span>Duplicate</span>
+                  <Download className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                  <span>Export PNG / WebM / GLB</span>
+                </button>
+
+                <div className="studio-divider-x my-0.5" aria-hidden="true" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    openSettings('workspace');
+                  }}
+                  className="studio-chip w-full justify-between gap-2 px-3"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Settings className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                    <span>Settings</span>
+                  </span>
+                  <kbd className="font-mono text-[10px] text-[var(--studio-fg-muted)]">
+                    Ctrl+,
+                  </kbd>
                 </button>
               </div>
             ) : null}
           </div>
 
-          <span className="studio-divider-y mx-0.5" aria-hidden="true" />
-
-          {/* Context Fade toggle */}
-          <button
-            type="button"
-            onClick={() => engine?.setContextFade(!snapshot.contextFadeEnabled)}
-            aria-label="Context Fade"
-            aria-pressed={snapshot.contextFadeEnabled}
-            title="Context Fade (C) - dim surrounding canvases & layers"
-            className={`studio-btn ${snapshot.contextFadeEnabled ? 'studio-btn-active' : ''}`}
+          {/* Always-visible History pill */}
+          <div
+            role="group"
+            aria-label="History"
+            className="studio-pill pointer-events-auto flex items-center gap-0.5 rounded-full px-1 py-1"
           >
-            <Contrast className="h-4 w-4" strokeWidth={1.7} />
-          </button>
+            <button
+              type="button"
+              disabled={!snapshot.canUndo}
+              onClick={() => engine?.undo()}
+              aria-label="Undo"
+              title="Undo (Ctrl+Z)"
+              className="studio-btn shrink-0"
+            >
+              <Undo2 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              disabled={!snapshot.canRedo}
+              onClick={() => engine?.redo()}
+              aria-label="Redo"
+              title="Redo (Ctrl+Shift+Z)"
+              className="studio-btn shrink-0"
+            >
+              <Redo2 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </div>
 
-          {/* Stage Drawer toggle */}
-          <button
-            type="button"
-            onClick={() => setStageOpen(!stageOpen)}
-            aria-label="Stage"
-            aria-pressed={stageOpen}
-            title="Stage (Groups, Resources & Back)"
-            className={`studio-btn ${stageOpen ? 'studio-btn-active' : ''}`}
+          {/* Primary Tools pill right beside History */}
+          <nav
+            aria-label="Primary tools"
+            className="pointer-events-auto flex max-w-full items-center"
           >
-            <Layers className="h-4 w-4" strokeWidth={1.7} />
-          </button>
+            <div className="studio-pill flex max-w-full flex-wrap items-center gap-0.5 rounded-3xl px-1.5 py-1 sm:rounded-full">
+              <button
+                type="button"
+                onClick={() => engine?.setTool('draw')}
+                aria-label="Draw"
+                aria-pressed={snapshot.activeTool === 'draw'}
+                title="Draw (B)"
+                className={`studio-btn ${snapshot.activeTool === 'draw' ? 'studio-btn-active' : ''}`}
+              >
+                <PenTool className="h-4 w-4" strokeWidth={1.7} />
+              </button>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={handleShapeButtonClick}
+                  aria-label="Shape"
+                  aria-pressed={snapshot.activeTool === 'shape'}
+                  aria-expanded={openPopover === 'shapes'}
+                  title={`Draw Shape: ${snapshot.shapeKind}`}
+                  className={`studio-btn ${snapshot.activeTool === 'shape' ? 'studio-btn-active' : ''}`}
+                >
+                  <Shapes className="h-4 w-4" strokeWidth={1.7} />
+                </button>
+
+                {openPopover === 'shapes' ? (
+                  <div
+                    role="menu"
+                    aria-label="Shape kinds"
+                    className={`studio-popover absolute top-full z-50 mt-2.5 flex items-center gap-1 rounded-2xl p-1.5 ${
+                      isLeftHanded ? 'right-0' : 'left-0'
+                    }`}
+                  >
+                    {SHAPE_OPTIONS.map((opt) => {
+                      const active = snapshot.shapeKind === opt.kind;
+                      return (
+                        <button
+                          key={opt.kind}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            engine?.setShapeKind(opt.kind);
+                            engine?.setTool('shape');
+                            setOpenPopover('none');
+                          }}
+                          aria-label={opt.label}
+                          className={`studio-chip gap-1.5 whitespace-nowrap ${
+                            active ? 'studio-chip-active' : ''
+                          }`}
+                        >
+                          {opt.icon}
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => engine?.setTool('fill')}
+                aria-label="Fill"
+                aria-pressed={snapshot.activeTool === 'fill'}
+                title="Fill (F)"
+                className={`studio-btn ${snapshot.activeTool === 'fill' ? 'studio-btn-active' : ''}`}
+              >
+                <PaintBucket className="h-4 w-4" strokeWidth={1.7} />
+              </button>
+
+              <span className="studio-divider-y mx-0.5" aria-hidden="true" />
+
+              <button
+                type="button"
+                onClick={handleEraseClick}
+                aria-label={isVacuum ? 'Erase (Vacuum mode)' : 'Erase'}
+                aria-pressed={isEraseGroupActive}
+                title={
+                  isVacuum
+                    ? 'Vacuum (V) - deletes whole strokes · Tap again for Erase'
+                    : 'Erase (E) · Tap again for Vacuum (V)'
+                }
+                className={`studio-btn relative gap-1.5 px-2.5 ${
+                  isEraseGroupActive ? 'studio-btn-active' : ''
+                }`}
+              >
+                {isVacuum ? (
+                  <Wind className="h-4 w-4" strokeWidth={1.75} />
+                ) : (
+                  <Eraser className="h-4 w-4" strokeWidth={1.7} />
+                )}
+                {isVacuum ? (
+                  <span className="hidden text-[11px] font-medium tracking-tight md:inline">
+                    Vacuum
+                  </span>
+                ) : null}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => engine?.setTool('select')}
+                aria-label="Select"
+                aria-pressed={snapshot.activeTool === 'select'}
+                title="Select (S): click to pick or drag to multi-select"
+                className={`studio-btn ${snapshot.activeTool === 'select' ? 'studio-btn-active' : ''}`}
+              >
+                <MousePointer2 className="h-4 w-4" strokeWidth={1.7} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => engine?.setTool('liquify')}
+                aria-label="Liquify"
+                aria-pressed={snapshot.activeTool === 'liquify'}
+                title="Liquify (L)"
+                className={`studio-btn ${snapshot.activeTool === 'liquify' ? 'studio-btn-active' : ''}`}
+              >
+                <Waves className="h-4 w-4" strokeWidth={1.7} />
+              </button>
+            </div>
+          </nav>
         </div>
-      </nav>
+
+        {/* Secondary Utility Cluster: Theme quick toggle + Stage + More overflow */}
+        <div
+          className={`pointer-events-auto relative flex items-center ${
+            isLeftHanded ? 'md:justify-start' : 'justify-end'
+          }`}
+        >
+          <div className="studio-pill flex items-center gap-0.5 rounded-full px-1.5 py-1">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? 'Switch to Light Studio' : 'Switch to Dark Studio'}
+              title={theme === 'dark' ? 'Switch to Light Studio' : 'Switch to Dark Studio'}
+              className="studio-btn shrink-0"
+            >
+              {theme === 'dark' ? (
+                <Sun className="h-4 w-4" strokeWidth={1.75} />
+              ) : (
+                <Moon className="h-4 w-4" strokeWidth={1.75} />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setStageOpen(!stageOpen)}
+              aria-label="Stage"
+              aria-pressed={stageOpen}
+              title="Stage (Groups, Resources & Back)"
+              className={`studio-btn shrink-0 ${stageOpen ? 'studio-btn-active' : ''}`}
+            >
+              <Layers className="h-4 w-4" strokeWidth={1.7} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => togglePopover('more-menu')}
+              aria-label="More actions"
+              aria-expanded={openPopover === 'more-menu'}
+              aria-haspopup="dialog"
+              title="More workspace options"
+              className={`studio-btn shrink-0 ${
+                openPopover === 'more-menu' ? 'studio-btn-active' : ''
+              }`}
+            >
+              <MoreVertical className="h-4 w-4" strokeWidth={1.8} />
+            </button>
+          </div>
+
+          {openPopover === 'more-menu' ? (
+            <div
+              role="dialog"
+              aria-label="More workspace options"
+              className={`studio-popover studio-scrollbar absolute top-full z-50 mt-2.5 flex max-h-[calc(100vh-88px)] w-[min(284px,calc(100vw-24px))] flex-col gap-2.5 overflow-y-auto rounded-[22px] p-3 ${
+                isLeftHanded ? 'left-0' : 'right-0'
+              }`}
+            >
+              {/* Focal Length */}
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between text-[11.5px]">
+                  <label
+                    htmlFor={`${idPrefix}-more-lens`}
+                    className="flex items-center gap-1.5 font-medium"
+                  >
+                    <Aperture className="h-3.5 w-3.5 text-[var(--studio-fg-muted)]" strokeWidth={1.75} />
+                    <span>Focal Length</span>
+                  </label>
+                  <span className="font-semibold tabular-nums text-[var(--studio-fg-muted)]">
+                    {roundedMm}mm
+                  </span>
+                </div>
+                <div className="grid grid-cols-5 gap-1">
+                  {LENS_PRESETS.map((mm) => {
+                    const active = Math.abs(roundedMm - mm) <= 1;
+                    return (
+                      <button
+                        key={mm}
+                        type="button"
+                        onClick={() => engine?.setFocalLengthMm(mm)}
+                        aria-pressed={active}
+                        className={`studio-chip min-w-0 px-1 text-[10.5px] tabular-nums ${
+                          active ? 'studio-chip-active' : ''
+                        }`}
+                      >
+                        {mm}
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  id={`${idPrefix}-more-lens`}
+                  type="range"
+                  aria-label="Focal Length slider"
+                  min={18}
+                  max={120}
+                  step={1}
+                  value={roundedMm}
+                  onChange={(e) => engine?.setFocalLengthMm(Number(e.target.value))}
+                  className="studio-slider w-full"
+                />
+              </div>
+
+              <div className="studio-divider-x" aria-hidden="true" />
+
+              {/* Mirror Symmetry */}
+              <div className="flex flex-col gap-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => engine?.setMirror({ enabled: !snapshot.mirror.enabled })}
+                    aria-label="Mirror"
+                    aria-pressed={snapshot.mirror.enabled}
+                    className={`studio-chip flex-1 justify-start gap-2 px-2.5 ${
+                      snapshot.mirror.enabled ? 'studio-chip-active' : ''
+                    }`}
+                  >
+                    <FlipHorizontal2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                    <span>Mirror Symmetry</span>
+                  </button>
+                </div>
+                <div role="group" aria-label="Mirror axis" className="grid grid-cols-3 gap-1">
+                  {MIRROR_AXES.map((axis) => (
+                    <button
+                      key={axis}
+                      type="button"
+                      onClick={() => engine?.setMirror({ axis })}
+                      aria-label={`Mirror axis ${axis.toUpperCase()}`}
+                      aria-pressed={snapshot.mirror.axis === axis}
+                      className={`studio-chip px-2 uppercase ${
+                        snapshot.mirror.axis === axis ? 'studio-chip-active' : ''
+                      }`}
+                    >
+                      {axis}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="studio-divider-x" aria-hidden="true" />
+
+              {/* Clipboard */}
+              <div className="flex flex-col gap-1.5">
+                <span className="px-0.5 text-[10.5px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                  Clipboard
+                </span>
+                <div className="grid grid-cols-3 gap-1">
+                  <button
+                    type="button"
+                    disabled={snapshot.selectedStrokeIds.length === 0}
+                    onClick={() => {
+                      engine?.copySelected();
+                      setOpenPopover('none');
+                    }}
+                    className="studio-chip gap-1 px-1.5 text-[11px]"
+                  >
+                    <Copy className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+                    <span>Copy</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canDuplicate}
+                    onClick={() => {
+                      engine?.duplicateSelected();
+                      setOpenPopover('none');
+                    }}
+                    className="studio-chip gap-1 px-1.5 text-[11px]"
+                  >
+                    <span>Dup</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={snapshot.clipboardCount === 0}
+                    onClick={() => {
+                      engine?.pasteClipboard();
+                      setOpenPopover('none');
+                    }}
+                    className="studio-chip gap-1 px-1.5 text-[11px]"
+                  >
+                    <ClipboardPaste className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+                    <span>
+                      Paste{snapshot.clipboardCount > 0 ? ` (${snapshot.clipboardCount})` : ''}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="studio-divider-x" aria-hidden="true" />
+
+              {/* Workspace toggles */}
+              <div className="flex flex-col gap-1">
+                <button
+                  type="button"
+                  onClick={() => engine?.setContextFade(!snapshot.contextFadeEnabled)}
+                  aria-label="Context Fade"
+                  aria-pressed={snapshot.contextFadeEnabled}
+                  className={`studio-chip w-full justify-start gap-2 px-3 ${
+                    snapshot.contextFadeEnabled ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  <Contrast className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                  <span>Context Fade</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleBookmarks();
+                    setOpenPopover('none');
+                  }}
+                  aria-label="Bookmarks Strip"
+                  aria-pressed={bookmarksOpen}
+                  className={`studio-chip w-full justify-start gap-2 px-3 ${
+                    bookmarksOpen ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  <Film className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                  <span>Bookmarks Strip</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine?.setTouchOrbitMode(!snapshot.touchOrbitMode);
+                    setOpenPopover('none');
+                  }}
+                  aria-label="Touch Orbit Mode"
+                  aria-pressed={snapshot.touchOrbitMode}
+                  className={`studio-chip w-full justify-start gap-2 px-3 ${
+                    snapshot.touchOrbitMode ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  <Orbit className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                  <span>Touch Orbit Mode</span>
+                </button>
+              </div>
+
+              <div className="studio-divider-x" aria-hidden="true" />
+
+              <button
+                type="button"
+                onClick={() => openSettings('workspace')}
+                className="studio-chip w-full justify-between gap-2 px-3"
+              >
+                <span className="flex items-center gap-2">
+                  <Settings className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                  <span>App Settings</span>
+                </span>
+                <kbd className="font-mono text-[10px] text-[var(--studio-fg-muted)]">
+                  Ctrl+,
+                </kbd>
+              </button>
+            </div>
+          ) : null}
+        </div>
       </header>
 
       {toastMessage ? (

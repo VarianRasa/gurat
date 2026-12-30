@@ -24,7 +24,11 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { ENVIRONMENT_PRESETS } from '../../engine/stage/StageManager';
+import {
+  ENVIRONMENT_PRESETS,
+  SURFACE_TEXTURES,
+} from '../../engine/stage/StageManager';
+import type { SurfaceTextureId } from '../../engine/core/types';
 import { useGuratStore } from '../store/useGuratStore';
 import { SunTrackball } from './SunTrackball';
 
@@ -34,9 +38,11 @@ export function StageDrawer() {
   const stageOpen = useGuratStore((s) => s.stageOpen);
   const stageTab = useGuratStore((s) => s.stageTab);
   const theme = useGuratStore((s) => s.theme);
+  const handedness = useGuratStore((s) => s.handedness);
   const setStageOpen = useGuratStore((s) => s.setStageOpen);
   const setStageTab = useGuratStore((s) => s.setStageTab);
   const setTheme = useGuratStore((s) => s.setTheme);
+  const isLeftHanded = handedness === 'left';
 
   const idPrefix = useId();
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -126,6 +132,14 @@ export function StageDrawer() {
   const resourceGuides = guides.filter(
     (g) => g.type === 'reference-image' || g.type === 'imported-mesh',
   );
+  const activeTexture: SurfaceTextureId = environment.surfaceTexture ?? 'smooth';
+  const hasContextualDock =
+    snapshot.selectedStrokeIds.length > 0 ||
+    snapshot.selectedGuideId !== null ||
+    snapshot.selectedCanvasId !== null ||
+    snapshot.selectedFillIds.length > 0 ||
+    snapshot.selectedLightId !== null ||
+    snapshot.activeTool === 'liquify';
 
   const startRename = (id: string, currentName: string) => {
     setEditingGroupId(id);
@@ -205,7 +219,13 @@ export function StageDrawer() {
   return (
     <aside
       aria-label="Stage panel"
-      className="studio-popover studio-drawer-panel fixed bottom-4 left-3 right-3 top-[calc(var(--gurat-topbar-h,68px)+8px)] z-30 flex w-auto flex-col overflow-hidden rounded-[22px] sm:left-auto sm:bottom-[124px] sm:right-4 sm:w-[340px] md:bottom-[216px] md:z-20 md:max-h-[calc(100vh-216px)]"
+      className={`studio-popover studio-drawer-panel fixed bottom-4 left-3 right-3 top-[calc(var(--gurat-topbar-h,68px)+8px)] z-30 flex w-auto flex-col overflow-hidden rounded-[22px] sm:bottom-[124px] sm:w-[340px] md:z-20 ${
+        isLeftHanded ? 'sm:left-4 sm:right-auto' : 'sm:left-auto sm:right-4'
+      } ${
+        hasContextualDock
+          ? 'md:bottom-[204px] md:max-h-[calc(100vh-204px)]'
+          : 'md:bottom-[124px] md:max-h-[calc(100vh-124px)]'
+      }`}
     >
       {/* Header with all 3 Stage tabs: Groups | Resources | Back */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--studio-divider)] px-2.5 py-2">
@@ -1238,7 +1258,7 @@ export function StageDrawer() {
               </div>
             </div>
 
-            <div className="flex flex-col gap-1">
+            <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between">
                 <span className="text-[12px] font-medium">Paper Grain</span>
                 <button
@@ -1257,9 +1277,43 @@ export function StageDrawer() {
                   {environment.paperGrainEnabled ? 'On' : 'Off'}
                 </button>
               </div>
+
+              <div className="flex flex-col gap-1">
+                <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                  Surface Texture
+                </span>
+                <div
+                  role="group"
+                  aria-label="Surface Texture"
+                  className="grid grid-cols-2 gap-1"
+                >
+                  {SURFACE_TEXTURES.map((tex) => {
+                    const active = activeTexture === tex.id;
+                    return (
+                      <button
+                        key={tex.id}
+                        type="button"
+                        onClick={() =>
+                          engine?.updateEnvironment({ surfaceTexture: tex.id })
+                        }
+                        aria-pressed={active}
+                        title={tex.description}
+                        className={`studio-chip justify-start truncate px-2.5 text-[11px] ${
+                          active ? 'studio-chip-active' : ''
+                        }`}
+                      >
+                        <span className="truncate">{tex.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div
                 className={`flex flex-col gap-0.5 ${
-                  environment.paperGrainEnabled ? '' : 'opacity-45'
+                  activeTexture !== 'smooth' || environment.paperGrainEnabled
+                    ? ''
+                    : 'opacity-45'
                 }`}
               >
                 <div className="flex items-center justify-between text-[11px]">
@@ -1274,10 +1328,10 @@ export function StageDrawer() {
                   id={`${idPrefix}-grain-intensity`}
                   type="range"
                   min={0}
-                  max={1}
+                  max={0.6}
                   step={0.01}
-                  disabled={!environment.paperGrainEnabled}
-                  value={environment.paperGrainIntensity}
+                  disabled={activeTexture === 'smooth' && !environment.paperGrainEnabled}
+                  value={Math.min(0.6, environment.paperGrainIntensity)}
                   onChange={(e) =>
                     engine?.updateEnvironment({ paperGrainIntensity: Number(e.target.value) })
                   }

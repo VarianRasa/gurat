@@ -29,7 +29,9 @@ export function BookmarksBar() {
   const activeTool = useGuratStore((s) => s.snapshot.activeTool);
   const stageOpen = useGuratStore((s) => s.stageOpen);
   const bookmarksOpen = useGuratStore((s) => s.bookmarksOpen);
+  const handedness = useGuratStore((s) => s.handedness);
   const setBookmarksOpen = useGuratStore((s) => s.setBookmarksOpen);
+  const isLeftHanded = handedness === 'left';
 
   const [dismissedWhenPopulated, setDismissedWhenPopulated] = useState(false);
   const prevCountRef = useRef(bookmarks.length);
@@ -58,11 +60,13 @@ export function BookmarksBar() {
       ? 'hidden sm:flex'
       : 'flex';
 
+  const sideClass = isLeftHanded ? 'right-3 sm:right-4' : 'left-3 sm:left-4';
+
   if (!isExpanded) {
     return (
       <section
         aria-label="Camera bookmarks"
-        className={`pointer-events-none fixed bottom-[164px] left-3 z-20 sm:bottom-[68px] lg:bottom-4 lg:left-4 ${visibilityClass}`}
+        className={`pointer-events-none fixed bottom-4 z-20 ${sideClass} ${visibilityClass}`}
       >
         <div className="studio-pill pointer-events-auto rounded-full p-1">
           <button
@@ -92,8 +96,12 @@ export function BookmarksBar() {
       ? '0/0'
       : `${Math.max(1, activeBookmarkIndex + 1)}/${bookmarks.length}`;
 
-  const bottomClass = hasSelection ? 'bottom-[192px]' : 'bottom-[164px] sm:bottom-[76px]';
-  const leftClass = hasSelection ? 'left-3 sm:left-4 md:left-[84px]' : 'left-3 sm:left-4';
+  const bottomClass = hasSelection ? 'bottom-[192px]' : 'bottom-4';
+  const anchorClass = hasSelection
+    ? isLeftHanded
+      ? 'right-3 sm:right-4 md:right-[84px]'
+      : 'left-3 sm:left-4 md:left-[84px]'
+    : sideClass;
   const maxWidthClass = stageOpen
     ? hasSelection
       ? 'max-w-[calc(100vw-24px)] sm:max-w-[calc(100vw-376px)] md:max-w-[calc(100vw-444px)]'
@@ -105,7 +113,7 @@ export function BookmarksBar() {
   return (
     <section
       aria-label="Camera bookmarks"
-      className={`pointer-events-none fixed z-20 ${visibilityClass} ${bottomClass} ${leftClass} ${maxWidthClass}`}
+      className={`pointer-events-none fixed z-20 ${visibilityClass} ${bottomClass} ${anchorClass} ${maxWidthClass}`}
     >
       <div className="studio-popover studio-scrollbar pointer-events-auto flex max-w-full min-w-0 flex-nowrap items-center gap-2 overflow-x-auto rounded-[22px] px-2.5 py-1.5">
         {/* Shutter + Transport controls */}

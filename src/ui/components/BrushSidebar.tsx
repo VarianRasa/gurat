@@ -1,6 +1,32 @@
-import { useEffect, useRef } from 'react';
-import { Activity, Brush, PenLine } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import {
+  Box,
+  Brush,
+  Circle,
+  Copy,
+  Cylinder,
+  Eye,
+  EyeOff,
+  FlipHorizontal2,
+  Focus,
+  Lasso,
+  Lock,
+  Move,
+  Spline,
+  Square,
+  SquareDashed,
+  SquareStack,
+  Trash2,
+  Triangle,
+  Unlock,
+  X,
+} from 'lucide-react';
 import { getBrushPreset } from '../../engine/brushes/BrushPresets';
+import type {
+  DefaultPlaneMode,
+  GuideData,
+  PrimitiveKind,
+} from '../../engine/core/types';
 import { useGuratStore } from '../store/useGuratStore';
 
 const MIN_SIZE = 0.008;
@@ -15,6 +41,78 @@ function sizeToRatio(size: number): number {
 function ratioToSize(ratio: number): number {
   const clamped = Math.max(0, Math.min(1, ratio));
   return MIN_SIZE * Math.exp(clamped * LOG_RATIO);
+}
+
+const DRAWING_PLANES: Array<{
+  id: DefaultPlaneMode;
+  label: string;
+  ariaLabel: string;
+  title: string;
+}> = [
+  {
+    id: 'view',
+    label: '3D',
+    ariaLabel: 'Drawing plane: 3D View',
+    title: 'Free 3D View: follows camera angle across X, Y, Z and snaps depth to existing strokes',
+  },
+  {
+    id: 'xy',
+    label: 'XY',
+    ariaLabel: 'Drawing plane: XY vertical wall',
+    title: 'Vertical XY wall plane (draw across X and Y axes)',
+  },
+  {
+    id: 'yz',
+    label: 'YZ',
+    ariaLabel: 'Drawing plane: YZ side wall',
+    title: 'Vertical YZ side plane (draw across Y and Z axes)',
+  },
+  {
+    id: 'ground',
+    label: 'XZ',
+    ariaLabel: 'Drawing plane: XZ ground floor',
+    title: 'Horizontal XZ ground floor (Y = 0)',
+  },
+];
+
+const PRIMITIVES: Array<{ kind: PrimitiveKind; label: string; icon: React.ReactNode }> = [
+  { kind: 'plane', label: 'Plane', icon: <Square className="h-4 w-4" strokeWidth={1.65} /> },
+  { kind: 'sphere', label: 'Sphere', icon: <Circle className="h-4 w-4" strokeWidth={1.65} /> },
+  { kind: 'cylinder', label: 'Cylinder', icon: <Cylinder className="h-4 w-4" strokeWidth={1.65} /> },
+  { kind: 'cube', label: 'Cube', icon: <Box className="h-4 w-4" strokeWidth={1.65} /> },
+  { kind: 'cone', label: 'Cone', icon: <Triangle className="h-4 w-4" strokeWidth={1.65} /> },
+  {
+    kind: 'torus',
+    label: 'Torus',
+    icon: (
+      <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" aria-hidden="true">
+        <ellipse cx="8" cy="8" rx="6" ry="3.8" stroke="currentColor" strokeWidth="1.5" />
+        <ellipse cx="8" cy="8" rx="2.3" ry="1.2" stroke="currentColor" strokeWidth="1.3" />
+      </svg>
+    ),
+  },
+];
+
+function isBendableGuide(guide: GuideData | null | undefined): guide is GuideData {
+  if (!guide) return false;
+  return (
+    guide.type === 'extruded' ||
+    guide.type === 'bent' ||
+    (guide.type === 'primitive' && guide.primitiveKind === 'plane')
+  );
+}
+
+function getPlaneBadge(mode: DefaultPlaneMode): string {
+  switch (mode) {
+    case 'xy':
+      return 'XY';
+    case 'yz':
+      return 'YZ';
+    case 'ground':
+      return 'XZ';
+    default:
+      return '3D';
+  }
 }
 
 interface VerticalSliderProps {
@@ -136,19 +234,17 @@ function VerticalSlider({
             onChange(Math.max(0, ratio - step));
           }
         }}
-        className="group relative flex h-[86px] w-10 cursor-ns-resize touch-none items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-[var(--studio-ring)]"
+        className="group relative flex h-[78px] w-10 cursor-ns-resize touch-none items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-[var(--studio-ring)]"
       >
-        {/* Hairline track */}
-        <div className="relative h-[68px] w-[5px] overflow-hidden rounded-full bg-[var(--studio-track)]">
+        <div className="relative h-[60px] w-[5px] overflow-hidden rounded-full bg-[var(--studio-track)]">
           <div
             className="absolute inset-x-0 bottom-0 rounded-full bg-[var(--studio-active-bg)] transition-[height] duration-75"
             style={{ height: `${pct}%`, opacity: previewOpacity }}
           />
         </div>
-        {/* Tactile thumb */}
         <div
           className="pointer-events-none absolute left-1/2 flex h-5 w-5 -translate-x-1/2 translate-y-1/2 items-center justify-center rounded-full border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] shadow-sm transition-transform duration-100 group-hover:scale-110"
-          style={{ bottom: `calc(9px + ${(pct / 100) * 68}px)` }}
+          style={{ bottom: `calc(9px + ${(pct / 100) * 60}px)` }}
         >
           {previewDotSize !== undefined ? (
             <span
@@ -173,30 +269,82 @@ export function BrushSidebar() {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
   const openPopover = useGuratStore((s) => s.openPopover);
+  const canvasesRailOpen = useGuratStore((s) => s.canvasesRailOpen);
+  const handedness = useGuratStore((s) => s.handedness);
   const togglePopover = useGuratStore((s) => s.togglePopover);
+  const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
+  const setCanvasesRailOpen = useGuratStore((s) => s.setCanvasesRailOpen);
+  const toggleCanvasesRail = useGuratStore((s) => s.toggleCanvasesRail);
 
-  const lastStabilizationRef = useRef(0.35);
+  const isLeftHanded = handedness === 'left';
+  const idPrefix = useId();
+  const railRef = useRef<HTMLElement | null>(null);
+  const popoverRef = useRef<HTMLElement | null>(null);
+  const engineRef = useRef(engine);
+
+  const [draftTension, setDraftTension] = useState<{ id: string; value: number } | null>(null);
+  const pendingTensionRef = useRef<{ id: string; value: number } | null>(null);
+
+  const [draftBendDeg, setDraftBendDeg] = useState<{ id: string; value: number } | null>(null);
+  const pendingBendRef = useRef<{ id: string; value: number } | null>(null);
+
   useEffect(() => {
-    if (snapshot.stabilization > 0) {
-      lastStabilizationRef.current = snapshot.stabilization;
-    }
-  }, [snapshot.stabilization]);
+    engineRef.current = engine;
+  }, [engine]);
+
+  const commitPendingTension = () => {
+    const pending = pendingTensionRef.current;
+    if (!pending) return;
+    pendingTensionRef.current = null;
+    setDraftTension(null);
+    engineRef.current?.setGuideLoftTension(pending.id, pending.value);
+  };
+
+  const commitPendingBend = () => {
+    const pending = pendingBendRef.current;
+    if (!pending) return;
+    pendingBendRef.current = null;
+    setDraftBendDeg(null);
+    engineRef.current?.bendGuide(pending.id, (pending.value * Math.PI) / 180);
+  };
+
+  useEffect(() => {
+    return () => {
+      commitPendingTension();
+      commitPendingBend();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (openPopover !== 'plane-guides') return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (railRef.current?.contains(target) || popoverRef.current?.contains(target)) {
+        return;
+      }
+      setOpenPopover('none');
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [openPopover, setOpenPopover]);
 
   const activePreset = getBrushPreset(snapshot.brushId);
   const sizeRatio = sizeToRatio(snapshot.brushSize);
   const sizeDisplay = (snapshot.brushSize * 100).toFixed(snapshot.brushSize < 0.1 ? 1 : 0);
   const opacityPct = Math.round(snapshot.brushOpacity * 100);
-  const isStabilized = snapshot.stabilization > 0.01;
   const isGlow = snapshot.material.mode === 'glow';
+  const isSelectTool = snapshot.activeTool === 'select';
+  const isBoxSelect = snapshot.selectDragMode === 'box';
+  const planeLabel = getPlaneBadge(snapshot.defaultPlaneMode);
+  const canLoft = snapshot.selectedStrokeIds.length >= 2;
+  const canRevolve = snapshot.selectedStrokeIds.length === 1;
 
-  const handleToggleStabilization = () => {
-    if (!engine) return;
-    if (isStabilized) {
-      engine.setStabilization(0);
-    } else {
-      engine.setStabilization(lastStabilizationRef.current || 0.35);
-    }
-  };
+  const activeGuide =
+    snapshot.activeGuideId !== null
+      ? snapshot.guides.find((g) => g.id === snapshot.activeGuideId) ?? null
+      : null;
 
   const showContextualBar =
     snapshot.selectedStrokeIds.length > 0 ||
@@ -206,106 +354,537 @@ export function BrushSidebar() {
     snapshot.selectedLightId !== null ||
     snapshot.activeTool === 'liquify';
 
+  const handleToggleRailPopover = (target: 'brush' | 'color' | 'plane-guides') => {
+    if (openPopover !== target && canvasesRailOpen) {
+      setCanvasesRailOpen(false);
+    }
+    togglePopover(target);
+  };
+
+  const handleToggleCanvases = () => {
+    if (
+      !canvasesRailOpen &&
+      (openPopover === 'brush' || openPopover === 'color' || openPopover === 'plane-guides')
+    ) {
+      setOpenPopover('none');
+    }
+    toggleCanvasesRail();
+  };
+
+  const renderActiveGuideModifiers = () => {
+    if (!activeGuide) return null;
+    if (
+      activeGuide.type === 'loft' &&
+      Array.isArray(activeGuide.loftCurves) &&
+      activeGuide.loftCurves.length >= 2
+    ) {
+      const value =
+        draftTension?.id === activeGuide.id
+          ? draftTension.value
+          : activeGuide.loftTension ?? 0.5;
+      return (
+        <div className="flex flex-col gap-0.5 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2.5 py-2">
+          <div className="flex items-center justify-between text-[11px] font-medium">
+            <label htmlFor={`${idPrefix}-loft-tension`}>Loft Tension</label>
+            <span className="tabular-nums text-[var(--studio-fg-muted)]">{value.toFixed(2)}</span>
+          </div>
+          <input
+            id={`${idPrefix}-loft-tension`}
+            type="range"
+            aria-label="Loft tension"
+            min={0}
+            max={1}
+            step={0.05}
+            value={value}
+            onChange={(e) => {
+              const next = Number(e.target.value);
+              if (pendingTensionRef.current && pendingTensionRef.current.id !== activeGuide.id) {
+                commitPendingTension();
+              }
+              pendingTensionRef.current = { id: activeGuide.id, value: next };
+              setDraftTension({ id: activeGuide.id, value: next });
+            }}
+            onPointerUp={commitPendingTension}
+            onPointerCancel={commitPendingTension}
+            onKeyUp={commitPendingTension}
+            onBlur={commitPendingTension}
+            className="studio-slider w-full"
+          />
+        </div>
+      );
+    }
+    if (isBendableGuide(activeGuide)) {
+      const value =
+        draftBendDeg?.id === activeGuide.id
+          ? draftBendDeg.value
+          : Math.round(((activeGuide.bendAngle ?? 0) * 180) / Math.PI);
+      return (
+        <div className="flex flex-col gap-0.5 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2.5 py-2">
+          <div className="flex items-center justify-between text-[11px] font-medium">
+            <label htmlFor={`${idPrefix}-bend-angle`}>Bend Angle</label>
+            <span className="tabular-nums text-[var(--studio-fg-muted)]">{value}°</span>
+          </div>
+          <input
+            id={`${idPrefix}-bend-angle`}
+            type="range"
+            aria-label="Bend angle"
+            min={-180}
+            max={180}
+            step={1}
+            value={value}
+            onChange={(e) => {
+              const next = Number(e.target.value);
+              if (pendingBendRef.current && pendingBendRef.current.id !== activeGuide.id) {
+                commitPendingBend();
+              }
+              pendingBendRef.current = { id: activeGuide.id, value: next };
+              setDraftBendDeg({ id: activeGuide.id, value: next });
+            }}
+            onPointerUp={commitPendingBend}
+            onPointerCancel={commitPendingBend}
+            onKeyUp={commitPendingBend}
+            onBlur={commitPendingBend}
+            className="studio-slider w-full"
+          />
+        </div>
+      );
+    }
+    return null;
+  };
+
   return (
-    <aside
-      aria-label="Brush controls"
-      className={`pointer-events-none fixed left-3 top-[calc(var(--gurat-topbar-h,112px)+10px)] z-20 sm:left-4 md:top-1/2 md:-translate-y-1/2 ${
-        showContextualBar ? 'max-md:hidden' : ''
-      }`}
-    >
-      <div className="studio-pill studio-scrollbar pointer-events-auto flex max-h-[calc(100vh-var(--gurat-topbar-h,112px)-236px)] w-[54px] flex-col items-center gap-1.5 overflow-y-auto rounded-[27px] px-1.5 py-2 md:max-h-[calc(100vh-140px)]">
-        {/* Brush Library trigger */}
-        <button
-          type="button"
-          onClick={() => togglePopover('brush')}
-          aria-label="Brush Library"
-          aria-expanded={openPopover === 'brush'}
-          title={`${activePreset.name}: Brush Library`}
-          className={`studio-btn shrink-0 ${openPopover === 'brush' ? 'studio-btn-active' : ''}`}
-        >
-          <Brush className="h-[18px] w-[18px]" strokeWidth={1.7} />
-        </button>
+    <>
+      <aside
+        ref={railRef}
+        aria-label="Brush controls"
+        className={`pointer-events-none fixed top-[calc(var(--gurat-topbar-h,112px)+10px)] z-20 md:top-1/2 md:-translate-y-1/2 ${
+          isLeftHanded ? 'right-3 sm:right-4' : 'left-3 sm:left-4'
+        } ${showContextualBar ? 'max-md:hidden' : ''}`}
+      >
+        <div className="studio-pill studio-scrollbar pointer-events-auto flex max-h-[calc(100vh-var(--gurat-topbar-h,112px)-112px)] w-[54px] flex-col items-center gap-1.5 overflow-y-auto rounded-[27px] px-1.5 py-2 md:max-h-[calc(100vh-140px)]">
+          {/* 1. Brush Library trigger */}
+          <button
+            type="button"
+            onClick={() => handleToggleRailPopover('brush')}
+            aria-label="Brush Library"
+            aria-expanded={openPopover === 'brush'}
+            title={`${activePreset.name}: Brush Library`}
+            className={`studio-btn shrink-0 ${openPopover === 'brush' ? 'studio-btn-active' : ''}`}
+          >
+            <Brush className="h-[18px] w-[18px]" strokeWidth={1.7} />
+          </button>
 
-        <div className="studio-divider-x w-6 shrink-0" aria-hidden="true" />
+          <div className="studio-divider-x w-6 shrink-0" aria-hidden="true" />
 
-        {/* Vertical Size slider */}
-        <VerticalSlider
-          label="Brush Size"
-          valueText={sizeDisplay}
-          ratio={sizeRatio}
-          min={Math.round(MIN_SIZE * 1000)}
-          max={Math.round(MAX_SIZE * 1000)}
-          now={snapshot.brushSize * 1000}
-          previewDotSize={Math.max(3, Math.min(11, 3 + sizeRatio * 8))}
-          onChange={(nextRatio) => engine?.setBrushSize(ratioToSize(nextRatio))}
-        />
+          {/* 2. Vertical Size slider */}
+          <VerticalSlider
+            label="Brush Size"
+            valueText={sizeDisplay}
+            ratio={sizeRatio}
+            min={Math.round(MIN_SIZE * 1000)}
+            max={Math.round(MAX_SIZE * 1000)}
+            now={snapshot.brushSize * 1000}
+            previewDotSize={Math.max(3, Math.min(11, 3 + sizeRatio * 8))}
+            onChange={(nextRatio) => engine?.setBrushSize(ratioToSize(nextRatio))}
+          />
 
-        {/* Vertical Opacity slider */}
-        <VerticalSlider
-          label="Brush Opacity"
-          valueText={`${opacityPct}%`}
-          ratio={snapshot.brushOpacity}
-          min={0}
-          max={100}
-          now={opacityPct}
-          previewDotSize={8}
-          previewOpacity={Math.max(0.15, snapshot.brushOpacity)}
-          onChange={(nextRatio) => engine?.setBrushOpacity(nextRatio)}
-        />
+          {/* 3. Vertical Opacity slider */}
+          <VerticalSlider
+            label="Brush Opacity"
+            valueText={`${opacityPct}%`}
+            ratio={snapshot.brushOpacity}
+            min={0}
+            max={100}
+            now={opacityPct}
+            previewDotSize={8}
+            previewOpacity={Math.max(0.15, snapshot.brushOpacity)}
+            onChange={(nextRatio) => engine?.setBrushOpacity(nextRatio)}
+          />
 
-        <div className="studio-divider-x w-6 shrink-0" aria-hidden="true" />
-
-        {/* Pressure toggle */}
-        <button
-          type="button"
-          onClick={() => engine?.setPressureEnabled(!snapshot.pressureEnabled)}
-          aria-label="Pressure Sensitivity"
-          aria-pressed={snapshot.pressureEnabled}
-          title={`Pressure Sensitivity: ${snapshot.pressureEnabled ? 'On' : 'Off'}`}
-          className={`studio-btn shrink-0 ${snapshot.pressureEnabled ? 'studio-btn-active' : ''}`}
-        >
-          <PenLine className="h-4 w-4" strokeWidth={1.7} />
-        </button>
-
-        {/* Stabilization toggle */}
-        <button
-          type="button"
-          onClick={handleToggleStabilization}
-          aria-label="Stroke Stabilization"
-          aria-pressed={isStabilized}
-          title={`Stable Strokes: ${Math.round(snapshot.stabilization * 100)}%`}
-          className={`studio-btn relative shrink-0 ${isStabilized ? 'studio-btn-active' : ''}`}
-        >
-          <Activity className="h-4 w-4" strokeWidth={1.7} />
-        </button>
-
-        <div className="studio-divider-x w-6 shrink-0" aria-hidden="true" />
-
-        {/* Color & Material swatch trigger */}
-        <button
-          type="button"
-          onClick={() => togglePopover('color')}
-          aria-label="Color & Material"
-          aria-expanded={openPopover === 'color'}
-          title={`Color & Material (${snapshot.material.mode})`}
-          className={`studio-btn shrink-0 ${openPopover === 'color' ? 'ring-2 ring-[var(--studio-active-bg)]' : ''}`}
-        >
-          <span
-            className="studio-checkerboard relative h-6 w-6 overflow-hidden rounded-full border border-[var(--studio-border)]"
-            style={
-              isGlow ? { boxShadow: `0 0 10px ${snapshot.material.color}` } : undefined
-            }
+          {/* 4. Color & Material swatch trigger */}
+          <button
+            type="button"
+            onClick={() => handleToggleRailPopover('color')}
+            aria-label="Color & Material"
+            aria-expanded={openPopover === 'color'}
+            title={`Color & Material (${snapshot.material.mode})`}
+            className={`studio-btn shrink-0 ${
+              openPopover === 'color' ? 'ring-2 ring-[var(--studio-active-bg)]' : ''
+            }`}
           >
             <span
-              className="absolute inset-0 rounded-full"
-              style={{
-                backgroundColor: snapshot.material.color,
-                opacity: snapshot.material.opacity,
-              }}
-            />
-          </span>
-        </button>
-      </div>
-    </aside>
+              className="studio-checkerboard relative h-6 w-6 overflow-hidden rounded-full border border-[var(--studio-border)]"
+              style={
+                isGlow ? { boxShadow: `0 0 10px ${snapshot.material.color}` } : undefined
+              }
+            >
+              <span
+                className="absolute inset-0 rounded-full"
+                style={{
+                  backgroundColor: snapshot.material.color,
+                  opacity: snapshot.material.opacity,
+                }}
+              />
+            </span>
+          </button>
+
+          <div className="studio-divider-x w-6 shrink-0" aria-hidden="true" />
+
+          {/* 5. Active Tool Sub-Option: Lasso/Box in Select mode, Mirror otherwise */}
+          {isSelectTool ? (
+            <button
+              type="button"
+              onClick={() => engine?.setSelectDragMode?.(isBoxSelect ? 'lasso' : 'box')}
+              aria-label={`Drag select: ${isBoxSelect ? 'Box' : 'Lasso'} (toggle)`}
+              aria-pressed={true}
+              title={
+                isBoxSelect
+                  ? 'Box select active: tap to switch to Lasso'
+                  : 'Lasso select active: tap to switch to Box'
+              }
+              className="studio-btn studio-btn-active shrink-0 flex-col gap-0.5 py-1"
+            >
+              {isBoxSelect ? (
+                <SquareDashed className="h-3.5 w-3.5" strokeWidth={1.8} />
+              ) : (
+                <Lasso className="h-3.5 w-3.5" strokeWidth={1.8} />
+              )}
+              <span className="text-[8.5px] font-semibold leading-none tracking-tight">
+                {isBoxSelect ? 'Box' : 'Lasso'}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => engine?.setMirror({ enabled: !snapshot.mirror.enabled })}
+              aria-label="Mirror"
+              aria-pressed={snapshot.mirror.enabled}
+              title={`Live Mirror (M): ${snapshot.mirror.enabled ? snapshot.mirror.axis.toUpperCase() : 'Off'}`}
+              className={`studio-btn shrink-0 ${snapshot.mirror.enabled ? 'studio-btn-active' : ''}`}
+            >
+              <FlipHorizontal2 className="h-4 w-4" strokeWidth={1.7} />
+            </button>
+          )}
+
+          {/* 6. 3D Plane & Guides trigger */}
+          <button
+            type="button"
+            onClick={() => handleToggleRailPopover('plane-guides')}
+            aria-label={`Plane & Guides (${planeLabel})`}
+            aria-expanded={openPopover === 'plane-guides'}
+            title={`Drawing Plane: ${planeLabel} (Open Plane & 3D Guides)`}
+            className={`studio-btn relative shrink-0 flex-col gap-0.5 ${
+              openPopover === 'plane-guides' || snapshot.isDrawingGuide
+                ? 'studio-btn-active'
+                : ''
+            }`}
+          >
+            <span className="text-[11px] font-bold leading-none tracking-tight tabular-nums">
+              {planeLabel}
+            </span>
+            {snapshot.activeGuideId !== null || snapshot.guides.length > 0 ? (
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 rounded-full ${
+                  openPopover === 'plane-guides' || snapshot.isDrawingGuide
+                    ? 'bg-[var(--studio-active-fg)]'
+                    : 'bg-[var(--studio-accent)]'
+                }`}
+              />
+            ) : null}
+          </button>
+
+          {/* 7. Canvases trigger (integrated cleanly into rail) */}
+          <button
+            type="button"
+            onClick={handleToggleCanvases}
+            aria-label="Canvases"
+            aria-expanded={canvasesRailOpen}
+            title="Toggle Canvases rail"
+            className={`studio-btn relative shrink-0 ${canvasesRailOpen ? 'studio-btn-active' : ''}`}
+          >
+            <SquareStack className="h-4 w-4" strokeWidth={1.7} />
+            {snapshot.canvases.length > 0 ? (
+              <span
+                className={`absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[9px] font-bold tabular-nums leading-none ${
+                  canvasesRailOpen
+                    ? 'bg-[var(--studio-active-fg)] text-[var(--studio-active-bg)]'
+                    : 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
+                }`}
+              >
+                {snapshot.canvases.length}
+              </span>
+            ) : null}
+          </button>
+        </div>
+      </aside>
+
+      {/* Anchored Plane & Guides popover beside rail */}
+      {openPopover === 'plane-guides' ? (
+        <section
+          ref={popoverRef}
+          aria-label="Plane & Guides"
+          className={`studio-popover studio-scrollbar fixed top-1/2 z-30 flex max-h-[calc(100vh-110px)] w-[min(312px,calc(100vw-88px))] -translate-y-1/2 flex-col gap-3 overflow-y-auto rounded-[22px] p-3.5 ${
+            isLeftHanded ? 'right-[74px] sm:right-[78px]' : 'left-[74px] sm:left-[78px]'
+          }`}
+        >
+          {/* Header */}
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-[13px] font-semibold tracking-tight">Plane &amp; Guides</h2>
+              <p className="text-[10.5px] text-[var(--studio-fg-muted)]">
+                Active plane: {planeLabel}
+                {activeGuide ? ` · ${activeGuide.name}` : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setOpenPopover('none')}
+              aria-label="Close Plane & Guides"
+              className="studio-btn -mr-1.5"
+            >
+              <X className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+          </div>
+
+          {/* Drawing Plane segmented switcher */}
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+              Drawing Plane
+            </span>
+            <div
+              role="group"
+              aria-label="Drawing plane"
+              className="grid grid-cols-4 gap-1 rounded-xl bg-[var(--studio-surface-subtle)] p-1"
+            >
+              {DRAWING_PLANES.map((plane) => {
+                const active = snapshot.defaultPlaneMode === plane.id;
+                return (
+                  <button
+                    key={plane.id}
+                    type="button"
+                    aria-label={plane.ariaLabel}
+                    aria-pressed={active}
+                    title={plane.title}
+                    onClick={() => engine?.setDefaultPlaneMode(plane.id)}
+                    className={`min-h-10 rounded-lg text-[11.5px] font-semibold tracking-tight transition-colors ${
+                      active
+                        ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)] shadow-xs'
+                        : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
+                    }`}
+                  >
+                    {plane.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="studio-divider-x" aria-hidden="true" />
+
+          {/* 3D Guides controls */}
+          <div className="flex flex-col gap-2">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+              3D Guides
+            </span>
+
+            <button
+              type="button"
+              onClick={() => engine?.startDrawGuideMode(!snapshot.isDrawingGuide)}
+              aria-label="Draw 3D Guide"
+              aria-pressed={snapshot.isDrawingGuide}
+              title="Draw 3D Guide (G)"
+              className={`studio-chip w-full justify-start gap-2 px-3 ${
+                snapshot.isDrawingGuide ? 'studio-chip-active' : ''
+              }`}
+            >
+              <Spline className="h-4 w-4 shrink-0" strokeWidth={1.75} />
+              <span>Draw 3D Guide</span>
+            </button>
+
+            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Primitive 3D Guides">
+              {PRIMITIVES.map((item) => (
+                <button
+                  key={item.kind}
+                  type="button"
+                  onClick={() => {
+                    engine?.addPrimitiveGuide(item.kind);
+                    setOpenPopover('none');
+                  }}
+                  className="studio-chip flex-col gap-1 py-2 text-[10.5px]"
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={!canLoft}
+                onClick={() => engine?.createLoftFromSelectedStrokes()}
+                aria-label="Loft"
+                title={
+                  canLoft
+                    ? 'Create Loft Guide from selected strokes'
+                    : `Select 2+ strokes to Loft (${snapshot.selectedStrokeIds.length} selected)`
+                }
+                className="studio-chip px-2.5 text-[11.5px]"
+              >
+                Loft
+              </button>
+              <button
+                type="button"
+                disabled={!canRevolve}
+                onClick={() => engine?.revolveSelectedStroke()}
+                aria-label="Revolve"
+                title={
+                  canRevolve
+                    ? 'Create Revolve Guide from selected stroke'
+                    : 'Select 1 stroke to Revolve'
+                }
+                className="studio-chip px-2.5 text-[11.5px]"
+              >
+                Revolve
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => engine?.setGuideLock(!snapshot.guideLock)}
+                aria-label="Guide Lock"
+                aria-pressed={snapshot.guideLock}
+                title="Restrict drawing strictly onto active guide"
+                className={`studio-chip gap-1.5 px-2.5 text-[11.5px] ${
+                  snapshot.guideLock ? 'studio-chip-active' : ''
+                }`}
+              >
+                {snapshot.guideLock ? (
+                  <Lock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                ) : (
+                  <Unlock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+                )}
+                <span>Guide Lock</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => engine?.setIsolateGuide(!snapshot.isolateGuide)}
+                aria-label="Isolate Guide"
+                aria-pressed={snapshot.isolateGuide}
+                title="Limit Erase, Vacuum & Select to active guide"
+                className={`studio-chip gap-1.5 px-2.5 text-[11.5px] ${
+                  snapshot.isolateGuide ? 'studio-chip-active' : ''
+                }`}
+              >
+                <Focus className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+                <span>Isolate</span>
+              </button>
+            </div>
+
+            {renderActiveGuideModifiers()}
+          </div>
+
+          <div className="studio-divider-x" aria-hidden="true" />
+
+          {/* Saved Guides list */}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between px-0.5">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                Saved Guides ({snapshot.guides.length})
+              </span>
+              {snapshot.activeGuideId !== null ? (
+                <button
+                  type="button"
+                  onClick={() => engine?.setActiveGuide(null)}
+                  className="min-h-10 px-2 text-[11px] font-medium text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]"
+                >
+                  Use plane
+                </button>
+              ) : null}
+            </div>
+
+            {snapshot.guides.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-[var(--studio-border)] px-3 py-3 text-center text-[11px] text-[var(--studio-fg-muted)]">
+                No 3D guides yet. Draw one or add a primitive.
+              </p>
+            ) : (
+              <div className="flex flex-col gap-1">
+                {snapshot.guides.map((guide) => {
+                  const isActive = snapshot.activeGuideId === guide.id;
+                  return (
+                    <div
+                      key={guide.id}
+                      className={`flex items-center gap-0.5 rounded-xl border px-1 py-0.5 transition-colors ${
+                        isActive
+                          ? 'border-[var(--studio-active-bg)] bg-[var(--studio-surface-subtle)]'
+                          : 'border-transparent hover:bg-[var(--studio-hover)]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => engine?.setActiveGuide(isActive ? null : guide.id)}
+                        className="flex min-h-10 min-w-0 flex-1 items-center gap-2 px-1.5 text-left"
+                      >
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ${
+                            isActive
+                              ? 'bg-[var(--studio-accent)]'
+                              : 'bg-[var(--studio-track)]'
+                          }`}
+                        />
+                        <span className="truncate text-[12px] font-medium">{guide.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => engine?.setGuideVisible(guide.id, !guide.visible)}
+                        aria-label={`${guide.visible ? 'Hide' : 'Show'} ${guide.name}`}
+                        className="studio-btn h-10 w-10 shrink-0"
+                      >
+                        {guide.visible ? (
+                          <Eye className="h-3.5 w-3.5" strokeWidth={1.7} />
+                        ) : (
+                          <EyeOff className="h-3.5 w-3.5 opacity-50" strokeWidth={1.7} />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          engine?.selectGuideForTransform(guide.id);
+                          setOpenPopover('none');
+                        }}
+                        aria-label={`Transform ${guide.name}`}
+                        title="Transform guide"
+                        className="studio-btn h-10 w-10 shrink-0"
+                      >
+                        <Move className="h-3.5 w-3.5" strokeWidth={1.7} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => engine?.duplicateGuide(guide.id)}
+                        aria-label={`Duplicate ${guide.name}`}
+                        className="studio-btn h-10 w-10 shrink-0"
+                      >
+                        <Copy className="h-3.5 w-3.5" strokeWidth={1.7} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => engine?.deleteGuide(guide.id)}
+                        aria-label={`Delete ${guide.name}`}
+                        className="studio-btn studio-btn-danger h-10 w-10 shrink-0"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+      ) : null}
+    </>
   );
 }

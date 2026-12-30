@@ -10,6 +10,7 @@ import {
 import type { CameraBookmark, CanvasPlaneData } from '../../src/engine/core/types';
 import { useGuratStore } from '../../src/ui/store/useGuratStore';
 import { CanvasesRail } from '../../src/ui/components/CanvasesRail';
+import { BrushSidebar } from '../../src/ui/components/BrushSidebar';
 import { SunTrackball } from '../../src/ui/components/SunTrackball';
 import { FocalLengthPill } from '../../src/ui/components/FocalLengthPill';
 import { BookmarksBar } from '../../src/ui/components/BookmarksBar';
@@ -222,14 +223,19 @@ describe('Phase 2A Studio HUD components', () => {
     cleanup();
   });
 
-  it('CanvasesRail starts collapsed behind Canvases button, opens + Portal Frame, and opens nested Layers strip with Ref toggle', () => {
+  it('CanvasesRail starts collapsed behind BrushSidebar Canvases button, opens + Portal Frame, and opens nested Layers strip with Ref toggle', () => {
     const canvas = makeCanvas();
     const { engine } = createPhase2MockEngine({ canvases: [canvas] });
     detach = useGuratStore.getState().attachEngine(engine);
 
-    render(<CanvasesRail />);
+    render(
+      <>
+        <BrushSidebar />
+        <CanvasesRail />
+      </>,
+    );
 
-    // Collapsed by default behind compact Canvases button
+    // Collapsed by default behind compact Canvases button on BrushSidebar
     const toggleBtn = screen.getByRole('button', { name: /canvases/i });
     expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByRole('button', { name: /portal frame/i })).toBeNull();
@@ -275,7 +281,12 @@ describe('Phase 2A Studio HUD components', () => {
     const { engine, events } = createPhase2MockEngine({ canvases: [canvas] });
     detach = useGuratStore.getState().attachEngine(engine);
 
-    render(<CanvasesRail />);
+    render(
+      <>
+        <BrushSidebar />
+        <CanvasesRail />
+      </>,
+    );
     fireEvent.click(screen.getByRole('button', { name: /canvases/i }));
     fireEvent.click(screen.getByRole('button', { name: /new canvas/i }));
 
@@ -440,7 +451,7 @@ describe('Phase 2A Studio HUD components', () => {
     expect(engine.deleteBookmark).toHaveBeenCalledWith('bm-2');
   });
 
-  it('TopBar wires Fill tool, Context Fade toggle, Clipboard Duplicate for fill-only selection, and embeds FocalLengthPill', () => {
+  it('TopBar wires Fill tool and More menu hosts Context Fade, Focal Length, and Clipboard Duplicate for fill-only selection', () => {
     const { engine } = createPhase2MockEngine({
       focalLengthMm: 35,
       contextFadeEnabled: false,
@@ -461,19 +472,22 @@ describe('Phase 2A Studio HUD components', () => {
     fireEvent.click(screen.getByRole('button', { name: /^fill$/i }));
     expect(engine.setTool).toHaveBeenCalledWith('fill');
 
+    // Open More overflow menu
+    fireEvent.click(screen.getByRole('button', { name: /more actions/i }));
     fireEvent.click(screen.getByRole('button', { name: /context fade/i }));
     expect(engine.setContextFade).toHaveBeenCalledWith(true);
 
-    expect(screen.getByRole('button', { name: /focal length 35mm/i })).toBeTruthy();
+    expect(screen.getByRole('slider', { name: /focal length slider/i })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '85' }));
+    expect(engine.setFocalLengthMm).toHaveBeenCalledWith(85);
 
-    fireEvent.click(screen.getByRole('button', { name: /clipboard/i }));
-    const duplicateItem = screen.getByRole('menuitem', { name: /duplicate/i });
+    const duplicateItem = screen.getByRole('button', { name: /^dup$/i });
     expect((duplicateItem as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(duplicateItem);
     expect(engine.duplicateSelected).toHaveBeenCalledTimes(1);
   });
 
-  it('BottomContextDock adds Canvas Plane & Portal Frame actions and activates Transform Joystick for canvas or fill selection', () => {
+  it('CanvasesRail exposes New Canvas & Portal Frame and BottomContextDock activates Transform Joystick for canvas or fill selection', () => {
     const { engine, emitSnapshot } = createPhase2MockEngine({
       selectedStrokeIds: [],
       selectedGuideId: null,
@@ -482,9 +496,17 @@ describe('Phase 2A Studio HUD components', () => {
     });
     detach = useGuratStore.getState().attachEngine(engine);
 
-    render(<BottomContextDock />);
+    render(
+      <>
+        <BrushSidebar />
+        <CanvasesRail />
+        <BottomContextDock />
+      </>,
+    );
 
-    fireEvent.click(screen.getByRole('button', { name: /canvas plane/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^canvases$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /new canvas/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /view plane/i }));
     expect(engine.createCanvasPlane).toHaveBeenCalledWith('view');
 
     fireEvent.click(screen.getByRole('button', { name: /portal frame/i }));
@@ -533,6 +555,7 @@ describe('Phase 2A Studio HUD components', () => {
       render(
         <>
           <TopBar onOpenGallery={vi.fn()} onOpenExport={vi.fn()} onQuickSave={vi.fn()} />
+          <BrushSidebar />
           <CanvasesRail />
           <StageDrawer />
           <BookmarksBar />
@@ -542,17 +565,12 @@ describe('Phase 2A Studio HUD components', () => {
 
       expect(document.documentElement.style.getPropertyValue('--gurat-topbar-h')).toBe('112px');
 
-      const canvasesRail = screen.getByLabelText(/canvases rail/i);
-      expect(canvasesRail.className).toContain('top-[calc(var(--gurat-topbar-h,68px)+8px)]');
-
       const stagePanel = screen.getByLabelText(/stage panel/i);
       expect(stagePanel.className).toContain('top-[calc(var(--gurat-topbar-h,68px)+8px)]');
 
-      const guideControls = screen.getByLabelText(/3d guide controls/i);
-      expect(guideControls.firstElementChild?.className).toContain('flex-wrap');
-
       const bookmarksSection = screen.getByLabelText(/camera bookmarks/i);
       expect(bookmarksSection.className).toContain('hidden sm:flex');
+      expect(bookmarksSection.className).toContain('bottom-4');
       expect(bookmarksSection.firstElementChild?.className).toContain('overflow-x-auto');
 
       // Transform mode hides BookmarksBar on <md so it never collides with wrapped Transform dock
@@ -561,10 +579,12 @@ describe('Phase 2A Studio HUD components', () => {
       });
       expect(bookmarksSection.className).toContain('hidden md:flex');
 
-      // Re-expand rail and verify outer container bounds height to clear bottom bars
+      // Expand CanvasesRail from BrushSidebar and verify top anchor to --gurat-topbar-h
       fireEvent.click(screen.getByRole('button', { name: /canvases/i }));
-      expect(screen.getByLabelText(/canvases rail/i).className).toContain(
-        'max-h-[calc(100vh-var(--gurat-topbar-h,68px)-196px)]',
+      const canvasesRail = screen.getByLabelText(/canvases rail/i);
+      expect(canvasesRail.className).toContain('top-[calc(var(--gurat-topbar-h,68px)+8px)]');
+      expect(canvasesRail.className).toContain(
+        'max-h-[calc(100vh-var(--gurat-topbar-h,68px)-32px)]',
       );
     } finally {
       vi.restoreAllMocks();

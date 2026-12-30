@@ -157,6 +157,8 @@ export function projectAxesFromQuaternion(quat: CameraQuaternion): ProjectedAxis
 
 export function CameraCubeWidget() {
   const engine = useGuratStore((s) => s.engine);
+  const handedness = useGuratStore((s) => s.handedness);
+  const isLeftHanded = handedness === 'left';
   const [quat, setQuat] = useState<CameraQuaternion>(() =>
     engine?.getCameraQuaternion?.() ?? getHomeCameraQuaternion(),
   );
@@ -307,7 +309,9 @@ export function CameraCubeWidget() {
   return (
     <div
       aria-label="Camera orientation"
-      className="pointer-events-none fixed bottom-4 right-3 z-20 hidden items-end gap-1.5 sm:flex sm:right-4"
+      className={`pointer-events-none fixed bottom-4 z-20 hidden items-end gap-1.5 sm:flex ${
+        isLeftHanded ? 'left-3 flex-row-reverse sm:left-4' : 'right-3 sm:right-4'
+      }`}
     >
       {/* Compact Home View reset pill */}
       <button

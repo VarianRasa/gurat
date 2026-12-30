@@ -737,7 +737,8 @@ describe('App assembly, persistence & shortcuts', () => {
     });
     const hydrateCountBefore = activeMockEngine!.getHydratedProjects().length;
 
-    fireEvent.click(screen.getByRole('button', { name: /open project gallery/i }));
+    fireEvent.click(screen.getByRole('button', { name: /app menu/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /projects & templates/i }));
     fireEvent.click(screen.getByRole('button', { name: /import \.gurat/i }));
 
     await waitFor(() => {
@@ -767,16 +768,19 @@ describe('App assembly, persistence & shortcuts', () => {
       .spyOn(ProjectStore.prototype, 'saveProject')
       .mockRejectedValue(new Error('QuotaExceededError'));
 
-    fireEvent.click(screen.getByRole('button', { name: /open project gallery/i }));
-    fireEvent.click(screen.getByRole('button', { name: /import \.gurat/i }));
+    try {
+      fireEvent.click(screen.getByRole('button', { name: /app menu/i }));
+      fireEvent.click(screen.getByRole('menuitem', { name: /projects & templates/i }));
+      fireEvent.click(screen.getByRole('button', { name: /import \.gurat/i }));
 
-    await waitFor(() => {
-      expect(screen.getByRole('alert').textContent).toContain('QuotaExceededError');
-    });
-    expect(activeMockEngine!.getHydratedProjects().length).toBe(hydrateCountBefore);
-
-    saveSpy.mockRestore();
-    openSpy.mockRestore();
+      await waitFor(() => {
+        expect(screen.getByRole('alert').textContent).toContain('QuotaExceededError');
+      });
+      expect(activeMockEngine!.getHydratedProjects().length).toBe(hydrateCountBefore);
+    } finally {
+      saveSpy.mockRestore();
+      openSpy.mockRestore();
+    }
   });
 
   it('reports Save failed when debounced auto-save rejects without masking it as Saved', async () => {
@@ -823,7 +827,8 @@ describe('App assembly, persistence & shortcuts', () => {
       expect(screen.getByText('Local Original')).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /open project gallery/i }));
+    fireEvent.click(screen.getByRole('button', { name: /app menu/i }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /projects & templates/i }));
     fireEvent.click(screen.getByRole('button', { name: /import \.gurat/i }));
 
     await waitFor(() => {

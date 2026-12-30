@@ -7,9 +7,14 @@ import {
   Pencil,
   Plus,
   Shapes,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
+import {
+  STARTER_TEMPLATES,
+  type StarterTemplateId,
+} from '../../engine/core/StarterTemplates';
 import type { ProjectSummary } from '../../storage/ProjectStore';
 
 export interface ProjectGalleryModalProps {
@@ -19,6 +24,7 @@ export interface ProjectGalleryModalProps {
   importError?: string | null;
   onClose(): void;
   onNewSketch(): void;
+  onCreateFromTemplate?(templateId: StarterTemplateId): void;
   onOpenProject(id: string): void;
   onRenameProject?(id: string, name: string): void;
   onDuplicateProject(id: string): void;
@@ -54,6 +60,7 @@ export function ProjectGalleryModal({
   importError,
   onClose,
   onNewSketch,
+  onCreateFromTemplate,
   onOpenProject,
   onRenameProject,
   onDuplicateProject,
@@ -165,6 +172,41 @@ export function ProjectGalleryModal({
 
         {/* Content */}
         <div className="studio-scrollbar flex-1 overflow-y-auto p-5">
+          {onCreateFromTemplate ? (
+            <div className="mb-5 flex flex-col gap-2.5">
+              <div className="flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5 text-[var(--studio-fg-muted)]" strokeWidth={1.75} />
+                <h3 className="text-[12px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                  Start from Template
+                </h3>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                {STARTER_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => onCreateFromTemplate(tpl.id)}
+                    className="flex min-h-[64px] items-start gap-2.5 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-2.5 text-left transition-colors hover:border-[var(--studio-ring)] hover:bg-[var(--studio-hover)]"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="mt-0.5 h-6 w-6 shrink-0 rounded-lg border border-black/10"
+                      style={{ backgroundColor: tpl.accentColor }}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[12px] font-semibold tracking-tight">
+                        {tpl.name}
+                      </span>
+                      <span className="mt-0.5 line-clamp-2 block text-[10.5px] leading-snug text-[var(--studio-fg-muted)]">
+                        {tpl.subtitle}
+                      </span>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
           {projects.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-6 py-16 text-center">
               <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] text-[var(--studio-fg-muted)]">

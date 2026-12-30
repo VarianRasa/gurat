@@ -265,7 +265,7 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
-  it('BottomContextDock switches Transform | Liquify, supports RGB D-Pad, Dial, Flip X/Y, and Loft/Bend/Revolve controls', () => {
+  it('BottomContextDock switches Transform | Liquify, supports RGB D-Pad, Dial, Flip X/Y, and BrushSidebar hosts Loft/Bend modifiers', () => {
     const loftGuide = makeGuide({
       id: 'guide-loft',
       name: 'Loft 1',
@@ -289,9 +289,15 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
     });
     detach = useGuratStore.getState().attachEngine(engine);
 
-    render(<BottomContextDock />);
+    render(
+      <>
+        <BrushSidebar />
+        <BottomContextDock />
+      </>,
+    );
 
-    // Default guide bar: Loft disabled without 2+ selected strokes, live Tension slider active
+    // Open Plane & Guides popover on BrushSidebar: Loft disabled without 2+ selected strokes, live Tension slider active
+    fireEvent.click(screen.getByRole('button', { name: /plane & guides/i }));
     const loftBtn = screen.getByRole('button', { name: /^loft$/i });
     expect((loftBtn as HTMLButtonElement).disabled).toBe(true);
     const tensionSlider = screen.getByLabelText(/loft tension/i);
@@ -317,6 +323,9 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
     fireEvent.change(bendSlider, { target: { value: '45' } });
     fireEvent.pointerUp(bendSlider);
     expect(engine.bendGuide).toHaveBeenCalledWith('guide-ext', expect.closeTo(Math.PI / 4, 2));
+
+    // Close Plane & Guides popover before checking selection dock actions unambiguously
+    fireEvent.click(screen.getByRole('button', { name: /close plane & guides/i }));
 
     // Select 1 stroke -> selection dock with Transform | Liquify, Revolve, Flip X/Y, D-Pad, Dial
     act(() => {
@@ -384,7 +393,7 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
     expect(engine.setLiquifyStrength).toHaveBeenCalledWith(0.8);
   });
 
-  it('BottomContextDock hides Loft Tension on Revolve guides without loftCurves', () => {
+  it('BrushSidebar Plane & Guides hides Loft Tension on Revolve guides without loftCurves', () => {
     const revolveGuide = makeGuide({
       id: 'guide-revolve',
       name: 'Revolve 1',
@@ -401,7 +410,8 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
     });
     detach = useGuratStore.getState().attachEngine(engine);
 
-    render(<BottomContextDock />);
+    render(<BrushSidebar />);
+    fireEvent.click(screen.getByRole('button', { name: /plane & guides/i }));
     expect(screen.queryByLabelText(/loft tension/i)).toBeNull();
   });
 
@@ -476,10 +486,10 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
     });
     expect(region.className).not.toContain('hidden md:flex');
     expect(region.className).not.toContain('bottom-[192px]');
-    expect(region.className).toContain('bottom-[164px] sm:bottom-[76px]');
+    expect(region.className).toContain('bottom-4');
   });
 
-  it('QA polish: enforces narrow-viewport drawer exclusivity, mobile surface/z-index, BrushSidebar hiding, FocalLengthPill outside-click, and single-row Canvases actions', () => {
+  it('QA polish: enforces narrow-viewport drawer exclusivity, mobile surface/z-index, BrushSidebar hiding, More menu outside-click, and single-row Canvases actions', () => {
     const prevWidth = window.innerWidth;
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
     try {
@@ -530,22 +540,23 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
       expect(stageDrawer.className).toContain('studio-drawer-panel');
       expect(stageDrawer.className).toContain('z-30');
       expect(stageDrawer.className).toContain('md:z-20');
-      expect(stageDrawer.className).toContain('md:bottom-[216px]');
-      expect(stageDrawer.className).toContain('md:max-h-[calc(100vh-216px)]');
+      expect(stageDrawer.className).toContain('md:bottom-[124px]');
+      expect(stageDrawer.className).toContain('md:max-h-[calc(100vh-124px)]');
 
-      // BrushSidebar hides on <md while contextual bar is active
+      // BrushSidebar hides on <md while contextual bar is active, and StageDrawer lifts above it
       const brushRail = screen.getByLabelText(/brush controls/i);
       expect(brushRail.className).not.toContain('max-md:hidden');
       act(() => {
         emitSnapshot({ activeTool: 'liquify' });
       });
       expect(brushRail.className).toContain('max-md:hidden');
+      expect(stageDrawer.className).toContain('md:bottom-[204px]');
 
-      // FocalLengthPill closes on outside pointerdown
-      const lensBtn = screen.getByRole('button', { name: /focal length 35mm/i });
-      fireEvent.click(lensBtn);
-      expect(useGuratStore.getState().openPopover).toBe('lens');
-      fireEvent.pointerDown(screen.getByRole('button', { name: /^draw$/i }));
+      // TopBar More menu closes on outside pointerdown
+      const moreBtn = screen.getByRole('button', { name: /more actions/i });
+      fireEvent.click(moreBtn);
+      expect(useGuratStore.getState().openPopover).toBe('more-menu');
+      fireEvent.pointerDown(stageDrawer);
       expect(useGuratStore.getState().openPopover).toBe('none');
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth });
@@ -652,7 +663,12 @@ describe('Finale Studio UI (Wave 2B + Phase 3)', () => {
     const { engine } = createFinaleMockEngine({ canvases: [canvas], activeCanvasId: canvas.id });
     detach = useGuratStore.getState().attachEngine(engine);
 
-    render(<CanvasesRail />);
+    render(
+      <>
+        <BrushSidebar />
+        <CanvasesRail />
+      </>,
+    );
     fireEvent.click(screen.getByRole('button', { name: /canvases/i }));
     fireEvent.click(screen.getByRole('button', { name: /canvas 1/i }));
 

@@ -304,7 +304,7 @@ describe('Studio HUD & Zustand bridge', () => {
     expect(renameInput.className).toContain('h-10');
   });
 
-  it('BottomContextDock anchors popovers to outer pill and BrushSidebar scrolls on short viewports', () => {
+  it('BrushSidebar scrolls on short viewports and opens anchored Plane & Guides popover with Primitives', () => {
     const { engine } = createMockEngine({ selectedStrokeIds: [] });
     detach = useGuratStore.getState().attachEngine(engine);
 
@@ -319,9 +319,9 @@ describe('Studio HUD & Zustand bridge', () => {
     expect(sidebar?.className).toContain('overflow-y-auto');
     expect(sidebar?.className).toContain('max-h-[calc(100vh-140px)]');
 
-    fireEvent.click(screen.getByRole('button', { name: /primitives/i }));
-    const primitivesMenu = screen.getByRole('menu', { name: /primitive 3d guides/i });
-    expect(primitivesMenu.parentElement?.className).toContain('studio-pill');
+    fireEvent.click(screen.getByRole('button', { name: /plane & guides/i }));
+    const primitivesGroup = screen.getByRole('group', { name: /primitive 3d guides/i });
+    expect(primitivesGroup.closest('section')?.className).toContain('studio-popover');
   });
 
   it('StageDrawer renders Groups, Resources, and Back tabs cleanly', () => {
@@ -344,16 +344,24 @@ describe('Studio HUD & Zustand bridge', () => {
     expect(document.documentElement.dataset.theme).toBe('dark');
   });
 
-  it('BottomContextDock shows 3D Guide controls by default and switches to Transform Joystick on selection', () => {
+  it('BottomContextDock renders nothing in idle mode, Plane & Guides live in BrushSidebar, and Transform Joystick activates on selection', () => {
     const { engine, emitSnapshot } = createMockEngine({ selectedStrokeIds: [] });
     detach = useGuratStore.getState().attachEngine(engine);
 
-    render(<BottomContextDock />);
+    render(
+      <>
+        <BrushSidebar />
+        <BottomContextDock />
+      </>,
+    );
 
-    expect(screen.getByRole('button', { name: /draw 3d guide/i })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /primitives/i })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /isolate/i })).toBeTruthy();
     expect(screen.queryByLabelText(/transform joystick/i)).toBeNull();
+    expect(screen.queryByLabelText(/3d guide controls/i)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /plane & guides/i }));
+    expect(screen.getByRole('button', { name: /draw 3d guide/i })).toBeTruthy();
+    expect(screen.getByRole('group', { name: /primitive 3d guides/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /isolate/i })).toBeTruthy();
 
     act(() => {
       emitSnapshot({ selectedStrokeIds: ['stroke-1'] });
@@ -429,11 +437,12 @@ describe('Studio HUD & Zustand bridge', () => {
     expect(engine.redo).toHaveBeenCalledTimes(1);
   });
 
-  it('BottomContextDock exposes 3D, XY, YZ, and XZ all-axis drawing plane buttons', () => {
+  it('BrushSidebar Plane & Guides popover exposes 3D, XY, YZ, and XZ all-axis drawing plane buttons', () => {
     const { engine } = createMockEngine({ defaultPlaneMode: 'view' });
     detach = useGuratStore.getState().attachEngine(engine);
 
-    render(<BottomContextDock />);
+    render(<BrushSidebar />);
+    fireEvent.click(screen.getByRole('button', { name: /plane & guides/i }));
 
     const viewBtn = screen.getByRole('button', { name: /drawing plane: 3d view/i });
     const xyBtn = screen.getByRole('button', { name: /drawing plane: xy vertical wall/i });

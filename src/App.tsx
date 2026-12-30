@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GuratEngine } from './engine/core/GuratEngine';
+import {
+  createProjectFromTemplate,
+  STARTER_TEMPLATES,
+  type StarterTemplateId,
+} from './engine/core/StarterTemplates';
 import { createDefaultProject } from './engine/core/types';
 import type { VideoExportMode } from './engine/export/VideoExporter';
 import { ProjectStore, type ProjectSummary } from './storage/ProjectStore';
@@ -16,6 +21,7 @@ import { StageDrawer } from './ui/components/StageDrawer';
 import { CameraCubeWidget } from './ui/components/CameraCubeWidget';
 import { ProjectGalleryModal } from './ui/components/ProjectGalleryModal';
 import { ExportModal } from './ui/components/ExportModal';
+import { SettingsModal } from './ui/components/SettingsModal';
 
 const AUTOSAVE_DEBOUNCE_MS = 1500;
 const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
@@ -94,8 +100,10 @@ function isEditableTarget(target: EventTarget | null): boolean {
 export default function App() {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
+  const settingsOpen = useGuratStore((s) => s.settingsOpen);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const setLayersCanvasId = useGuratStore((s) => s.setLayersCanvasId);
+  const setSettingsOpen = useGuratStore((s) => s.setSettingsOpen);
 
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -327,6 +335,37 @@ export default function App() {
     setImportError(null);
     setGalleryOpen(false);
   }, [engine, flushAutoSaveNow, refreshProjects]);
+
+  const handleCreateFromTemplate = useCallback(
+    async (templateId: StarterTemplateId) => {
+      if (!engine) return;
+      const store = projectStoreRef.current;
+      const flushed = await flushAutoSaveNow(store);
+      if (!flushed) {
+        setImportError('Could not save your current sketch before opening a template.');
+        return;
+      }
+
+      const template = STARTER_TEMPLATES.find((t) => t.id === templateId);
+      const name = template ? template.name : 'Untitled Sketch';
+      const fresh = createProjectFromTemplate(createProjectId(), name, templateId);
+      engine.hydrateProject(fresh);
+      if (store && storageAvailableRef.current) {
+        try {
+          await store.saveProject(fresh, engine.captureThumbnail());
+          await refreshProjects(store);
+          setSaveStatus('Saved');
+        } catch {
+          setSaveStatus('Save failed');
+        }
+      }
+      setImportError(null);
+      setGalleryOpen(false);
+      setSettingsOpen(false);
+      useGuratStore.getState().showToast(`Started from ${name}`);
+    },
+    [engine, flushAutoSaveNow, refreshProjects, setSettingsOpen],
+  );
 
   const handleOpenProject = useCallback(
     async (id: string) => {
@@ -698,6 +737,10 @@ export default function App() {
           handleCloseExport();
           return;
         }
+        if (settingsOpen) {
+          setSettingsOpen(false);
+          return;
+        }
         if (galleryOpen) {
           setGalleryOpen(false);
           return;
@@ -711,10 +754,18 @@ export default function App() {
         return;
       }
 
-      if (exportOpen || galleryOpen) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key === ',' && !e.shiftKey && !e.altKey) {
+        if (!exportOpen && !galleryOpen) {
+          e.preventDefault();
+          setSettingsOpen(!useGuratStore.getState().settingsOpen);
+        }
+        return;
+      }
+
+      if (exportOpen || galleryOpen || settingsOpen) return;
       if (isEditableTarget(e.target)) return;
 
-      const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
       const snap = engine.getSnapshot();
 
@@ -802,7 +853,7 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [engine, exportOpen, galleryOpen, handleCloseExport, handleQuickSave, setLayersCanvasId, setOpenPopover]);
+  }, [engine, exportOpen, galleryOpen, settingsOpen, handleCloseExport, handleQuickSave, setLayersCanvasId, setOpenPopover, setSettingsOpen]);
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[var(--studio-canvas)] text-[var(--studio-fg)]">
@@ -840,6 +891,9 @@ export default function App() {
         onNewSketch={() => {
           void handleNewSketch();
         }}
+        onCreateFromTemplate={(templateId) => {
+          void handleCreateFromTemplate(templateId);
+        }}
         onOpenProject={(id) => {
           void handleOpenProject(id);
         }}
@@ -875,6 +929,12 @@ export default function App() {
         onCancelVideo={handleCancelVideo}
         onSaveGurat={() => {
           void handleSaveGurat();
+        }}
+      />
+
+      <SettingsModal
+        onCreateFromTemplate={(templateId) => {
+          void handleCreateFromTemplate(templateId);
         }}
       />
     </main>

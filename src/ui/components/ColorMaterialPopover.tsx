@@ -153,7 +153,9 @@ export function ColorMaterialPopover() {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
   const openPopover = useGuratStore((s) => s.openPopover);
+  const handedness = useGuratStore((s) => s.handedness);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
+  const isLeftHanded = handedness === 'left';
 
   const idPrefix = useId();
   const svPadRef = useRef<HTMLDivElement | null>(null);
@@ -283,7 +285,9 @@ export function ColorMaterialPopover() {
   return (
     <section
       aria-label="Color & Material"
-      className="studio-popover studio-scrollbar fixed left-[72px] top-1/2 z-30 flex max-h-[calc(100vh-110px)] w-[min(308px,calc(100vw-88px))] -translate-y-1/2 flex-col gap-3 overflow-y-auto rounded-[22px] p-3.5 sm:left-[76px]"
+      className={`studio-popover studio-scrollbar fixed top-1/2 z-30 flex max-h-[calc(100vh-110px)] w-[min(308px,calc(100vw-88px))] -translate-y-1/2 flex-col gap-3 overflow-y-auto rounded-[22px] p-3.5 ${
+        isLeftHanded ? 'right-[74px] sm:right-[78px]' : 'left-[74px] sm:left-[78px]'
+      }`}
     >
       {/* Header */}
       <div className="flex items-center justify-between">

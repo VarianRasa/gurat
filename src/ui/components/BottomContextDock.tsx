@@ -1,60 +1,25 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   Axis3d,
-  Bookmark,
-  Box,
-  Circle,
   Copy,
-  Cylinder,
-  Eye,
-  EyeOff,
   FlipHorizontal2,
   FlipVertical2,
-  Focus,
-  Frame,
   Lasso,
-  Lock,
   Maximize2,
   Move,
   Orbit,
   RotateCw,
   Spline,
-  Square,
   SquareDashed,
-  SquareStack,
   Trash2,
-  Triangle,
-  Unlock,
   Waves,
   X,
 } from 'lucide-react';
-import type {
-  DefaultPlaneMode,
-  GuideData,
-  PrimitiveKind,
-} from '../../engine/core/types';
+import type { GuideData } from '../../engine/core/types';
 import type { LiquifyMode } from '../../engine/tools/LiquifyMath';
 import type { SelectMarqueeMode } from '../../engine/tools/SelectionMarquee';
 import type { TransformMode } from '../../engine/tools/ToolController';
 import { useGuratStore, type TransformPadMode } from '../store/useGuratStore';
-
-const PRIMITIVES: Array<{ kind: PrimitiveKind; label: string; icon: React.ReactNode }> = [
-  { kind: 'plane', label: 'Plane', icon: <Square className="h-4 w-4" strokeWidth={1.65} /> },
-  { kind: 'sphere', label: 'Sphere', icon: <Circle className="h-4 w-4" strokeWidth={1.65} /> },
-  { kind: 'cylinder', label: 'Cylinder', icon: <Cylinder className="h-4 w-4" strokeWidth={1.65} /> },
-  { kind: 'cube', label: 'Cube', icon: <Box className="h-4 w-4" strokeWidth={1.65} /> },
-  { kind: 'cone', label: 'Cone', icon: <Triangle className="h-4 w-4" strokeWidth={1.65} /> },
-  {
-    kind: 'torus',
-    label: 'Torus',
-    icon: (
-      <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" aria-hidden="true">
-        <ellipse cx="8" cy="8" rx="6" ry="3.8" stroke="currentColor" strokeWidth="1.5" />
-        <ellipse cx="8" cy="8" rx="2.3" ry="1.2" stroke="currentColor" strokeWidth="1.3" />
-      </svg>
-    ),
-  },
-];
 
 const TRANSFORM_MODES: Array<{ id: TransformMode; label: string; icon: React.ReactNode }> = [
   { id: 'move', label: 'Move', icon: <Move className="h-3.5 w-3.5" strokeWidth={1.75} /> },
@@ -94,38 +59,6 @@ const SELECT_DRAG_MODES: Array<{
   },
 ];
 
-const DRAWING_PLANES: Array<{
-  id: DefaultPlaneMode;
-  label: string;
-  ariaLabel: string;
-  title: string;
-}> = [
-  {
-    id: 'view',
-    label: '3D',
-    ariaLabel: 'Drawing plane: 3D View',
-    title: 'Free 3D View: follows camera angle across X, Y, Z and snaps depth to existing strokes',
-  },
-  {
-    id: 'xy',
-    label: 'XY',
-    ariaLabel: 'Drawing plane: XY vertical wall',
-    title: 'Vertical XY wall plane (draw across X and Y axes)',
-  },
-  {
-    id: 'yz',
-    label: 'YZ',
-    ariaLabel: 'Drawing plane: YZ side wall',
-    title: 'Vertical YZ side plane (draw across Y and Z axes)',
-  },
-  {
-    id: 'ground',
-    label: 'XZ',
-    ariaLabel: 'Drawing plane: XZ ground floor',
-    title: 'Horizontal XZ ground floor (Y = 0)',
-  },
-];
-
 const PUCK_MAX_OFFSET = 20;
 
 function isBendableGuide(guide: GuideData | null | undefined): guide is GuideData {
@@ -147,13 +80,9 @@ function normalizeAngleDelta(delta: number): number {
 export function BottomContextDock() {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
-  const openPopover = useGuratStore((s) => s.openPopover);
   const stageOpen = useGuratStore((s) => s.stageOpen);
   const canvasesRailOpen = useGuratStore((s) => s.canvasesRailOpen);
   const transformPadMode = useGuratStore((s) => s.transformPadMode);
-  const togglePopover = useGuratStore((s) => s.togglePopover);
-  const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
-  const setCanvasesRailOpen = useGuratStore((s) => s.setCanvasesRailOpen);
   const setTransformPadMode = useGuratStore((s) => s.setTransformPadMode);
 
   const idPrefix = useId();
@@ -319,10 +248,6 @@ export function BottomContextDock() {
     engine.endJoystickTransform();
   };
 
-  const activeGuide =
-    snapshot.activeGuideId !== null
-      ? snapshot.guides.find((g) => g.id === snapshot.activeGuideId) ?? null
-      : null;
   const selectedGuide =
     snapshot.selectedGuideId !== null
       ? snapshot.guides.find((g) => g.id === snapshot.selectedGuideId) ?? null
@@ -611,7 +536,11 @@ export function BottomContextDock() {
                         onClick={() => engine?.setTransformMode(mode.id)}
                         aria-label={mode.label}
                         aria-pressed={isActive}
-                        title={disabled ? `${mode.label} is not available for this selection` : mode.label}
+                        title={
+                          disabled
+                            ? `${mode.label} is not available for this selection`
+                            : mode.label
+                        }
                         className={`studio-chip gap-1 px-2 ${
                           isActive ? 'studio-chip-active' : ''
                         }`}
@@ -978,7 +907,9 @@ export function BottomContextDock() {
                   disabled={!canDuplicate}
                   onClick={() => engine?.duplicateSelected()}
                   aria-label="Duplicate selection"
-                  title={canDuplicate ? 'Duplicate' : 'Duplicate is unavailable for canvases and lights'}
+                  title={
+                    canDuplicate ? 'Duplicate' : 'Duplicate is unavailable for canvases and lights'
+                  }
                   className="studio-btn"
                 >
                   <Copy className="h-4 w-4" strokeWidth={1.7} />
@@ -1009,358 +940,51 @@ export function BottomContextDock() {
     );
   }
 
-  // Default Mode: 3D Guide pill bar + discreet touch Orbit toggle
-  return (
-    <div
-      aria-label="3D Guide controls"
-      className={`pointer-events-none fixed inset-x-0 bottom-4 z-20 flex flex-wrap items-center justify-center gap-2 px-3 xl:flex-nowrap ${hideOnMobileDrawer}`}
-    >
-      <div className="studio-pill pointer-events-auto relative flex max-w-[calc(100vw-88px)] flex-wrap items-center justify-center gap-0.5 rounded-3xl px-1.5 py-1 sm:max-w-[calc(100vw-24px)] xl:flex-nowrap xl:rounded-full">
-        {snapshot.activeTool === 'select' ? (
-          <>
-            <div
-              role="group"
-              aria-label="Drag selection mode"
-              className="flex items-center gap-0.5 rounded-full bg-[var(--studio-surface-subtle)] p-0.5"
-            >
-              {SELECT_DRAG_MODES.map((m) => {
-                const active = snapshot.selectDragMode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    aria-label={`${m.label} select`}
-                    aria-pressed={active}
-                    title={m.title}
-                    onClick={() => engine?.setSelectDragMode?.(m.id)}
-                    className={`flex min-h-10 items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium tracking-tight transition-colors ${
-                      active
-                        ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
-                        : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
-                    }`}
-                  >
-                    {m.icon}
-                    <span className="hidden sm:inline">{m.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-            <span className="studio-divider-y mx-0.5" aria-hidden="true" />
-          </>
-        ) : null}
-
-        {/* Draw 3D Guide */}
-        <button
-          type="button"
-          onClick={() => engine?.startDrawGuideMode(!snapshot.isDrawingGuide)}
-          aria-label="Draw 3D Guide"
-          aria-pressed={snapshot.isDrawingGuide}
-          title="Draw 3D Guide (G)"
-          className={`studio-btn gap-1.5 px-3 text-[12px] font-medium tracking-tight ${
-            snapshot.isDrawingGuide ? 'studio-btn-active' : ''
-          }`}
-        >
-          <Spline className="h-4 w-4 shrink-0" strokeWidth={1.75} />
-          <span className="hidden sm:inline">Draw 3D Guide</span>
-        </button>
-
-        {/* Primitives popover trigger */}
-        <button
-          type="button"
-          onClick={() => togglePopover('primitives')}
-          aria-label="Primitives"
-          aria-expanded={openPopover === 'primitives'}
-          title="Add Primitive 3D Guide"
-          className={`studio-btn gap-1.5 px-2.5 text-[12px] font-medium tracking-tight ${
-            openPopover === 'primitives' ? 'studio-btn-active' : ''
-          }`}
-        >
-          <Box className="h-4 w-4 shrink-0" strokeWidth={1.7} />
-          <span className="hidden md:inline">Primitives</span>
-        </button>
-
-        {openPopover === 'primitives' ? (
-          <div
-            role="menu"
-            aria-label="Primitive 3D Guides"
-            className="studio-popover absolute bottom-full left-1/2 mb-2.5 grid w-[min(228px,calc(100vw-24px))] -translate-x-1/2 grid-cols-3 gap-1.5 rounded-2xl p-2"
+  if (snapshot.isDrawingGuide) {
+    return (
+      <div
+        aria-label="Drawing 3D Guide status"
+        className={`pointer-events-none fixed inset-x-0 bottom-4 z-20 flex justify-center px-3 ${hideOnMobileDrawer}`}
+      >
+        <div className="studio-pill pointer-events-auto flex items-center gap-2 rounded-full py-1 pl-3.5 pr-1">
+          <Spline className="h-4 w-4 shrink-0 text-[var(--studio-accent)]" strokeWidth={1.75} />
+          <span className="text-[12.5px] font-medium tracking-tight">
+            Drawing 3D Guide: drag on canvas
+          </span>
+          <button
+            type="button"
+            onClick={() => engine?.startDrawGuideMode(false)}
+            className="studio-chip studio-chip-active rounded-full px-3 text-[11.5px]"
           >
-            {PRIMITIVES.map((item) => (
-              <button
-                key={item.kind}
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  engine?.addPrimitiveGuide(item.kind);
-                  setOpenPopover('none');
-                }}
-                className="studio-chip flex-col gap-1 py-2 text-[10.5px]"
-              >
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-            ))}
-          </div>
-        ) : null}
-
-        {/* Loft (enabled when 2+ strokes selected) */}
-        <button
-          type="button"
-          disabled={!canLoft}
-          onClick={() => engine?.createLoftFromSelectedStrokes()}
-          aria-label="Loft"
-          title={
-            canLoft
-              ? 'Create Loft Guide from selected strokes'
-              : `Select 2 or more strokes to create a Loft guide (${snapshot.selectedStrokeIds.length} selected)`
-          }
-          className="studio-btn gap-1 px-2.5 text-[12px] font-medium tracking-tight"
-        >
-          <span>Loft</span>
-        </button>
-
-        {/* Revolve (enabled when 1 stroke selected) */}
-        <button
-          type="button"
-          disabled={!canRevolve}
-          onClick={() => engine?.revolveSelectedStroke()}
-          aria-label="Revolve"
-          title={
-            canRevolve
-              ? 'Create Revolve Guide from selected stroke'
-              : 'Select 1 stroke to create a Revolve guide'
-          }
-          className="studio-btn gap-1 px-2.5 text-[12px] font-medium tracking-tight"
-        >
-          <span>Revolve</span>
-        </button>
-
-        {renderGuideModifierSliders(activeGuide)}
-
-        {/* All-axis drawing plane switcher: 3D | XY | YZ | XZ */}
-        <div
-          role="group"
-          aria-label="Drawing plane"
-          className="flex items-center gap-0.5 rounded-full bg-[var(--studio-surface-subtle)] p-0.5"
-        >
-          {DRAWING_PLANES.map((plane) => {
-            const active = snapshot.defaultPlaneMode === plane.id;
-            return (
-              <button
-                key={plane.id}
-                type="button"
-                aria-label={plane.ariaLabel}
-                aria-pressed={active}
-                title={plane.title}
-                onClick={() => engine?.setDefaultPlaneMode(plane.id)}
-                className={`flex min-h-10 min-w-[34px] items-center justify-center rounded-full px-2 text-[11px] font-semibold tracking-tight transition-colors ${
-                  active
-                    ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
-                    : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
-                }`}
-              >
-                {plane.label}
-              </button>
-            );
-          })}
+            Done
+          </button>
         </div>
+      </div>
+    );
+  }
 
-        {/* Saved Guides popover trigger */}
-        <button
-          type="button"
-          onClick={() => togglePopover('saved-guides')}
-          aria-label="Saved Guides"
-          aria-expanded={openPopover === 'saved-guides'}
-          title="Saved 3D Guides"
-          className={`studio-btn gap-1 px-2.5 text-[12px] font-medium tracking-tight ${
-            openPopover === 'saved-guides' ? 'studio-btn-active' : ''
-          }`}
-        >
-          <Bookmark className="h-4 w-4 shrink-0" strokeWidth={1.7} />
-          {snapshot.guides.length > 0 ? (
-            <span className="tabular-nums text-[11px] opacity-80">
-              {snapshot.guides.length}
-            </span>
-          ) : null}
-        </button>
-
-        {openPopover === 'saved-guides' ? (
-          <div
-            aria-label="Saved Guides list"
-            className="studio-popover studio-scrollbar absolute bottom-full left-1/2 mb-2.5 flex max-h-[280px] w-[min(300px,calc(100vw-24px))] -translate-x-1/2 flex-col gap-1 overflow-y-auto rounded-2xl p-2"
+  if (snapshot.touchOrbitMode) {
+    return (
+      <div
+        aria-label="Orbit mode status"
+        className={`pointer-events-none fixed inset-x-0 bottom-4 z-20 flex justify-center px-3 ${hideOnMobileDrawer}`}
+      >
+        <div className="studio-pill pointer-events-auto flex items-center gap-2 rounded-full py-1 pl-3.5 pr-1">
+          <Orbit className="h-4 w-4 shrink-0 text-[var(--studio-accent)]" strokeWidth={1.75} />
+          <span className="text-[12.5px] font-medium tracking-tight">Orbit mode active</span>
+          <button
+            type="button"
+            onClick={() => engine?.setTouchOrbitMode(false)}
+            aria-label="Exit Orbit Mode"
+            className="studio-chip studio-chip-active rounded-full px-3 text-[11.5px]"
           >
-            <div className="flex items-center justify-between px-2 py-1">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
-                Saved Guides
-              </span>
-              {snapshot.activeGuideId !== null ? (
-                <button
-                  type="button"
-                  onClick={() => engine?.setActiveGuide(null)}
-                  className="min-h-10 px-2 text-[11px] font-medium text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]"
-                >
-                  Use plane
-                </button>
-              ) : null}
-            </div>
-
-            {snapshot.guides.length === 0 ? (
-              <p className="px-2 py-4 text-center text-[11.5px] text-[var(--studio-fg-muted)]">
-                No 3D guides yet. Draw one or insert a primitive.
-              </p>
-            ) : (
-              snapshot.guides.map((guide) => {
-                const isActive = snapshot.activeGuideId === guide.id;
-                return (
-                  <div
-                    key={guide.id}
-                    className={`flex items-center gap-1 rounded-xl border px-1.5 py-1 transition-colors ${
-                      isActive
-                        ? 'border-[var(--studio-active-bg)] bg-[var(--studio-surface-subtle)]'
-                        : 'border-transparent hover:bg-[var(--studio-hover)]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => engine?.setActiveGuide(isActive ? null : guide.id)}
-                      className="flex min-h-10 min-w-0 flex-1 items-center gap-2 px-1.5 text-left"
-                    >
-                      <span
-                        className={`h-2 w-2 shrink-0 rounded-full ${
-                          isActive
-                            ? 'bg-[var(--studio-accent)]'
-                            : 'bg-[var(--studio-track)]'
-                        }`}
-                      />
-                      <span className="truncate text-[12px] font-medium">
-                        {guide.name}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => engine?.setGuideVisible(guide.id, !guide.visible)}
-                      aria-label={`${guide.visible ? 'Hide' : 'Show'} ${guide.name}`}
-                      className="studio-btn h-10 w-10"
-                    >
-                      {guide.visible ? (
-                        <Eye className="h-3.5 w-3.5" strokeWidth={1.7} />
-                      ) : (
-                        <EyeOff className="h-3.5 w-3.5 opacity-50" strokeWidth={1.7} />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        engine?.selectGuideForTransform(guide.id);
-                        setOpenPopover('none');
-                      }}
-                      aria-label={`Transform ${guide.name}`}
-                      title="Transform guide"
-                      className="studio-btn h-10 w-10"
-                    >
-                      <Move className="h-3.5 w-3.5" strokeWidth={1.7} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => engine?.duplicateGuide(guide.id)}
-                      aria-label={`Duplicate ${guide.name}`}
-                      className="studio-btn h-10 w-10"
-                    >
-                      <Copy className="h-3.5 w-3.5" strokeWidth={1.7} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => engine?.deleteGuide(guide.id)}
-                      aria-label={`Delete ${guide.name}`}
-                      className="studio-btn studio-btn-danger h-10 w-10"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
-                    </button>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        ) : null}
-
-        <span className="studio-divider-y mx-0.5" aria-hidden="true" />
-
-        {/* Quick 2.5D Canvas Plane & Portal Frame actions */}
-        <button
-          type="button"
-          onClick={() => {
-            engine?.createCanvasPlane('view');
-            setCanvasesRailOpen(true);
-          }}
-          aria-label="Canvas Plane"
-          title="New view-aligned Canvas Plane"
-          className="studio-btn gap-1.5 px-2.5 text-[12px] font-medium tracking-tight"
-        >
-          <SquareStack className="h-4 w-4 shrink-0" strokeWidth={1.7} />
-          <span className="hidden lg:inline">Canvas</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            engine?.createPortalFrame();
-            setCanvasesRailOpen(true);
-          }}
-          aria-label="Portal Frame"
-          title="New Portal Frame"
-          className="studio-btn gap-1.5 px-2.5 text-[12px] font-medium tracking-tight"
-        >
-          <Frame className="h-4 w-4 shrink-0" strokeWidth={1.7} />
-          <span className="hidden xl:inline">Portal</span>
-        </button>
-
-        <span className="studio-divider-y mx-0.5" aria-hidden="true" />
-
-        {/* Guide Lock */}
-        <button
-          type="button"
-          onClick={() => engine?.setGuideLock(!snapshot.guideLock)}
-          aria-label="Guide Lock"
-          aria-pressed={snapshot.guideLock}
-          title="Guide Lock - restrict drawing strictly onto active guide"
-          className={`studio-btn ${snapshot.guideLock ? 'studio-btn-active' : ''}`}
-        >
-          {snapshot.guideLock ? (
-            <Lock className="h-4 w-4" strokeWidth={1.75} />
-          ) : (
-            <Unlock className="h-4 w-4" strokeWidth={1.7} />
-          )}
-        </button>
-
-        {/* Isolate Guide */}
-        <button
-          type="button"
-          onClick={() => engine?.setIsolateGuide(!snapshot.isolateGuide)}
-          aria-label="Isolate Guide"
-          aria-pressed={snapshot.isolateGuide}
-          title="Isolate - limit Erase, Vacuum & Select to active guide"
-          className={`studio-btn ${snapshot.isolateGuide ? 'studio-btn-active' : ''}`}
-        >
-          <Focus className="h-4 w-4" strokeWidth={1.7} />
-        </button>
+            Draw
+          </button>
+        </div>
       </div>
+    );
+  }
 
-      {/* Discreet touch Orbit quick-toggle pill */}
-      <div className="studio-pill pointer-events-auto rounded-full p-1">
-        <button
-          type="button"
-          onClick={() => engine?.setTouchOrbitMode(!snapshot.touchOrbitMode)}
-          aria-label="Touch Orbit Mode"
-          aria-pressed={snapshot.touchOrbitMode}
-          title="1-finger Orbit mode"
-          className={`studio-btn gap-1.5 px-2.5 text-[12px] font-medium ${
-            snapshot.touchOrbitMode ? 'studio-btn-active' : ''
-          }`}
-        >
-          <Orbit className="h-4 w-4" strokeWidth={1.7} />
-          <span className="hidden lg:inline">Orbit</span>
-        </button>
-      </div>
-    </div>
-  );
+  // Idle drawing mode: ZERO permanent bottom bar for maximum open 3D canvas!
+  return null;
 }
