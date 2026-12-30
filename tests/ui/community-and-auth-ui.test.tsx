@@ -10,6 +10,7 @@ import { createDefaultProject, type CustomBrushDefinition } from '../../src/engi
 import { serializeBrushFile } from '../../src/storage/BrushSerializer';
 import * as communityApi from '../../src/services/communityApi';
 import { AuthModal } from '../../src/ui/components/AuthModal';
+import { BrushLibraryPopover } from '../../src/ui/components/BrushLibraryPopover';
 import { CommunityHubModal } from '../../src/ui/components/CommunityHubModal';
 import { PublishCommunityModal } from '../../src/ui/components/PublishCommunityModal';
 import { TopBar } from '../../src/ui/components/TopBar';
@@ -217,13 +218,24 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
     expect(offenders).toEqual([]);
   });
 
-  it('handles HTML fallback responses from static vite preview gracefully without crashing', async () => {
+  it('handles HTML fallback and plain 404 responses from static vite preview gracefully without crashing', async () => {
     globalThis.fetch = vi.fn().mockResolvedValue(htmlFallbackResponse());
 
     await expect(communityApi.fetchAuthProviders()).rejects.toMatchObject({
       name: 'CommunityApiError',
       code: 'offline_preview',
       status: 503,
+      message:
+        'Community backend is offline in local preview mode. Local 3D sketching and Custom Brushes remain fully available.',
+    });
+
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response('Not Found', { status: 404 }));
+    await expect(communityApi.listCommunityArtworks()).rejects.toMatchObject({
+      name: 'CommunityApiError',
+      code: 'offline_preview',
+      status: 503,
+      message:
+        'Community backend is offline in local preview mode. Local 3D sketching and Custom Brushes remain fully available.',
     });
 
     expect(communityApi.formatAuthErrorMessage('unverified_email_collision')).toMatch(
@@ -652,7 +664,7 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
     });
     expect(engine.getExportableProject).toHaveBeenCalledWith({ stripLockedBrushes: true });
     expect(publishedArtworks[0].accessLevel).toBe('free');
-    expect(publishedArtworks[0].previewDataUrl).toBe(MOCK_PNG);
+    expect(publishedArtworks[0].previewDataUrl).toBeUndefined();
 
     // Reopen and publish Subscribers Only artwork -> calls createBlurredPreviewDataUrl
     act(() => {
@@ -680,6 +692,24 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
       expect(publishedBrushes.length).toBe(1);
     });
     expect(publishedBrushes[0].name).toBe('Sumi Wash Ribbon');
+    expect(publishedBrushes[0].previewDataUrl).toBeUndefined();
+
+    // Locked subscriber brushes are excluded from PublishCommunityModal selector
+    const lockedBrush = createMockBrush({
+      id: 'locked-sub-brush',
+      name: 'Locked Creator Brush',
+      lockedSource: true,
+    });
+    brushRegistry.setUserBrushes([lockedBrush]);
+    act(() => {
+      useGuratStore.setState({
+        publishModalOpen: true,
+        publishInitialKind: 'brush',
+        publishInitialBrushId: lockedBrush.id,
+      });
+    });
+    expect(screen.queryByRole('option', { name: /locked creator brush/i })).toBeNull();
+    expect(screen.getByText(/subscriber-only community brushes cannot be republished/i)).toBeTruthy();
   });
 
   it('TopBar integrates Community, Account, and App Menu Community Hub / Publish entries', () => {
@@ -722,5 +752,47 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
     fireEvent.click(screen.getByRole('button', { name: /app menu/i }));
     fireEvent.click(screen.getByRole('menuitem', { name: /publish to community/i }));
     expect(useGuratStore.getState().publishModalOpen).toBe(true);
+  });
+
+  it('BrushLibraryPopover disables Export for lockedSource subscriber brushes', () => {
+    const lockedBrush = createMockBrush({
+      id: 'locked-export-brush',
+      name: 'Creator Locked Brush',
+      lockedSource: true,
+    });
+    const ownBrush = createMockBrush({
+      id: 'own-export-brush',
+      name: 'Own Custom Brush',
+      lockedSource: false,
+    });
+    brushRegistry.setUserBrushes([lockedBrush, ownBrush]);
+
+    const onExport = vi.fn();
+    useGuratStore.setState({
+      openPopover: 'brush',
+      snapshot: {
+        ...createDefaultEngineSnapshot(),
+        brushId: lockedBrush.id,
+        customBrushes: [lockedBrush, ownBrush],
+      },
+    });
+
+    render(<BrushLibraryPopover onExportCustomBrush={onExport} />);
+
+    const lockedExportBtn = screen.getByRole('button', {
+      name: /export creator locked brush/i,
+    }) as HTMLButtonElement;
+    expect(lockedExportBtn.disabled).toBe(true);
+    expect(lockedExportBtn.title).toBe('Subscriber brush cannot be exported');
+    fireEvent.click(lockedExportBtn);
+    expect(onExport).not.toHaveBeenCalled();
+
+    const ownExportBtn = screen.getByRole('button', {
+      name: /export own custom brush/i,
+    }) as HTMLButtonElement;
+    expect(ownExportBtn.disabled).toBe(false);
+    fireEvent.click(ownExportBtn);
+    expect(onExport).toHaveBeenCalledTimes(1);
+    expect(onExport.mock.calls[0][0].id).toBe('own-export-brush');
   });
 });

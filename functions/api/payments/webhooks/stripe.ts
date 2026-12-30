@@ -12,11 +12,25 @@ interface StripeEvent {
     object?: {
       id?: string;
       client_reference_id?: string | null;
+      payment_status?: string | null;
+      payment_intent?: string | { id?: string } | null;
       amount_total?: number | null;
       currency?: string | null;
       metadata?: Record<string, string | undefined>;
     };
   };
+}
+
+function extractPaymentIntentId(raw: string | { id?: string } | null | undefined): string | null {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (raw && typeof raw === 'object' && typeof raw.id === 'string') {
+    const trimmed = raw.id.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  return null;
 }
 
 export async function onRequestPost({ request, env }: PagesContext): Promise<Response> {
@@ -43,16 +57,17 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
   }
 
   const obj = event.data?.object;
-  const orderId = obj?.metadata?.order_id || obj?.client_reference_id || obj?.id || '';
-  if (!orderId) {
-    return jsonResponse({ received: true, ignored: true });
-  }
 
   if (event.type === 'checkout.session.completed') {
+    const orderId = obj?.metadata?.order_id || obj?.client_reference_id || obj?.id || '';
+    if (!orderId) {
+      return jsonResponse({ received: true, ignored: true });
+    }
+
     const tx = await env.DB.prepare(
       `SELECT id, user_id, creator_id, tier_id, provider, provider_order_id,
-              amount, platform_fee_amount, creator_net_amount, currency, status,
-              created_at, updated_at
+              provider_payment_intent_id, amount, platform_fee_amount,
+              creator_net_amount, currency, status, created_at, updated_at
        FROM payment_transactions WHERE provider_order_id = ?`,
     )
       .bind(orderId)
@@ -62,12 +77,26 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
       return errorResponse('Unknown transaction order.', 404);
     }
 
+    if (obj?.payment_status !== 'paid') {
+      return errorResponse('Payment is not completed.', 400);
+    }
+
     if (
-      typeof obj?.amount_total === 'number' &&
+      typeof obj?.amount_total !== 'number' ||
+      !Number.isFinite(obj.amount_total) ||
       Math.round(obj.amount_total) !== tx.amount
     ) {
       return errorResponse('Amount mismatch.', 400);
     }
+
+    if (
+      typeof obj?.currency !== 'string' ||
+      obj.currency.toLowerCase() !== tx.currency.toLowerCase()
+    ) {
+      return errorResponse('Currency mismatch.', 400);
+    }
+
+    const paymentIntentId = extractPaymentIntentId(obj?.payment_intent);
 
     const activated = await activateOrExtendCreatorPass(env.DB, {
       userId: tx.user_id,
@@ -75,6 +104,7 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
       tierId: tx.tier_id,
       provider: 'stripe',
       providerOrderId: tx.provider_order_id,
+      providerPaymentIntentId: paymentIntentId,
       amount: tx.amount,
       currency: tx.currency,
     });
@@ -83,7 +113,20 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
   }
 
   if (event.type === 'charge.refunded' || event.type === 'charge.dispute.created') {
-    const result = await revokeCreatorPassOnRefund(env.DB, orderId);
+    const paymentIntentId = extractPaymentIntentId(obj?.payment_intent);
+    const orderId =
+      (typeof obj?.metadata?.order_id === 'string' && obj.metadata.order_id.trim()) ||
+      (typeof obj?.client_reference_id === 'string' && obj.client_reference_id.trim()) ||
+      null;
+
+    if (!orderId && !paymentIntentId) {
+      return jsonResponse({ received: true, ignored: true });
+    }
+
+    const result = await revokeCreatorPassOnRefund(env.DB, {
+      providerOrderId: orderId,
+      providerPaymentIntentId: paymentIntentId,
+    });
     return jsonResponse({ received: true, ...result });
   }
 

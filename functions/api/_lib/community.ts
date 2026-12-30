@@ -62,6 +62,9 @@ export const VALID_BRUSH_CATEGORIES = new Set([
   'graphic',
 ]);
 
+export const SAFE_CUSTOM_TIP_DATA_URL = /^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/i;
+export const MAX_CUSTOM_TIP_DATA_URL_LENGTH = 360_000;
+
 export function parseAccessLevel(raw: unknown): AccessLevel | null {
   if (raw === 'free' || raw === 'subscribers') return raw;
   return null;
@@ -216,21 +219,21 @@ export async function deleteR2KeysSafe(
 
 export function validateBrushPayloadJson(
   rawJson: unknown,
-): { ok: true; serialized: string } | { ok: false; error: string } {
+): { ok: true; serialized: string } | { ok: false; error: string; status: 400 | 403 } {
   if (typeof rawJson !== 'string' || rawJson.trim().length === 0) {
-    return { ok: false, error: 'Brush JSON payload is required.' };
+    return { ok: false, error: 'Brush JSON payload is required.', status: 400 };
   }
   if (utf8ByteLength(rawJson) > MAX_BRUSH_JSON_BYTES) {
-    return { ok: false, error: 'Brush JSON exceeds 512 KB limit.' };
+    return { ok: false, error: 'Brush JSON exceeds 512 KB limit.', status: 400 };
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
   } catch {
-    return { ok: false, error: 'Brush payload is not valid JSON.' };
+    return { ok: false, error: 'Brush payload is not valid JSON.', status: 400 };
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return { ok: false, error: 'Brush payload must be a JSON object.' };
+    return { ok: false, error: 'Brush payload must be a JSON object.', status: 400 };
   }
   const obj = parsed as Record<string, unknown>;
   const brushCandidate =
@@ -239,13 +242,37 @@ export function validateBrushPayloadJson(
       : obj;
 
   if (typeof brushCandidate.id !== 'string' || brushCandidate.id.trim().length === 0) {
-    return { ok: false, error: 'Brush JSON is missing a valid "id".' };
+    return { ok: false, error: 'Brush JSON is missing a valid "id".', status: 400 };
   }
   if (typeof brushCandidate.name !== 'string' || brushCandidate.name.trim().length === 0) {
-    return { ok: false, error: 'Brush JSON is missing a valid "name".' };
+    return { ok: false, error: 'Brush JSON is missing a valid "name".', status: 400 };
   }
   if (typeof brushCandidate.category !== 'string' || !VALID_BRUSH_CATEGORIES.has(brushCandidate.category)) {
-    return { ok: false, error: 'Brush JSON has an unsupported category.' };
+    return { ok: false, error: 'Brush JSON has an unsupported category.', status: 400 };
+  }
+  if (brushCandidate.lockedSource === true) {
+    return {
+      ok: false,
+      error: 'Subscriber-only community brushes cannot be republished.',
+      status: 403,
+    };
+  }
+  if (
+    brushCandidate.customTipDataUrl !== undefined &&
+    brushCandidate.customTipDataUrl !== null &&
+    brushCandidate.customTipDataUrl !== ''
+  ) {
+    if (
+      typeof brushCandidate.customTipDataUrl !== 'string' ||
+      brushCandidate.customTipDataUrl.length > MAX_CUSTOM_TIP_DATA_URL_LENGTH ||
+      !SAFE_CUSTOM_TIP_DATA_URL.test(brushCandidate.customTipDataUrl)
+    ) {
+      return {
+        ok: false,
+        error: 'Invalid custom tip image data URL (expected PNG or WebP under 360 KB).',
+        status: 400,
+      };
+    }
   }
 
   const envelope =
@@ -255,7 +282,7 @@ export function validateBrushPayloadJson(
 
   const serialized = JSON.stringify(envelope);
   if (utf8ByteLength(serialized) > MAX_BRUSH_JSON_BYTES) {
-    return { ok: false, error: 'Brush JSON exceeds 512 KB limit.' };
+    return { ok: false, error: 'Brush JSON exceeds 512 KB limit.', status: 400 };
   }
   return { ok: true, serialized };
 }

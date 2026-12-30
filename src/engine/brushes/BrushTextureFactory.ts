@@ -11,7 +11,6 @@ const STAMP_TEXTURES: ReadonlySet<GrainTextureId> = new Set<GrainTextureId>([
   'leaf',
   'spray',
   'dot',
-  'cloud',
 ]);
 
 const GRAIN_SEEDS: Readonly<Record<GrainTextureId, number>> = {
@@ -495,41 +494,46 @@ function fillFur(data: Uint8Array, size: number, seed: number): void {
 
 function fillCloud(data: Uint8Array, size: number, seed: number): void {
   const rng = createMulberry32(seed);
-  const lobes: Array<{ cx: number; cy: number; r: number; weight: number }> = [
-    { cx: 0.5, cy: 0.5, r: 0.27, weight: 0.92 },
+  // Horizontally tileable cumulus cloud band across u in [0, 1) with gentle feathering at v = 0 and v = 1
+  const lobes: Array<{ cu: number; cv: number; ru: number; rv: number; weight: number }> = [
+    { cu: 0.18, cv: 0.5, ru: 0.28, rv: 0.34, weight: 0.9 },
+    { cu: 0.5, cv: 0.46, ru: 0.28, rv: 0.36, weight: 0.96 },
+    { cu: 0.82, cv: 0.53, ru: 0.28, rv: 0.34, weight: 0.88 },
   ];
-  for (let i = 0; i < 10; i++) {
-    const angle = (i / 10) * Math.PI * 2 + rng() * 0.4;
-    const dist = 0.1 + rng() * 0.13;
+  for (let i = 0; i < 9; i++) {
     lobes.push({
-      cx: 0.5 + Math.cos(angle) * dist,
-      cy: 0.5 + Math.sin(angle) * dist,
-      r: 0.13 + rng() * 0.1,
-      weight: 0.52 + rng() * 0.36,
+      cu: rng(),
+      cv: 0.32 + rng() * 0.36,
+      ru: 0.16 + rng() * 0.14,
+      rv: 0.2 + rng() * 0.14,
+      weight: 0.62 + rng() * 0.36,
     });
   }
 
   for (let y = 0; y < size; y++) {
-    const isBorderY = y === 0 || y === size - 1;
-    const py = (y + 0.5) / size;
+    const v = (y + 0.5) / size;
+    const edgeDist = Math.min(v, 1 - v);
     for (let x = 0; x < size; x++) {
-      if (isBorderY || x === 0 || x === size - 1) {
-        writeAlphaPixel(data, y * size + x, 0);
-        continue;
-      }
-      const px = (x + 0.5) / size;
+      const u = x / size;
       let puff = 0;
       for (let i = 0; i < lobes.length; i++) {
         const lobe = lobes[i];
-        const d = Math.hypot(px - lobe.cx, py - lobe.cy);
-        if (d < lobe.r) {
-          const val = (1 - smoothstep(0.0, lobe.r, d)) * lobe.weight;
+        let du = Math.abs(u - lobe.cu);
+        if (du > 0.5) du = 1 - du;
+        const dv = v - lobe.cv;
+        const d = Math.hypot(du / lobe.ru, dv / lobe.rv);
+        if (d < 1) {
+          const val = (1 - smoothstep(0.0, 1.0, d)) * lobe.weight;
           puff = Math.max(puff, val);
         }
       }
-      const wisp = 0.72 + 0.28 * periodicFbm(px, py, 5, 5, 3, seed + 131);
-      const borderFade = 1 - smoothstep(0.32, 0.47, Math.hypot(px - 0.5, py - 0.5));
-      writeAlphaPixel(data, y * size + x, puff * wisp * borderFade);
+      const billow = periodicFbm(u, v, 4, 4, 4, seed + 131, false);
+      const wisp = periodicFbm(u, v, 8, 6, 3, seed + 193, false);
+      const edgeWarp = (billow - 0.5) * 0.1;
+      const edgeFade = smoothstep(0.02, 0.24, edgeDist + edgeWarp);
+      const density = 0.4 + 0.35 * puff + 0.24 * (billow * 0.65 + wisp * 0.35);
+      const alpha = edgeFade * Math.min(0.98, Math.max(0.35, density));
+      writeAlphaPixel(data, y * size + x, alpha);
     }
   }
 }

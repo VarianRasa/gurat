@@ -7,9 +7,11 @@ import {
   type ArtworkJoinedRow,
 } from '../../../_lib/community.ts';
 import {
+  decodeBase64DataUrlToBytes,
   errorResponse,
   getParamString,
   jsonResponse,
+  MAX_IMAGE_BYTES,
   nowSec,
   readJsonBody,
   sanitizeText,
@@ -68,6 +70,7 @@ export async function onRequestPatch({ request, env, params }: PagesContext): Pr
     title?: unknown;
     description?: unknown;
     accessLevel?: unknown;
+    previewDataUrl?: unknown;
   }>(request);
   if (!body) return errorResponse('Invalid JSON payload.', 400);
 
@@ -81,13 +84,45 @@ export async function onRequestPatch({ request, env, params }: PagesContext): Pr
     return errorResponse('Invalid accessLevel. Expected "free" or "subscribers".', 400);
   }
 
-  // If switching from free -> subscribers and preview pointed to full-res thumbnail, hide preview.
-  const nextPreviewKey =
-    accessLevel === 'subscribers' && row.preview_r2_key === row.thumbnail_r2_key
-      ? null
-      : accessLevel === 'free' && !row.preview_r2_key
-        ? row.thumbnail_r2_key
-        : row.preview_r2_key;
+  let newPreview = null as ReturnType<typeof decodeBase64DataUrlToBytes>;
+  if (body.previewDataUrl !== undefined && body.previewDataUrl !== null && body.previewDataUrl !== '') {
+    newPreview = decodeBase64DataUrlToBytes(body.previewDataUrl, MAX_IMAGE_BYTES);
+    if (!newPreview) {
+      return errorResponse('Invalid teaser preview image (expected PNG, JPEG, or WebP under 2 MB).', 400);
+    }
+    if (!env.ASSETS_BUCKET) {
+      return errorResponse('Object storage is not configured for artwork preview images.', 503);
+    }
+  }
+
+  const transitioningToSubscribers =
+    row.access_level === 'free' && accessLevel === 'subscribers';
+  let nextPreviewKey = row.preview_r2_key;
+  const keysToDelete: Array<string | null | undefined> = [];
+
+  if (newPreview && env.ASSETS_BUCKET) {
+    nextPreviewKey = `artworks/${id}/preview.${newPreview.ext}`;
+    await env.ASSETS_BUCKET.put(nextPreviewKey, newPreview.bytes, {
+      httpMetadata: { contentType: newPreview.contentType },
+    });
+    if (
+      row.preview_r2_key &&
+      row.preview_r2_key !== row.thumbnail_r2_key &&
+      row.preview_r2_key !== nextPreviewKey
+    ) {
+      keysToDelete.push(row.preview_r2_key);
+    }
+  } else if (transitioningToSubscribers) {
+    // Always clear any prior public preview when switching free -> subscribers without a new blurred teaser.
+    if (row.preview_r2_key && row.preview_r2_key !== row.thumbnail_r2_key) {
+      keysToDelete.push(row.preview_r2_key);
+    }
+    nextPreviewKey = null;
+  } else if (accessLevel === 'subscribers' && row.preview_r2_key === row.thumbnail_r2_key) {
+    nextPreviewKey = null;
+  } else if (accessLevel === 'free' && !row.preview_r2_key) {
+    nextPreviewKey = row.thumbnail_r2_key;
+  }
 
   const current = nowSec();
   await env.DB.prepare(
@@ -97,6 +132,10 @@ export async function onRequestPatch({ request, env, params }: PagesContext): Pr
   )
     .bind(title, description, accessLevel, nextPreviewKey, current, id)
     .run();
+
+  if (keysToDelete.length > 0) {
+    await deleteR2KeysSafe(env.ASSETS_BUCKET, keysToDelete);
+  }
 
   const updated: ArtworkJoinedRow = {
     ...row,

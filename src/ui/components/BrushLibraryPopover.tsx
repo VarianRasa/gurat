@@ -354,6 +354,7 @@ export function BrushLibraryPopover({
   };
 
   const handleExportBrush = (brush: CustomBrushDefinition) => {
+    if (brush.lockedSource === true) return;
     if (onExportCustomBrush) {
       onExportCustomBrush(brush);
       return;
@@ -613,12 +614,18 @@ export function BrushLibraryPopover({
                   >
                     <button
                       type="button"
+                      disabled={preset.lockedSource === true}
                       onClick={() => handleExportBrush(preset)}
                       aria-label={`Export ${preset.name}`}
-                      className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium transition-colors ${
+                      title={
+                        preset.lockedSource === true
+                          ? 'Subscriber brush cannot be exported'
+                          : `Export ${preset.name} as .guratbrush`
+                      }
+                      className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                         active
-                          ? 'text-[var(--studio-active-fg)] hover:bg-white/15'
-                          : 'text-[var(--studio-fg-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-fg)]'
+                          ? 'text-[var(--studio-active-fg)] hover:bg-white/15 disabled:hover:bg-transparent'
+                          : 'text-[var(--studio-fg-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-fg)] disabled:hover:bg-transparent disabled:hover:text-[var(--studio-fg-muted)]'
                       }`}
                     >
                       <Download className="h-3.5 w-3.5" strokeWidth={1.75} />

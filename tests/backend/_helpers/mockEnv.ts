@@ -548,6 +548,55 @@ export class MockD1Database implements D1Database {
     // --- payment_transactions ---
     if (sql.startsWith('INSERT INTO payment_transactions')) {
       const isPaid = sql.includes("'paid'");
+      const hasPaymentIntent = sql.includes('provider_payment_intent_id');
+      if (hasPaymentIntent) {
+        const [
+          id,
+          user_id,
+          creator_id,
+          tier_id,
+          provider,
+          provider_order_id,
+          provider_payment_intent_id,
+          amount,
+          platform_fee_amount,
+          creator_net_amount,
+          currency,
+          created_at,
+          updated_at,
+        ] = args as [
+          string,
+          string,
+          string,
+          string,
+          PaymentTransactionRow['provider'],
+          string,
+          string | null,
+          number,
+          number,
+          number,
+          PaymentTransactionRow['currency'],
+          number,
+          number,
+        ];
+        this.paymentTransactions.push({
+          id,
+          user_id,
+          creator_id,
+          tier_id,
+          provider,
+          provider_order_id,
+          provider_payment_intent_id,
+          amount,
+          platform_fee_amount,
+          creator_net_amount,
+          currency,
+          status: isPaid ? 'paid' : 'pending',
+          created_at,
+          updated_at,
+        });
+        return this.ok([], 1);
+      }
       const [
         id,
         user_id,
@@ -582,6 +631,7 @@ export class MockD1Database implements D1Database {
         tier_id,
         provider,
         provider_order_id,
+        provider_payment_intent_id: null,
         amount,
         platform_fee_amount,
         creator_net_amount,
@@ -593,6 +643,20 @@ export class MockD1Database implements D1Database {
       return this.ok([], 1);
     }
 
+    if (sql.includes('FROM payment_transactions WHERE provider_order_id = ? OR (provider_payment_intent_id IS NOT NULL AND provider_payment_intent_id = ?)')) {
+      const [orderId, paymentIntentId] = args as [string, string | null];
+      const found = this.paymentTransactions.find(
+        (t) =>
+          (orderId.length > 0 && t.provider_order_id === orderId) ||
+          (paymentIntentId !== null &&
+            paymentIntentId !== undefined &&
+            t.provider_payment_intent_id !== null &&
+            t.provider_payment_intent_id !== undefined &&
+            t.provider_payment_intent_id === paymentIntentId),
+      );
+      return this.ok(found ? [{ ...found } as unknown as T] : []);
+    }
+
     if (sql.includes('FROM payment_transactions WHERE provider_order_id = ?')) {
       const [orderId] = args as [string];
       const found = this.paymentTransactions.find((t) => t.provider_order_id === orderId);
@@ -600,8 +664,27 @@ export class MockD1Database implements D1Database {
     }
 
     if (sql.startsWith("UPDATE payment_transactions SET status = 'paid'")) {
+      if (sql.includes('provider_payment_intent_id = COALESCE')) {
+        const [paymentIntentId, updated_at, orderId] = args as [string | null, number, string];
+        const requirePending = sql.includes("status = 'pending'");
+        const tx = this.paymentTransactions.find(
+          (t) => t.provider_order_id === orderId && (!requirePending || t.status === 'pending'),
+        );
+        if (tx) {
+          tx.status = 'paid';
+          if (paymentIntentId !== null && paymentIntentId !== undefined) {
+            tx.provider_payment_intent_id = paymentIntentId;
+          }
+          tx.updated_at = updated_at;
+          return this.ok([], 1);
+        }
+        return this.ok([], 0);
+      }
       const [updated_at, orderId] = args as [number, string];
-      const tx = this.paymentTransactions.find((t) => t.provider_order_id === orderId);
+      const requirePending = sql.includes("status = 'pending'");
+      const tx = this.paymentTransactions.find(
+        (t) => t.provider_order_id === orderId && (!requirePending || t.status === 'pending'),
+      );
       if (tx) {
         tx.status = 'paid';
         tx.updated_at = updated_at;

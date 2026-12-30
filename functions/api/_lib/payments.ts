@@ -41,6 +41,7 @@ export async function createPendingTransaction(
     tierId: string;
     provider: PaymentProvider;
     providerOrderId: string;
+    providerPaymentIntentId?: string | null;
     amount: number;
     currency: CurrencyCode;
   },
@@ -48,13 +49,14 @@ export async function createPendingTransaction(
   const fee = calculatePlatformFee(input.amount);
   const id = generateUuid();
   const current = nowSec();
+  const paymentIntentId = input.providerPaymentIntentId ?? null;
   await db
     .prepare(
       `INSERT INTO payment_transactions (
         id, user_id, creator_id, tier_id, provider, provider_order_id,
-        amount, platform_fee_amount, creator_net_amount, currency, status,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+        provider_payment_intent_id, amount, platform_fee_amount, creator_net_amount,
+        currency, status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
     )
     .bind(
       id,
@@ -63,6 +65,7 @@ export async function createPendingTransaction(
       input.tierId,
       input.provider,
       input.providerOrderId,
+      paymentIntentId,
       fee.amount,
       fee.platformFeeAmount,
       fee.creatorNetAmount,
@@ -79,6 +82,7 @@ export async function createPendingTransaction(
     tier_id: input.tierId,
     provider: input.provider,
     provider_order_id: input.providerOrderId,
+    provider_payment_intent_id: paymentIntentId,
     amount: fee.amount,
     platform_fee_amount: fee.platformFeeAmount,
     creator_net_amount: fee.creatorNetAmount,
@@ -97,54 +101,75 @@ export async function activateOrExtendCreatorPass(
     tierId: string;
     provider: PaymentProvider;
     providerOrderId: string;
+    providerPaymentIntentId?: string | null;
     amount: number;
     currency: CurrencyCode;
     currentSec?: number;
   },
-): Promise<{ membershipId: string; currentPeriodEnd: number; alreadyProcessed: boolean }> {
+): Promise<{
+  membershipId: string | null;
+  currentPeriodEnd: number | null;
+  activated: boolean;
+  alreadyPaid?: boolean;
+  rejectedStatus?: string;
+  alreadyProcessed: boolean;
+}> {
   const current = input.currentSec ?? nowSec();
+  const paymentIntentId = input.providerPaymentIntentId ?? null;
 
-  // Idempotency guard: do not double-extend if this order was already marked paid.
-  const existingTx = await db
+  // Atomic conditional status transition prevents TOCTOU double-extension and refunded-order reactivation.
+  const updateResult = await db
     .prepare(
-      `SELECT id, status FROM payment_transactions WHERE provider_order_id = ?`,
+      `UPDATE payment_transactions
+       SET status = 'paid',
+           provider_payment_intent_id = COALESCE(?, provider_payment_intent_id),
+           updated_at = ?
+       WHERE provider_order_id = ? AND status = 'pending'`,
     )
-    .bind(input.providerOrderId)
-    .first<{ id: string; status: string }>();
+    .bind(paymentIntentId, current, input.providerOrderId)
+    .run();
 
-  const existingMembership = await db
-    .prepare(
-      `SELECT id, current_period_end, status FROM memberships WHERE subscriber_id = ? AND creator_id = ?`,
-    )
-    .bind(input.userId, input.creatorId)
-    .first<{ id: string; current_period_end: number; status: string }>();
-
-  if (existingTx?.status === 'paid' && existingMembership) {
-    return {
-      membershipId: existingMembership.id,
-      currentPeriodEnd: existingMembership.current_period_end,
-      alreadyProcessed: true,
-    };
-  }
-
-  const fee = calculatePlatformFee(input.amount);
-  if (existingTx) {
-    await db
+  if ((updateResult.meta?.changes ?? 0) !== 1) {
+    const existingTx = await db
       .prepare(
-        `UPDATE payment_transactions
-         SET status = 'paid', updated_at = ?
-         WHERE provider_order_id = ?`,
+        `SELECT id, status FROM payment_transactions WHERE provider_order_id = ?`,
       )
-      .bind(current, input.providerOrderId)
-      .run();
-  } else {
+      .bind(input.providerOrderId)
+      .first<{ id: string; status: string }>();
+
+    if (existingTx) {
+      if (existingTx.status === 'paid') {
+        const existingMembership = await db
+          .prepare(
+            `SELECT id, current_period_end, status FROM memberships WHERE subscriber_id = ? AND creator_id = ?`,
+          )
+          .bind(input.userId, input.creatorId)
+          .first<{ id: string; current_period_end: number; status: string }>();
+        return {
+          membershipId: existingMembership?.id ?? null,
+          currentPeriodEnd: existingMembership?.current_period_end ?? null,
+          activated: false,
+          alreadyPaid: true,
+          alreadyProcessed: true,
+        };
+      }
+      return {
+        membershipId: null,
+        currentPeriodEnd: null,
+        activated: false,
+        rejectedStatus: existingTx.status,
+        alreadyProcessed: false,
+      };
+    }
+
+    const fee = calculatePlatformFee(input.amount);
     await db
       .prepare(
         `INSERT INTO payment_transactions (
           id, user_id, creator_id, tier_id, provider, provider_order_id,
-          amount, platform_fee_amount, creator_net_amount, currency, status,
-          created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?)`,
+          provider_payment_intent_id, amount, platform_fee_amount, creator_net_amount,
+          currency, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?)`,
       )
       .bind(
         generateUuid(),
@@ -153,6 +178,7 @@ export async function activateOrExtendCreatorPass(
         input.tierId,
         input.provider,
         input.providerOrderId,
+        paymentIntentId,
         fee.amount,
         fee.platformFeeAmount,
         fee.creatorNetAmount,
@@ -162,6 +188,13 @@ export async function activateOrExtendCreatorPass(
       )
       .run();
   }
+
+  const existingMembership = await db
+    .prepare(
+      `SELECT id, current_period_end, status FROM memberships WHERE subscriber_id = ? AND creator_id = ?`,
+    )
+    .bind(input.userId, input.creatorId)
+    .first<{ id: string; current_period_end: number; status: string }>();
 
   const basePeriodEnd = Math.max(existingMembership?.current_period_end ?? 0, current);
   const newPeriodEnd = basePeriodEnd + THIRTY_DAYS_SEC;
@@ -207,19 +240,34 @@ export async function activateOrExtendCreatorPass(
       .run();
   }
 
-  return { membershipId, currentPeriodEnd: newPeriodEnd, alreadyProcessed: false };
+  return {
+    membershipId,
+    currentPeriodEnd: newPeriodEnd,
+    activated: true,
+    alreadyProcessed: false,
+  };
 }
 
 export async function revokeCreatorPassOnRefund(
   db: D1Database,
-  providerOrderId: string,
+  identifier: {
+    providerOrderId?: string | null;
+    providerPaymentIntentId?: string | null;
+  },
   currentSec = nowSec(),
 ): Promise<{ revoked: boolean }> {
+  const orderId = identifier.providerOrderId?.trim() || null;
+  const paymentIntentId = identifier.providerPaymentIntentId?.trim() || null;
+  if (!orderId && !paymentIntentId) {
+    return { revoked: false };
+  }
+
   const tx = await db
     .prepare(
-      `SELECT id, user_id, creator_id, status FROM payment_transactions WHERE provider_order_id = ?`,
+      `SELECT id, user_id, creator_id, status FROM payment_transactions
+       WHERE provider_order_id = ? OR (provider_payment_intent_id IS NOT NULL AND provider_payment_intent_id = ?)`,
     )
-    .bind(providerOrderId)
+    .bind(orderId ?? '', paymentIntentId)
     .first<{ id: string; user_id: string; creator_id: string; status: string }>();
 
   if (!tx) return { revoked: false };

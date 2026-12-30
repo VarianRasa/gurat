@@ -36,8 +36,8 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
 
   const tx = await env.DB.prepare(
     `SELECT id, user_id, creator_id, tier_id, provider, provider_order_id,
-            amount, platform_fee_amount, creator_net_amount, currency, status,
-            created_at, updated_at
+            provider_payment_intent_id, amount, platform_fee_amount,
+            creator_net_amount, currency, status, created_at, updated_at
      FROM payment_transactions WHERE provider_order_id = ?`,
   )
     .bind(orderId)
@@ -69,7 +69,9 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
   }
 
   if (txStatus === 'refund' || txStatus === 'partial_refund' || txStatus === 'chargeback') {
-    const result = await revokeCreatorPassOnRefund(env.DB, tx.provider_order_id);
+    const result = await revokeCreatorPassOnRefund(env.DB, {
+      providerOrderId: tx.provider_order_id,
+    });
     return jsonResponse({ received: true, ...result });
   }
 

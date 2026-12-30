@@ -149,6 +149,9 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
       amount,
       currency,
     });
+    if (!activated.membershipId || activated.currentPeriodEnd === null) {
+      return errorResponse('Could not activate sandbox Creator Pass.', 500);
+    }
     return jsonResponse({
       mode: 'sandbox',
       orderId,

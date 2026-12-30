@@ -100,6 +100,7 @@ CREATE TABLE IF NOT EXISTS payment_transactions (
   tier_id TEXT NOT NULL,
   provider TEXT NOT NULL CHECK (provider IN ('sandbox', 'stripe', 'midtrans')),
   provider_order_id TEXT NOT NULL UNIQUE,
+  provider_payment_intent_id TEXT,
   amount INTEGER NOT NULL CHECK (amount >= 0),
   platform_fee_amount INTEGER NOT NULL CHECK (platform_fee_amount >= 0),
   creator_net_amount INTEGER NOT NULL CHECK (creator_net_amount >= 0),
@@ -113,6 +114,7 @@ CREATE TABLE IF NOT EXISTS payment_transactions (
 );
 CREATE INDEX IF NOT EXISTS idx_payment_transactions_user_id ON payment_transactions(user_id);
 CREATE INDEX IF NOT EXISTS idx_payment_transactions_creator_id ON payment_transactions(creator_id);
+CREATE INDEX IF NOT EXISTS idx_payment_transactions_payment_intent_id ON payment_transactions(provider_payment_intent_id);
 CREATE INDEX IF NOT EXISTS idx_payment_transactions_created_at ON payment_transactions(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS community_artworks (

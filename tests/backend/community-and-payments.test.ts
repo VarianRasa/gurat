@@ -9,6 +9,7 @@ import { onRequestPost as registerPost } from '../../functions/api/auth/register
 import {
   onRequestDelete as artworkDelete,
   onRequestGet as artworkDetailGet,
+  onRequestPatch as artworkPatch,
 } from '../../functions/api/community/artworks/[id]/index.ts';
 import { onRequestGet as artworkDownloadGet } from '../../functions/api/community/artworks/[id]/download.ts';
 import { onRequestGet as artworkPreviewGet } from '../../functions/api/community/artworks/[id]/preview.ts';
@@ -21,7 +22,9 @@ import { onRequestGet as brushDownloadGet } from '../../functions/api/community/
 import {
   onRequestDelete as brushDelete,
   onRequestGet as brushDetailGet,
+  onRequestPatch as brushPatch,
 } from '../../functions/api/community/brushes/[id]/index.ts';
+import { onRequestGet as brushPreviewGet } from '../../functions/api/community/brushes/[id]/preview.ts';
 import {
   onRequestGet as brushesListGet,
   onRequestPost as brushesCreatePost,
@@ -520,6 +523,8 @@ describe('Community Gating, Creator Passes & Payment Webhooks', () => {
         object: {
           id: 'cs_test_123',
           client_reference_id: orderId,
+          payment_status: 'paid',
+          payment_intent: 'pi_test_123',
           amount_total: 800,
           currency: 'usd',
           metadata: { order_id: orderId },
@@ -583,7 +588,7 @@ describe('Community Gating, Creator Passes & Payment Webhooks', () => {
     // Refund webhook revokes membership immediately!
     const refundBody = JSON.stringify({
       type: 'charge.refunded',
-      data: { object: { metadata: { order_id: orderId } } },
+      data: { object: { payment_intent: 'pi_test_123' } },
     });
     const refundSig = await hmacSha256Hex(env.STRIPE_WEBHOOK_SECRET!, `${ts}.${refundBody}`);
     const refundResp = await stripeWebhookPost({
@@ -601,6 +606,313 @@ describe('Community Gating, Creator Passes & Payment Webhooks', () => {
     expect(refundResp.status).toBe(200);
     expect(db.paymentTransactions[0].status).toBe('refunded');
     expect(db.memberships[0].status).toBe('expired');
+
+    // Replay of checkout.session.completed AFTER refund MUST NOT reactivate membership!
+    const replayAfterRefund = await stripeWebhookPost({
+      request: new Request('https://gurat.pages.dev/api/payments/webhooks/stripe', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Stripe-Signature': `t=${ts},v1=${validSig}`,
+        },
+        body: completedBody,
+      }),
+      env,
+      params: {},
+    });
+    expect(replayAfterRefund.status).toBe(200);
+    const replayAfterRefundJson = (await replayAfterRefund.json()) as {
+      activated: boolean;
+      rejectedStatus?: string;
+    };
+    expect(replayAfterRefundJson.activated).toBe(false);
+    expect(replayAfterRefundJson.rejectedStatus).toBe('refunded');
+    expect(db.memberships[0].status).toBe('expired');
+    expect(db.paymentTransactions[0].status).toBe('refunded');
+  });
+
+  it('rejects Stripe checkout.session.completed with missing amount_total, wrong currency, or unpaid status, and matches dispute by payment_intent only', async () => {
+    const { env, db } = createTestEnv({ ENABLE_SANDBOX_PAYMENTS: 'false' });
+    const creator = await registerUser(env, 'strict_stripe_creator');
+    const buyer = await registerUser(env, 'strict_stripe_buyer');
+
+    const tierResp = await creatorTierPut({
+      request: makeJsonRequest(
+        '/api/creators/tier',
+        'PUT',
+        { title: 'Strict USD', description: 'Strict checks', priceIdr: 0, priceUsdCents: 900, isActive: true },
+        { cookie: creator.cookie },
+      ),
+      env,
+      params: {},
+    });
+    const tierId = ((await tierResp.json()) as { tier: { id: string } }).tier.id;
+
+    const orderId = 'gurat_stripe_strict_001';
+    db.paymentTransactions.push({
+      id: 'tx-strict-1',
+      user_id: buyer.id,
+      creator_id: creator.id,
+      tier_id: tierId,
+      provider: 'stripe',
+      provider_order_id: orderId,
+      provider_payment_intent_id: null,
+      amount: 900,
+      platform_fee_amount: 45,
+      creator_net_amount: 855,
+      currency: 'USD',
+      status: 'pending',
+      created_at: nowSec(),
+      updated_at: nowSec(),
+    });
+
+    const ts = String(nowSec());
+    const sign = async (body: string) =>
+      `t=${ts},v1=${await hmacSha256Hex(env.STRIPE_WEBHOOK_SECRET!, `${ts}.${body}`)}`;
+
+    const badCases = [
+      { id: 'cs_1', payment_status: 'unpaid', amount_total: 900, currency: 'usd', metadata: { order_id: orderId } },
+      { id: 'cs_2', payment_status: 'paid', currency: 'usd', metadata: { order_id: orderId } },
+      { id: 'cs_3', payment_status: 'paid', amount_total: 900, currency: 'eur', metadata: { order_id: orderId } },
+      { id: 'cs_4', payment_status: 'paid', amount_total: 500, currency: 'usd', metadata: { order_id: orderId } },
+    ];
+
+    for (const badObj of badCases) {
+      const body = JSON.stringify({ type: 'checkout.session.completed', data: { object: badObj } });
+      const resp = await stripeWebhookPost({
+        request: new Request('https://gurat.pages.dev/api/payments/webhooks/stripe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Stripe-Signature': await sign(body) },
+          body,
+        }),
+        env,
+        params: {},
+      });
+      expect(resp.status).toBe(400);
+    }
+    expect(db.memberships).toHaveLength(0);
+
+    // Valid completion with object-form payment_intent persists provider_payment_intent_id
+    const goodBody = JSON.stringify({
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: 'cs_good',
+          payment_status: 'paid',
+          payment_intent: { id: 'pi_dispute_999' },
+          amount_total: 900,
+          currency: 'usd',
+          metadata: { order_id: orderId },
+        },
+      },
+    });
+    const okResp = await stripeWebhookPost({
+      request: new Request('https://gurat.pages.dev/api/payments/webhooks/stripe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Stripe-Signature': await sign(goodBody) },
+        body: goodBody,
+      }),
+      env,
+      params: {},
+    });
+    expect(okResp.status).toBe(200);
+    expect(db.paymentTransactions[0].provider_payment_intent_id).toBe('pi_dispute_999');
+    expect(db.memberships[0].status).toBe('active');
+
+    // Dispute with ONLY payment_intent (no metadata.order_id) revokes membership immediately
+    const disputeBody = JSON.stringify({
+      type: 'charge.dispute.created',
+      data: { object: { payment_intent: 'pi_dispute_999' } },
+    });
+    const disputeResp = await stripeWebhookPost({
+      request: new Request('https://gurat.pages.dev/api/payments/webhooks/stripe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Stripe-Signature': await sign(disputeBody) },
+        body: disputeBody,
+      }),
+      env,
+      params: {},
+    });
+    expect(disputeResp.status).toBe(200);
+    expect(db.paymentTransactions[0].status).toBe('refunded');
+    expect(db.memberships[0].status).toBe('expired');
+  });
+
+  it('clears preview_r2_key and deletes unblurred preview on free -> subscribers PATCH, prevents Midtrans post-refund reactivation, and blocks locked/unsafe brush publishes', async () => {
+    const { env, db, bucket } = createTestEnv();
+    const creator = await registerUser(env, 'patch_creator');
+
+    // Free artwork published WITH a distinct previewDataUrl
+    const artResp = await artworksCreatePost({
+      request: makeJsonRequest(
+        '/api/community/artworks',
+        'POST',
+        {
+          title: 'Crisp Public Art',
+          accessLevel: 'free',
+          projectJson: SAMPLE_PROJECT_JSON,
+          thumbnailDataUrl: TINY_PNG,
+          previewDataUrl: TINY_PNG,
+        },
+        { cookie: creator.cookie },
+      ),
+      env,
+      params: {},
+    });
+    expect(artResp.status).toBe(201);
+    const artId = ((await artResp.json()) as { artwork: { id: string } }).artwork.id;
+    const oldArtPreviewKey = db.artworks.find((a) => a.id === artId)!.preview_r2_key!;
+    expect(bucket.objects.has(oldArtPreviewKey)).toBe(true);
+
+    // Free -> Subscribers PATCH clears preview_r2_key and deletes old crisp preview from R2
+    const patchArtResp = await artworkPatch({
+      request: makeJsonRequest(
+        `/api/community/artworks/${artId}`,
+        'PATCH',
+        { accessLevel: 'subscribers' },
+        { cookie: creator.cookie },
+      ),
+      env,
+      params: { id: artId },
+    });
+    expect(patchArtResp.status).toBe(200);
+    expect(db.artworks.find((a) => a.id === artId)!.preview_r2_key).toBeNull();
+    expect(bucket.objects.has(oldArtPreviewKey)).toBe(false);
+    expect(
+      (
+        await artworkPreviewGet({
+          request: makeJsonRequest(`/api/community/artworks/${artId}/preview`, 'GET'),
+          env,
+          params: { id: artId },
+        })
+      ).status,
+    ).toBe(404);
+
+    // Same guarantee for free -> subscribers brush PATCH
+    const brushResp = await brushesCreatePost({
+      request: makeJsonRequest(
+        '/api/community/brushes',
+        'POST',
+        {
+          name: 'Crisp Public Brush',
+          category: 'paint',
+          accessLevel: 'free',
+          brushJson: SAMPLE_BRUSH_JSON,
+          thumbnailDataUrl: TINY_PNG,
+          previewDataUrl: TINY_PNG,
+        },
+        { cookie: creator.cookie },
+      ),
+      env,
+      params: {},
+    });
+    expect(brushResp.status).toBe(201);
+    const brushId = ((await brushResp.json()) as { brush: { id: string } }).brush.id;
+    const oldBrushPreviewKey = db.brushes.find((b) => b.id === brushId)!.preview_r2_key!;
+    expect(bucket.objects.has(oldBrushPreviewKey)).toBe(true);
+
+    const patchBrushResp = await brushPatch({
+      request: makeJsonRequest(
+        `/api/community/brushes/${brushId}`,
+        'PATCH',
+        { accessLevel: 'subscribers' },
+        { cookie: creator.cookie },
+      ),
+      env,
+      params: { id: brushId },
+    });
+    expect(patchBrushResp.status).toBe(200);
+    expect(db.brushes.find((b) => b.id === brushId)!.preview_r2_key).toBeNull();
+    expect(bucket.objects.has(oldBrushPreviewKey)).toBe(false);
+    expect(
+      (
+        await brushPreviewGet({
+          request: makeJsonRequest(`/api/community/brushes/${brushId}/preview`, 'GET'),
+          env,
+          params: { id: brushId },
+        })
+      ).status,
+    ).toBe(404);
+
+    // POST /api/community/brushes rejects lockedSource: true with 403
+    const lockedSourceResp = await brushesCreatePost({
+      request: makeJsonRequest(
+        '/api/community/brushes',
+        'POST',
+        {
+          name: 'Stolen Brush',
+          category: 'paint',
+          accessLevel: 'free',
+          brushJson: JSON.stringify({
+            schemaVersion: 1,
+            app: 'gurat-brush',
+            brush: {
+              id: 'stolen-1',
+              name: 'Stolen Brush',
+              category: 'paint',
+              lockedSource: true,
+            },
+          }),
+        },
+        { cookie: creator.cookie },
+      ),
+      env,
+      params: {},
+    });
+    expect(lockedSourceResp.status).toBe(403);
+
+    // POST /api/community/brushes rejects unsafe and oversized customTipDataUrl with 400
+    const svgTipResp = await brushesCreatePost({
+      request: makeJsonRequest(
+        '/api/community/brushes',
+        'POST',
+        {
+          name: 'SVG Tip Brush',
+          category: 'paint',
+          accessLevel: 'free',
+          brushJson: JSON.stringify({
+            schemaVersion: 1,
+            app: 'gurat-brush',
+            brush: {
+              id: 'svg-1',
+              name: 'SVG Tip Brush',
+              category: 'paint',
+              customTipDataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+            },
+          }),
+        },
+        { cookie: creator.cookie },
+      ),
+      env,
+      params: {},
+    });
+    expect(svgTipResp.status).toBe(400);
+
+    const oversizedTipResp = await brushesCreatePost({
+      request: makeJsonRequest(
+        '/api/community/brushes',
+        'POST',
+        {
+          name: 'Huge Tip Brush',
+          category: 'paint',
+          accessLevel: 'free',
+          brushJson: JSON.stringify({
+            schemaVersion: 1,
+            app: 'gurat-brush',
+            brush: {
+              id: 'huge-1',
+              name: 'Huge Tip Brush',
+              category: 'paint',
+              customTipDataUrl: `data:image/png;base64,${'A'.repeat(360_000)}`,
+            },
+          }),
+        },
+        { cookie: creator.cookie },
+      ),
+      env,
+      params: {},
+    });
+    expect(oversizedTipResp.status).toBe(400);
   });
 
   it('verifies Midtrans SHA-512 webhooks (activates pass, rejects tamper with 403, revokes on refund)', async () => {
@@ -672,6 +984,22 @@ describe('Community Gating, Creator Passes & Payment Webhooks', () => {
     expect(db.memberships).toHaveLength(1);
     expect(db.memberships[0].status).toBe('active');
     expect(db.memberships[0].provider).toBe('midtrans');
+    const firstEnd = db.memberships[0].current_period_end;
+
+    // Duplicate settlement does NOT double-extend +30 days
+    const dupResp = await midtransWebhookPost({
+      request: makeJsonRequest('/api/payments/webhooks/midtrans', 'POST', {
+        order_id: orderId,
+        status_code: statusCode,
+        gross_amount: grossAmount,
+        signature_key: validSig,
+        transaction_status: 'settlement',
+      }),
+      env,
+      params: {},
+    });
+    expect(dupResp.status).toBe(200);
+    expect(db.memberships[0].current_period_end).toBe(firstEnd);
 
     // Refund -> revokes immediately!
     const refundResp = await midtransWebhookPost({
@@ -686,6 +1014,22 @@ describe('Community Gating, Creator Passes & Payment Webhooks', () => {
       params: {},
     });
     expect(refundResp.status).toBe(200);
+    expect(db.paymentTransactions[0].status).toBe('refunded');
+    expect(db.memberships[0].status).toBe('expired');
+
+    // Replaying settlement after refund MUST NOT reactivate membership!
+    const replayAfterRefund = await midtransWebhookPost({
+      request: makeJsonRequest('/api/payments/webhooks/midtrans', 'POST', {
+        order_id: orderId,
+        status_code: statusCode,
+        gross_amount: grossAmount,
+        signature_key: validSig,
+        transaction_status: 'settlement',
+      }),
+      env,
+      params: {},
+    });
+    expect(replayAfterRefund.status).toBe(200);
     expect(db.paymentTransactions[0].status).toBe('refunded');
     expect(db.memberships[0].status).toBe('expired');
   });

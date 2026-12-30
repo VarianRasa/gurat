@@ -160,6 +160,7 @@ export interface PaymentTransactionRow {
   tier_id: string;
   provider: PaymentProvider;
   provider_order_id: string;
+  provider_payment_intent_id?: string | null;
   amount: number;
   platform_fee_amount: number;
   creator_net_amount: number;

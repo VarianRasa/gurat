@@ -53,16 +53,23 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
 
   const idPrefix = useId();
 
-  const userBrushes = useMemo<CustomBrushDefinition[]>(() => {
-    if (!open) return [];
-    const list = brushRegistry.getUserBrushes();
-    if (initialBrushId && !list.some((b) => b.id === initialBrushId)) {
+  const { userBrushes, hasOnlyLockedBrushes } = useMemo<{
+    userBrushes: CustomBrushDefinition[];
+    hasOnlyLockedBrushes: boolean;
+  }>(() => {
+    if (!open) return { userBrushes: [], hasOnlyLockedBrushes: false };
+    const raw = [...brushRegistry.getUserBrushes()];
+    if (initialBrushId && !raw.some((b) => b.id === initialBrushId)) {
       const candidate = brushRegistry.getBrush(initialBrushId);
       if (candidate.id === initialBrushId && !brushRegistry.hasBuiltIn(candidate.id)) {
-        return [{ ...candidate, isBuiltIn: false }, ...list];
+        raw.unshift({ ...candidate, isBuiltIn: false });
       }
     }
-    return list;
+    const publishable = raw.filter((b) => b.lockedSource !== true);
+    return {
+      userBrushes: publishable,
+      hasOnlyLockedBrushes: publishable.length === 0 && raw.length > 0,
+    };
   }, [open, initialBrushId, snapshot.customBrushes]);
 
   const selectedBrush = useMemo(
@@ -192,26 +199,25 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
           );
         }
 
-        const previewDataUrl =
-          accessLevel === 'subscribers'
-            ? await createBlurredPreviewDataUrl(thumbnailDataUrl)
-            : thumbnailDataUrl;
-
         const tags = tagsText
           .split(',')
           .map((t) => t.trim())
           .filter(Boolean)
           .slice(0, 10);
 
-        await publishCommunityArtwork({
+        const payload: Parameters<typeof publishCommunityArtwork>[0] = {
           title: trimmedTitle,
           description: description.trim() || undefined,
           tags,
           accessLevel,
           projectJson,
           thumbnailDataUrl,
-          previewDataUrl,
-        });
+        };
+        if (accessLevel === 'subscribers') {
+          payload.previewDataUrl = await createBlurredPreviewDataUrl(thumbnailDataUrl);
+        }
+
+        await publishCommunityArtwork(payload);
 
         showToast(`Published artwork: ${trimmedTitle}`);
         onPublished?.('artwork');
@@ -233,23 +239,19 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
       const brushJson = serializeBrushFile(brushPayload);
       const renderedThumb = brushPreviewUrl ?? renderBrushPreviewDataUrl(brushPayload, theme === 'dark');
 
-      let previewDataUrl: string | null = null;
-      if (renderedThumb) {
-        previewDataUrl =
-          accessLevel === 'subscribers'
-            ? await createBlurredPreviewDataUrl(renderedThumb)
-            : renderedThumb;
-      }
-
-      await publishCommunityBrush({
+      const requestPayload: Parameters<typeof publishCommunityBrush>[0] = {
         name: brushPayload.name,
         category: brushPayload.category,
         description: description.trim() || undefined,
         accessLevel,
         brushJson,
         thumbnailDataUrl: renderedThumb,
-        previewDataUrl,
-      });
+      };
+      if (accessLevel === 'subscribers' && renderedThumb) {
+        requestPayload.previewDataUrl = await createBlurredPreviewDataUrl(renderedThumb);
+      }
+
+      await publishCommunityBrush(requestPayload);
 
       showToast(`Published brush: ${brushPayload.name}`);
       onPublished?.('brush');
@@ -404,10 +406,14 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
                 <Brush className="h-5 w-5 text-[var(--studio-fg-muted)]" strokeWidth={1.7} />
                 <div>
                   <p className="text-[13px] font-medium text-[var(--studio-fg)]">
-                    No custom brushes yet
+                    {hasOnlyLockedBrushes
+                      ? 'No publishable custom brushes'
+                      : 'No custom brushes yet'}
                   </p>
                   <p className="mt-0.5 text-[12px] text-[var(--studio-fg-muted)]">
-                    Create a custom brush in the Brush Studio before publishing.
+                    {hasOnlyLockedBrushes
+                      ? 'Subscriber-only community brushes cannot be republished. Create your own custom brush in the Brush Studio to share.'
+                      : 'Create a custom brush in the Brush Studio before publishing.'}
                   </p>
                 </div>
                 <button

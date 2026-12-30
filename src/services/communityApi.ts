@@ -211,7 +211,7 @@ export class CommunityApiError extends Error {
 }
 
 export const OFFLINE_PREVIEW_MESSAGE =
-  'Community backend unavailable in offline preview. Local 3D sketching continues to work offline.';
+  'Community backend is offline in local preview mode. Local 3D sketching and Custom Brushes remain fully available.';
 
 function isHtmlContentType(contentType: string): boolean {
   return /\btext\/html\b/i.test(contentType);
@@ -277,6 +277,9 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
     try {
       parsed = JSON.parse(text);
     } catch {
+      if (response.status === 404) {
+        throw new CommunityApiError(OFFLINE_PREVIEW_MESSAGE, 503, 'offline_preview');
+      }
       if (!response.ok) {
         throw new CommunityApiError(
           `Request failed (${response.status}).`,
@@ -290,6 +293,8 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
         'offline_preview',
       );
     }
+  } else if (response.status === 404) {
+    throw new CommunityApiError(OFFLINE_PREVIEW_MESSAGE, 503, 'offline_preview');
   }
 
   if (!response.ok) {
@@ -512,6 +517,9 @@ export async function downloadCommunityArtwork(
     } catch {
       payload = null;
     }
+    if (response.status === 404 && !payload) {
+      throw new CommunityApiError(OFFLINE_PREVIEW_MESSAGE, 503, 'offline_preview');
+    }
     const msg =
       typeof payload?.error === 'string'
         ? payload.error
@@ -604,6 +612,9 @@ export async function downloadCommunityBrush(
       payload = JSON.parse(text) as Record<string, unknown>;
     } catch {
       payload = null;
+    }
+    if (response.status === 404 && !payload) {
+      throw new CommunityApiError(OFFLINE_PREVIEW_MESSAGE, 503, 'offline_preview');
     }
     const msg =
       typeof payload?.error === 'string'

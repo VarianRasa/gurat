@@ -176,7 +176,7 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
 
   const validatedBrush = validateBrushPayloadJson(body.brushJson);
   if (!validatedBrush.ok) {
-    return errorResponse(validatedBrush.error, 400);
+    return errorResponse(validatedBrush.error, validatedBrush.status);
   }
 
   let thumbnail = null as ReturnType<typeof decodeBase64DataUrlToBytes>;

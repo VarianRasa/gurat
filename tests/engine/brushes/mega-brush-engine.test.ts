@@ -168,16 +168,45 @@ describe('Mega Brush Engine: 48 Presets & 16 Grains', () => {
     }
     expect(signatures.size).toBe(16);
 
-    // Cloud stamp has ClampToEdgeWrapping and transparent border
+    // Continuous grains (including cloud and all 6 new procedural bands) repeat seamlessly along U
+    const continuousGrains = [
+      'solid',
+      'pencil',
+      'charcoal',
+      'gouache',
+      'watercolor',
+      'bristle',
+      'pastel',
+      'chalk',
+      'ink-wash',
+      'sponge',
+      'hatch',
+      'fur',
+      'cloud',
+    ] as const;
+    for (const id of continuousGrains) {
+      expect(factoryA.getTexture(id).wrapS, `${id} wrapS`).toBe(THREE.RepeatWrapping);
+    }
+
+    // Discrete scatter stamps keep ClampToEdgeWrapping
+    for (const stampId of ['leaf', 'spray', 'dot'] as const) {
+      expect(factoryA.getTexture(stampId).wrapS, `${stampId} wrapS`).toBe(
+        THREE.ClampToEdgeWrapping,
+      );
+      expect(factoryA.getTexture(stampId).wrapT, `${stampId} wrapT`).toBe(
+        THREE.ClampToEdgeWrapping,
+      );
+    }
+
+    // Cloud band maintains strong non-zero alpha coverage across u = 0..1 at center v = 0.5
     const cloudTex = factoryA.getTexture('cloud');
-    expect(cloudTex.wrapS).toBe(THREE.ClampToEdgeWrapping);
-    expect(cloudTex.wrapT).toBe(THREE.ClampToEdgeWrapping);
+    expect(cloudTex.wrapS).toBe(THREE.RepeatWrapping);
     const cloudData = cloudTex.image.data as Uint8Array;
-    for (let i = 0; i < 64; i++) {
-      expect(cloudData[i * 4 + 3]).toBe(0);
-      expect(cloudData[((63 * 64) + i) * 4 + 3]).toBe(0);
-      expect(cloudData[(i * 64) * 4 + 3]).toBe(0);
-      expect(cloudData[(i * 64 + 63) * 4 + 3]).toBe(0);
+    const midY = 32;
+    for (let x = 0; x < 64; x++) {
+      const alpha = cloudData[(midY * 64 + x) * 4 + 3];
+      expect(alpha, `cloud alpha at x=${x}`).toBeGreaterThanOrEqual(89);
+      expect(alpha, `cloud alpha at x=${x}`).toBeLessThanOrEqual(250);
     }
 
     // Custom tip validation, caching, and disposal

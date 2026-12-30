@@ -1952,7 +1952,7 @@ export function CommunityHubModal({
         <nav
           role="tablist"
           aria-label="Community sections"
-          className="flex items-center gap-1.5 overflow-x-auto border-b border-[var(--studio-divider)] px-4 py-2 sm:px-5"
+          className="grid grid-cols-3 items-center gap-1 border-b border-[var(--studio-divider)] px-3 py-2 sm:flex sm:gap-1.5 sm:px-5"
         >
           <button
             type="button"
@@ -1962,28 +1962,31 @@ export function CommunityHubModal({
               setPreviousDiscoverTab('artworks');
               setActiveTab('artworks');
             }}
-            className={`studio-chip min-h-10 shrink-0 gap-1.5 px-3.5 font-medium ${
+            className={`studio-chip min-h-10 min-w-0 justify-center gap-1 px-2 text-[11.5px] font-medium sm:shrink-0 sm:gap-1.5 sm:px-3.5 sm:text-[12.5px] ${
               activeTab === 'artworks' ? 'studio-chip-active' : ''
             }`}
           >
-            <Box className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-            <span>Artworks</span>
+            <Box className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" strokeWidth={1.8} />
+            <span className="truncate">Artworks</span>
           </button>
 
           <button
             type="button"
             role="tab"
+            aria-label="Brushes & Tools"
             aria-selected={activeTab === 'brushes'}
             onClick={() => {
               setPreviousDiscoverTab('brushes');
               setActiveTab('brushes');
             }}
-            className={`studio-chip min-h-10 shrink-0 gap-1.5 px-3.5 font-medium ${
+            className={`studio-chip min-h-10 min-w-0 justify-center gap-1 px-2 text-[11.5px] font-medium sm:shrink-0 sm:gap-1.5 sm:px-3.5 sm:text-[12.5px] ${
               activeTab === 'brushes' ? 'studio-chip-active' : ''
             }`}
           >
-            <Brush className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-            <span>Brushes &amp; Tools</span>
+            <Brush className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" strokeWidth={1.8} />
+            <span className="truncate">
+              Brushes<span className="hidden sm:inline"> &amp; Tools</span>
+            </span>
           </button>
 
           <button
@@ -1991,12 +1994,12 @@ export function CommunityHubModal({
             role="tab"
             aria-selected={activeTab === 'dashboard'}
             onClick={() => setActiveTab('dashboard')}
-            className={`studio-chip min-h-10 shrink-0 gap-1.5 px-3.5 font-medium ${
+            className={`studio-chip min-h-10 min-w-0 justify-center gap-1 px-2 text-[11.5px] font-medium sm:shrink-0 sm:gap-1.5 sm:px-3.5 sm:text-[12.5px] ${
               activeTab === 'dashboard' ? 'studio-chip-active' : ''
             }`}
           >
-            <User className="h-4 w-4 shrink-0" strokeWidth={1.8} />
-            <span>My Studio</span>
+            <User className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" strokeWidth={1.8} />
+            <span className="truncate">My Studio</span>
           </button>
         </nav>
 
