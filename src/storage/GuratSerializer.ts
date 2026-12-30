@@ -268,9 +268,12 @@ function roundEnvironmentOverride(
   return out;
 }
 
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function roundHingeAngles(angles: Record<string, number>): Record<string, number> {
   const out: Record<string, number> = {};
   for (const [key, value] of Object.entries(angles)) {
+    if (UNSAFE_OBJECT_KEYS.has(key)) continue;
     if (Number.isFinite(value)) {
       out[key] = round4(value, 0);
     }
@@ -944,6 +947,9 @@ function parseBookmark(
     }
     const angles: Record<string, number> = {};
     for (const [key, value] of Object.entries(raw.hingeAngles)) {
+      if (UNSAFE_OBJECT_KEYS.has(key)) {
+        return `Bookmark "${raw.id}" hingeAngles contains forbidden key "${key}".`;
+      }
       if (!isFiniteNumber(value)) {
         return `Bookmark "${raw.id}" hingeAngles["${key}"] must be a finite number.`;
       }
@@ -1301,6 +1307,11 @@ export function deserializeGuratProject(json: string): DeserializeResult {
     }
   }
 
+  const radialSymmetry =
+    parsed.radialSymmetry !== undefined
+      ? hydrateRadialSymmetry(parsed.radialSymmetry)
+      : undefined;
+
   const project: GuratProject = {
     schemaVersion: 3,
     app: 'gurat',
@@ -1323,9 +1334,7 @@ export function deserializeGuratProject(json: string): DeserializeResult {
     camera: hydrateCamera(parsed.camera, cameraDefaults),
     environment: hydrateEnvironment(parsed.environment, defaults.environment),
     mirror: hydrateMirror(parsed.mirror, defaults.mirror),
-    ...(parsed.radialSymmetry !== undefined && hydrateRadialSymmetry(parsed.radialSymmetry)
-      ? { radialSymmetry: hydrateRadialSymmetry(parsed.radialSymmetry)! }
-      : {}),
+    ...(radialSymmetry ? { radialSymmetry } : {}),
     ...(animation !== undefined ? { animation } : {}),
     groups,
     guides,

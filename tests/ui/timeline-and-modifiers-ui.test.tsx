@@ -91,15 +91,21 @@ function createMockEngine(initial: Partial<EngineSnapshot> = {}) {
     ),
     assignSelectedToCurrentFrame: vi.fn(),
     makeSelectedStatic: vi.fn(),
-    setGroupModifiers: vi.fn((groupId: string, patch: Partial<GroupModifiers>) => {
-      emitSnapshot({
-        groups: snapshot.groups.map((g) =>
-          g.id === groupId
-            ? { ...g, modifiers: normalizeGroupModifiers(patch, g.modifiers) }
-            : g,
-        ),
-      });
-    }),
+    setGroupModifiers: vi.fn(
+      (
+        groupId: string,
+        patch: Partial<GroupModifiers>,
+        _options?: { recordHistory?: boolean },
+      ) => {
+        emitSnapshot({
+          groups: snapshot.groups.map((g) =>
+            g.id === groupId
+              ? { ...g, modifiers: normalizeGroupModifiers(patch, g.modifiers) }
+              : g,
+          ),
+        });
+      },
+    ),
     setGroupVisibility: vi.fn(),
     setGroupLocked: vi.fn(),
     setActiveGroup: vi.fn(),
@@ -326,7 +332,9 @@ describe('Paket 3B: TimelineBar, Group Modifiers & Animation Export UI', () => {
     fireEvent.click(within(bar).getByRole('button', { name: 'Onion skin settings' }));
     const onionDialog = screen.getByRole('dialog', { name: 'Onion skin settings' });
 
-    fireEvent.click(within(onionDialog).getByRole('switch', { name: 'Enable onion skin' }));
+    const onionSwitch = within(onionDialog).getByRole('switch', { name: 'Enable onion skin' });
+    expect(onionSwitch.className).toContain('h-10');
+    fireEvent.click(onionSwitch);
     expect(mock.engine.setOnionSkin).toHaveBeenCalledWith({ onionSkinEnabled: true });
 
     fireEvent.change(within(onionDialog).getByLabelText('Onion skin before frames'), {
@@ -398,47 +406,93 @@ describe('Paket 3B: TimelineBar, Group Modifiers & Animation Export UI', () => {
     ).toBe(true);
     expect(within(panel).queryByRole('button', { name: 'Reset FX for Group 1' })).toBeNull();
 
-    // 1. Line Boil
-    fireEvent.click(within(panel).getByRole('switch', { name: 'Line Boil for Group 1' }));
+    // 1. Line Boil (live slider drag previews without history, release commits once)
+    const boilToggle = within(panel).getByRole('switch', { name: 'Line Boil for Group 1' });
+    expect(boilToggle.className).toContain('min-h-10');
+    fireEvent.click(boilToggle);
     expect(mock.engine.setGroupModifiers).toHaveBeenCalledWith('group-1', { boilEnabled: true });
 
-    fireEvent.change(within(panel).getByLabelText('Line Boil amplitude for Group 1'), {
-      target: { value: '0.06' },
+    const boilAmpInput = within(panel).getByLabelText('Line Boil amplitude for Group 1');
+    fireEvent.change(boilAmpInput, { target: { value: '0.04' } });
+    fireEvent.change(boilAmpInput, { target: { value: '0.06' } });
+    expect(mock.engine.setGroupModifiers).toHaveBeenCalledWith(
+      'group-1',
+      { boilAmplitude: 0.04 },
+      { recordHistory: false },
+    );
+    expect(mock.engine.setGroupModifiers).toHaveBeenCalledWith(
+      'group-1',
+      { boilAmplitude: 0.06 },
+      { recordHistory: false },
+    );
+    fireEvent.pointerUp(boilAmpInput);
+    expect(mock.engine.setGroupModifiers).toHaveBeenLastCalledWith('group-1', {
+      boilAmplitude: 0.06,
     });
-    expect(mock.engine.setGroupModifiers).toHaveBeenCalledWith('group-1', { boilAmplitude: 0.06 });
 
-    fireEvent.change(within(panel).getByLabelText('Line Boil speed for Group 1'), {
-      target: { value: '16' },
-    });
-    expect(mock.engine.setGroupModifiers).toHaveBeenCalledWith('group-1', { boilSpeed: 16 });
+    const boilSpeedInput = within(panel).getByLabelText('Line Boil speed for Group 1');
+    fireEvent.change(boilSpeedInput, { target: { value: '16' } });
+    expect(mock.engine.setGroupModifiers).toHaveBeenLastCalledWith(
+      'group-1',
+      { boilSpeed: 16 },
+      { recordHistory: false },
+    );
+    fireEvent.pointerUp(boilSpeedInput);
+    expect(mock.engine.setGroupModifiers).toHaveBeenLastCalledWith('group-1', { boilSpeed: 16 });
 
     // 2. Build-On Reveal
-    fireEvent.click(within(panel).getByRole('switch', { name: 'Build-On for Group 1' }));
+    const buildOnToggle = within(panel).getByRole('switch', { name: 'Build-On for Group 1' });
+    expect(buildOnToggle.className).toContain('min-h-10');
+    fireEvent.click(buildOnToggle);
     expect(mock.engine.setGroupModifiers).toHaveBeenCalledWith('group-1', { buildOnEnabled: true });
 
-    fireEvent.change(within(panel).getByLabelText('Build-On progress for Group 1'), {
-      target: { value: '0.42' },
+    const buildOnInput = within(panel).getByLabelText('Build-On progress for Group 1');
+    fireEvent.change(buildOnInput, { target: { value: '0.42' } });
+    expect(mock.engine.setGroupModifiers).toHaveBeenLastCalledWith(
+      'group-1',
+      { buildOnProgress: 0.42 },
+      { recordHistory: false },
+    );
+    fireEvent.pointerUp(buildOnInput);
+    expect(mock.engine.setGroupModifiers).toHaveBeenLastCalledWith('group-1', {
+      buildOnProgress: 0.42,
     });
-    expect(mock.engine.setGroupModifiers).toHaveBeenCalledWith('group-1', { buildOnProgress: 0.42 });
 
     // 3. Ink Outline
-    fireEvent.click(within(panel).getByRole('switch', { name: 'Ink Outline for Group 1' }));
+    const outlineToggle = within(panel).getByRole('switch', { name: 'Ink Outline for Group 1' });
+    expect(outlineToggle.className).toContain('min-h-10');
+    fireEvent.click(outlineToggle);
     expect(mock.engine.setGroupModifiers).toHaveBeenCalledWith('group-1', { outlineEnabled: true });
 
-    fireEvent.change(within(panel).getByLabelText('Ink Outline color for Group 1'), {
-      target: { value: '#ff0055' },
-    });
-    expect(mock.engine.setGroupModifiers).toHaveBeenCalledWith('group-1', {
+    const outlineColorInput = within(panel).getByLabelText('Ink Outline color for Group 1');
+    expect(outlineColorInput.className).toContain('h-10');
+    fireEvent.change(outlineColorInput, { target: { value: '#ff0055' } });
+    expect(mock.engine.setGroupModifiers).toHaveBeenLastCalledWith(
+      'group-1',
+      { outlineColor: '#ff0055' },
+      { recordHistory: false },
+    );
+    fireEvent.blur(outlineColorInput);
+    expect(mock.engine.setGroupModifiers).toHaveBeenLastCalledWith('group-1', {
       outlineColor: '#ff0055',
     });
 
-    fireEvent.change(within(panel).getByLabelText('Ink Outline width for Group 1'), {
-      target: { value: '1.65' },
+    const outlineWidthInput = within(panel).getByLabelText('Ink Outline width for Group 1');
+    fireEvent.change(outlineWidthInput, { target: { value: '1.65' } });
+    expect(mock.engine.setGroupModifiers).toHaveBeenLastCalledWith(
+      'group-1',
+      { outlineWidth: 1.65 },
+      { recordHistory: false },
+    );
+    fireEvent.pointerUp(outlineWidthInput);
+    expect(mock.engine.setGroupModifiers).toHaveBeenLastCalledWith('group-1', {
+      outlineWidth: 1.65,
     });
-    expect(mock.engine.setGroupModifiers).toHaveBeenCalledWith('group-1', { outlineWidth: 1.65 });
 
     // Reset FX restores defaults
-    fireEvent.click(within(panel).getByRole('button', { name: 'Reset FX for Group 1' }));
+    const resetFxBtn = within(panel).getByRole('button', { name: 'Reset FX for Group 1' });
+    expect(resetFxBtn.className).toContain('min-h-10');
+    fireEvent.click(resetFxBtn);
     expect(mock.engine.setGroupModifiers).toHaveBeenCalledWith(
       'group-1',
       createDefaultGroupModifiers(),

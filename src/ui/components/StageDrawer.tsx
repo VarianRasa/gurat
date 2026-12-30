@@ -32,7 +32,7 @@ import {
   normalizeGroupModifiers,
   SURFACE_TEXTURES,
 } from '../../engine/stage/StageManager';
-import type { SurfaceTextureId } from '../../engine/core/types';
+import type { GroupModifiers, SurfaceTextureId } from '../../engine/core/types';
 import { useGuratStore } from '../store/useGuratStore';
 import { SunTrackball } from './SunTrackball';
 
@@ -58,6 +58,9 @@ export function StageDrawer() {
   const [draftName, setDraftName] = useState('');
   const [draftOpacity, setDraftOpacity] = useState<{ id: string; value: number } | null>(null);
   const pendingOpacityRef = useRef<{ id: string; value: number } | null>(null);
+  const pendingModifierRef = useRef<{ groupId: string; patch: Partial<GroupModifiers> } | null>(
+    null,
+  );
 
   const [draftRefOpacity, setDraftRefOpacity] = useState<{ id: string; value: number } | null>(
     null,
@@ -92,6 +95,24 @@ export function StageDrawer() {
     engineRef.current?.setGroupOpacity(pending.id, pending.value);
   };
 
+  const commitPendingModifier = () => {
+    const pending = pendingModifierRef.current;
+    if (!pending) return;
+    pendingModifierRef.current = null;
+    engineRef.current?.setGroupModifiers(pending.groupId, pending.patch);
+  };
+
+  const previewGroupModifier = (groupId: string, patch: Partial<GroupModifiers>) => {
+    if (pendingModifierRef.current && pendingModifierRef.current.groupId !== groupId) {
+      commitPendingModifier();
+    }
+    pendingModifierRef.current = {
+      groupId,
+      patch: { ...(pendingModifierRef.current?.patch ?? {}), ...patch },
+    };
+    engineRef.current?.setGroupModifiers(groupId, patch, { recordHistory: false });
+  };
+
   const commitPendingRefOpacity = () => {
     const pending = pendingRefOpacityRef.current;
     if (!pending) return;
@@ -116,6 +137,7 @@ export function StageDrawer() {
   useEffect(() => {
     return () => {
       commitPendingOpacity();
+      commitPendingModifier();
       commitPendingRefOpacity();
       commitPendingLight();
     };
@@ -392,9 +414,10 @@ export function StageDrawer() {
 
                     <button
                       type="button"
-                      onClick={() =>
-                        setExpandedFxGroupId((prev) => (prev === group.id ? null : group.id))
-                      }
+                      onClick={() => {
+                        commitPendingModifier();
+                        setExpandedFxGroupId((prev) => (prev === group.id ? null : group.id));
+                      }}
                       aria-label={`Modifiers for ${group.name}`}
                       aria-expanded={isFxOpen}
                       title="Non-destructive group modifiers (Line Boil, Build-On, Outline)"
@@ -458,11 +481,12 @@ export function StageDrawer() {
                         {hasActiveFx ? (
                           <button
                             type="button"
-                            onClick={() =>
-                              engine?.setGroupModifiers(group.id, createDefaultGroupModifiers())
-                            }
+                            onClick={() => {
+                              commitPendingModifier();
+                              engine?.setGroupModifiers(group.id, createDefaultGroupModifiers());
+                            }}
                             aria-label={`Reset FX for ${group.name}`}
-                            className="studio-chip min-h-8 gap-1 px-2 text-[10.5px]"
+                            className="studio-chip min-h-10 gap-1 px-2.5 text-[10.5px]"
                           >
                             <RotateCcw className="h-3 w-3 shrink-0" strokeWidth={1.8} />
                             <span>Reset FX</span>
@@ -479,12 +503,13 @@ export function StageDrawer() {
                             role="switch"
                             aria-label={`Line Boil for ${group.name}`}
                             aria-checked={mods.boilEnabled}
-                            onClick={() =>
+                            onClick={() => {
+                              commitPendingModifier();
                               engine?.setGroupModifiers(group.id, {
                                 boilEnabled: !mods.boilEnabled,
-                              })
-                            }
-                            className={`studio-chip min-h-8 px-2.5 text-[10.5px] ${
+                              });
+                            }}
+                            className={`studio-chip min-h-10 px-3 text-[10.5px] ${
                               mods.boilEnabled ? 'studio-chip-active' : ''
                             }`}
                           >
@@ -508,10 +533,14 @@ export function StageDrawer() {
                             disabled={!mods.boilEnabled}
                             value={mods.boilAmplitude}
                             onChange={(e) =>
-                              engine?.setGroupModifiers(group.id, {
+                              previewGroupModifier(group.id, {
                                 boilAmplitude: Number(e.target.value),
                               })
                             }
+                            onPointerUp={commitPendingModifier}
+                            onPointerCancel={commitPendingModifier}
+                            onKeyUp={commitPendingModifier}
+                            onBlur={commitPendingModifier}
                             className="studio-slider w-full"
                           />
                           <div className="flex items-center justify-between text-[10.5px]">
@@ -530,10 +559,14 @@ export function StageDrawer() {
                             disabled={!mods.boilEnabled}
                             value={mods.boilSpeed}
                             onChange={(e) =>
-                              engine?.setGroupModifiers(group.id, {
+                              previewGroupModifier(group.id, {
                                 boilSpeed: Number(e.target.value),
                               })
                             }
+                            onPointerUp={commitPendingModifier}
+                            onPointerCancel={commitPendingModifier}
+                            onKeyUp={commitPendingModifier}
+                            onBlur={commitPendingModifier}
                             className="studio-slider w-full"
                           />
                         </div>
@@ -548,12 +581,13 @@ export function StageDrawer() {
                             role="switch"
                             aria-label={`Build-On for ${group.name}`}
                             aria-checked={mods.buildOnEnabled}
-                            onClick={() =>
+                            onClick={() => {
+                              commitPendingModifier();
                               engine?.setGroupModifiers(group.id, {
                                 buildOnEnabled: !mods.buildOnEnabled,
-                              })
-                            }
-                            className={`studio-chip min-h-8 px-2.5 text-[10.5px] ${
+                              });
+                            }}
+                            className={`studio-chip min-h-10 px-3 text-[10.5px] ${
                               mods.buildOnEnabled ? 'studio-chip-active' : ''
                             }`}
                           >
@@ -577,10 +611,14 @@ export function StageDrawer() {
                             disabled={!mods.buildOnEnabled}
                             value={mods.buildOnProgress}
                             onChange={(e) =>
-                              engine?.setGroupModifiers(group.id, {
+                              previewGroupModifier(group.id, {
                                 buildOnProgress: Number(e.target.value),
                               })
                             }
+                            onPointerUp={commitPendingModifier}
+                            onPointerCancel={commitPendingModifier}
+                            onKeyUp={commitPendingModifier}
+                            onBlur={commitPendingModifier}
                             className="studio-slider w-full"
                           />
                         </div>
@@ -595,12 +633,13 @@ export function StageDrawer() {
                             role="switch"
                             aria-label={`Ink Outline for ${group.name}`}
                             aria-checked={mods.outlineEnabled}
-                            onClick={() =>
+                            onClick={() => {
+                              commitPendingModifier();
                               engine?.setGroupModifiers(group.id, {
                                 outlineEnabled: !mods.outlineEnabled,
-                              })
-                            }
-                            className={`studio-chip min-h-8 px-2.5 text-[10.5px] ${
+                              });
+                            }}
+                            className={`studio-chip min-h-10 px-3 text-[10.5px] ${
                               mods.outlineEnabled ? 'studio-chip-active' : ''
                             }`}
                           >
@@ -623,11 +662,15 @@ export function StageDrawer() {
                                 disabled={!mods.outlineEnabled}
                                 value={mods.outlineColor}
                                 onChange={(e) =>
-                                  engine?.setGroupModifiers(group.id, {
+                                  previewGroupModifier(group.id, {
                                     outlineColor: e.target.value,
                                   })
                                 }
-                                className={`h-8 w-8 rounded-lg border border-[var(--studio-border)] bg-transparent p-0.5 ${
+                                onPointerUp={commitPendingModifier}
+                                onPointerCancel={commitPendingModifier}
+                                onKeyUp={commitPendingModifier}
+                                onBlur={commitPendingModifier}
+                                className={`h-10 w-10 rounded-lg border border-[var(--studio-border)] bg-transparent p-0.5 ${
                                   mods.outlineEnabled ? 'cursor-pointer' : 'cursor-not-allowed'
                                 }`}
                               />
@@ -650,10 +693,14 @@ export function StageDrawer() {
                               disabled={!mods.outlineEnabled}
                               value={mods.outlineWidth}
                               onChange={(e) =>
-                                engine?.setGroupModifiers(group.id, {
+                                previewGroupModifier(group.id, {
                                   outlineWidth: Number(e.target.value),
                                 })
                               }
+                              onPointerUp={commitPendingModifier}
+                              onPointerCancel={commitPendingModifier}
+                              onKeyUp={commitPendingModifier}
+                              onBlur={commitPendingModifier}
                               className="studio-slider w-full"
                             />
                           </div>

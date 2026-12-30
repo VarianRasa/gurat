@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { describe, expect, it, vi } from 'vitest';
+import { TimelineManager } from '../../../src/engine/animation/TimelineManager';
 import { BookmarkSequencer } from '../../../src/engine/camera/BookmarkSequencer';
 import { CanvasPlaneManager } from '../../../src/engine/canvases/CanvasPlaneManager';
 import { CommandHistory } from '../../../src/engine/core/CommandHistory';
@@ -1301,5 +1302,313 @@ describe('GuratEngine Finale Wave 2B + Phase 3 integration', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('Pro Studio Trilogy review regressions', () => {
+  function attachCurveAndTimelineState(h: ReturnType<typeof createRealHarness>) {
+    const timeline = new TimelineManager();
+    const outlineMeshes = new Map<string, THREE.Mesh>();
+    const boiledStrokeTicks = new Map<string, number>();
+    const curveHandlesGroup = new THREE.Group();
+    const curveHandleMeshes: THREE.Mesh[] = [];
+    const curveHandleGeo = new THREE.SphereGeometry(0.04, 8, 6);
+    const curveHandleMat = new THREE.MeshBasicMaterial();
+    const curveHandleActiveMat = new THREE.MeshBasicMaterial();
+    Object.assign(h.raw, {
+      timeline,
+      outlineMeshes,
+      boiledStrokeTicks,
+      boilClockSec: 0,
+      curveHandlesGroup,
+      curveHandleMeshes,
+      curveHandleIndices: [] as number[],
+      curveHandleGeo,
+      curveHandleMat,
+      curveHandleActiveMat,
+      editingCurveStrokeId: null,
+      curveDragState: null,
+      snapToEndpoint: true,
+      snapIndicatorMesh: new THREE.Mesh(new THREE.SphereGeometry(0.03), new THREE.MeshBasicMaterial()),
+      pendingModifierSnapshots: new Map(),
+      materialFactory: {
+        setToonEnabled: vi.fn(),
+        applyRenderModifiers: vi.fn(),
+        dispose: vi.fn(),
+      },
+      sampleToRay: () => new THREE.Ray(new THREE.Vector3(0, 0, 5), new THREE.Vector3(0, 0, -1)),
+      toCanvasLocalPoint: (x: number, y: number) => [x, y] as [number, number],
+    });
+    return { timeline, outlineMeshes, curveHandlesGroup, curveHandleMeshes };
+  }
+
+  it('clears and blocks Curve Edit handles on non-current frames, locked groups, and hidden groups', () => {
+    const h = createRealHarness();
+    const { timeline, curveHandlesGroup } = attachCurveAndTimelineState(h);
+    timeline.setConfig({ enabled: true, frameCount: 6, currentFrame: 1, onionSkinEnabled: true });
+
+    const s1 = makeStroke('s-f1');
+    s1.frameIndex = 1;
+    h.strokes.set(s1.id, s1);
+    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    mesh.visible = true;
+    (h.raw.strokeMeshes as Map<string, THREE.Mesh>).set(s1.id, mesh);
+    (h.raw.strokesRoot as THREE.Group).add(mesh);
+
+    h.tools.setTool('select');
+    h.tools.setSelection([s1.id]);
+    h.engine.setCurveEditMode(true);
+    expect(h.raw.editingCurveStrokeId).toBe(s1.id);
+    expect(curveHandlesGroup.visible).toBe(true);
+
+    // Switching to adjacent frame (onion-skin ghost) clears handles cleanly
+    h.engine.setCurrentFrame(2);
+    expect(h.raw.editingCurveStrokeId).toBeNull();
+    expect(curveHandlesGroup.visible).toBe(false);
+
+    // Cannot re-enter curve edit on an onion-skinned stroke
+    h.engine.setCurveEditMode(true);
+    expect(h.raw.editingCurveStrokeId).toBeNull();
+
+    // Return to frame 1, re-enable curve edit, then lock group
+    h.engine.setCurrentFrame(1);
+    h.engine.setCurveEditMode(true);
+    expect(h.raw.editingCurveStrokeId).toBe(s1.id);
+
+    h.engine.setGroupLocked('group-1', true);
+    expect(h.raw.editingCurveStrokeId).toBeNull();
+    expect(curveHandlesGroup.visible).toBe(false);
+    h.engine.setCurveEditMode(true);
+    expect(h.raw.editingCurveStrokeId).toBeNull();
+
+    // Unlock, re-enable curve edit, then hide group
+    h.engine.setGroupLocked('group-1', false);
+    h.engine.setCurveEditMode(true);
+    expect(h.raw.editingCurveStrokeId).toBe(s1.id);
+
+    h.engine.setGroupVisibility('group-1', false);
+    expect(h.raw.editingCurveStrokeId).toBeNull();
+    expect(curveHandlesGroup.visible).toBe(false);
+
+    // Guard beginSelectDrag if editingCurveStrokeId somehow becomes stale
+    h.engine.setGroupVisibility('group-1', true);
+    h.engine.setCurveEditMode(true);
+    h.stage.setGroupLocked('group-1', true);
+    (h.raw as unknown as { beginSelectDrag: (s: unknown) => void }).beginSelectDrag({
+      clientX: 100,
+      clientY: 100,
+      pressure: 1,
+      tilt: [0, 0],
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      buttons: 1,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      timeStamp: 1,
+    });
+    expect(h.raw.curveDragState).toBeNull();
+    expect(h.raw.editingCurveStrokeId).toBeNull();
+  });
+
+  it('hides, reveals in lockstep, and restores companion outlineMeshes during timelapse WebM export', async () => {
+    const h = createRealHarness();
+    const { outlineMeshes } = attachCurveAndTimelineState(h);
+
+    const s1 = makeStroke('s-1', 0);
+    const s2 = makeStroke('s-2', 2);
+    h.strokes.set(s1.id, s1);
+    h.strokes.set(s2.id, s2);
+
+    const mesh1 = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    const mesh2 = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    const out1 = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    const out2 = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    mesh1.visible = true;
+    mesh2.visible = true;
+    out1.visible = true;
+    out2.visible = true;
+    (h.raw.strokeMeshes as Map<string, THREE.Mesh>).set(s1.id, mesh1);
+    (h.raw.strokeMeshes as Map<string, THREE.Mesh>).set(s2.id, mesh2);
+    outlineMeshes.set(s1.id, out1);
+    outlineMeshes.set(s2.id, out2);
+
+    const prevCanvas = h.raw.renderer as { domElement: HTMLCanvasElement };
+    const fakeStream = { getTracks: () => [{ stop: vi.fn() }] } as unknown as MediaStream;
+    (prevCanvas.domElement as unknown as { captureStream: () => MediaStream }).captureStream =
+      vi.fn(() => fakeStream);
+
+    const snapshots: Array<{ m1: boolean; o1: boolean; m2: boolean; o2: boolean }> = [];
+    (h.raw.postProcessing as { render: ReturnType<typeof vi.fn> }).render.mockImplementation(() => {
+      snapshots.push({
+        m1: mesh1.visible,
+        o1: out1.visible,
+        m2: mesh2.visible,
+        o2: out2.visible,
+      });
+    });
+
+    class FakeMediaRecorder {
+      static isTypeSupported = () => true;
+      state: 'inactive' | 'recording' = 'inactive';
+      mimeType = 'video/webm';
+      ondataavailable: ((e: { data: Blob }) => void) | null = null;
+      onerror: ((e: Event) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start() {
+        this.state = 'recording';
+      }
+      stop() {
+        this.state = 'inactive';
+        this.ondataavailable?.({ data: new Blob(['tl'], { type: 'video/webm' }) });
+        this.onstop?.();
+      }
+    }
+    vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+
+    try {
+      await h.engine.recordVideo({ mode: 'timelapse', fps: 10, durationSec: 0.2 });
+      // Every rendered timelapse frame keeps mesh and outline visibility strictly in lockstep
+      expect(snapshots.length).toBeGreaterThanOrEqual(2);
+      for (const frame of snapshots) {
+        expect(frame.o1).toBe(frame.m1);
+        expect(frame.o2).toBe(frame.m2);
+      }
+      // Initial frame hides strokes & outlines before revealing them
+      expect(snapshots[0].m1).toBe(false);
+      expect(snapshots[0].o1).toBe(false);
+      // Restored cleanly after export finishes
+      expect(mesh1.visible).toBe(true);
+      expect(out1.visible).toBe(true);
+      expect(mesh2.visible).toBe(true);
+      expect(out2.visible).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('ignores onion-skinned adjacent-frame strokes during resolveEndpointSnap while snapping to current-frame and static strokes', () => {
+    const h = createRealHarness();
+    const { timeline } = attachCurveAndTimelineState(h);
+    timeline.setConfig({ enabled: true, frameCount: 6, currentFrame: 2, onionSkinEnabled: true });
+
+    const ghost = makeStroke('s-ghost', 0);
+    ghost.frameIndex = 1;
+    ghost.points = [
+      { position: [0.01, 0, 0], normal: [0, 1, 0], pressure: 1, tilt: [0, 0], t: 0 },
+    ];
+    const ghostMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    ghostMesh.visible = true;
+    h.strokes.set(ghost.id, ghost);
+    (h.raw.strokeMeshes as Map<string, THREE.Mesh>).set(ghost.id, ghostMesh);
+
+    const resolveSnap = (pos: [number, number, number]) =>
+      (
+        h.raw as unknown as {
+          resolveEndpointSnap: (
+            p: [number, number, number],
+            canvasId: string | null,
+            excludeStrokeId: string | null,
+          ) => [number, number, number] | null;
+        }
+      ).resolveEndpointSnap(pos, null, null);
+
+    // Adjacent-frame onion-skinned stroke is ignored
+    expect(resolveSnap([0, 0, 0])).toBeNull();
+
+    // Current-frame stroke IS snapped to
+    const current = makeStroke('s-current', 0);
+    current.frameIndex = 2;
+    current.points = [
+      { position: [0.05, 0, 0], normal: [0, 1, 0], pressure: 1, tilt: [0, 0], t: 0 },
+    ];
+    const currentMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    currentMesh.visible = true;
+    h.strokes.set(current.id, current);
+    (h.raw.strokeMeshes as Map<string, THREE.Mesh>).set(current.id, currentMesh);
+    expect(resolveSnap([0, 0, 0])).toEqual([0.05, 0, 0]);
+
+    // Static stroke (frameIndex undefined) IS snapped to
+    const staticStroke = makeStroke('s-static', 0);
+    staticStroke.points = [
+      { position: [0.02, 0, 0], normal: [0, 1, 0], pressure: 1, tilt: [0, 0], t: 0 },
+    ];
+    const staticMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    staticMesh.visible = true;
+    h.strokes.set(staticStroke.id, staticStroke);
+    (h.raw.strokeMeshes as Map<string, THREE.Mesh>).set(staticStroke.id, staticMesh);
+    expect(resolveSnap([0, 0, 0])).toEqual([0.02, 0, 0]);
+  });
+
+  it('coalesces preview setGroupModifiers ticks into a single undo history entry on commit', () => {
+    const h = createRealHarness();
+    attachCurveAndTimelineState(h);
+
+    expect(h.history.canUndo()).toBe(false);
+    expect(h.stage.getGroup('group-1')?.modifiers).toBeUndefined();
+
+    // Live drag preview ticks update stage immediately with zero undo entries
+    h.engine.setGroupModifiers('group-1', { boilEnabled: true, boilAmplitude: 0.04 }, { recordHistory: false });
+    h.engine.setGroupModifiers('group-1', { boilAmplitude: 0.06 }, { recordHistory: false });
+    h.engine.setGroupModifiers('group-1', { boilAmplitude: 0.09 }, { recordHistory: false });
+    expect(h.stage.getGroup('group-1')?.modifiers?.boilAmplitude).toBeCloseTo(0.09, 5);
+    expect(h.history.canUndo()).toBe(false);
+
+    // Final release commit records ONE undo entry (original undefined -> 0.09)
+    h.engine.setGroupModifiers('group-1', { boilAmplitude: 0.09 });
+    expect(h.history.canUndo()).toBe(true);
+
+    h.engine.undo();
+    expect(h.stage.getGroup('group-1')?.modifiers).toBeUndefined();
+    expect(h.history.canUndo()).toBe(false);
+
+    h.engine.redo();
+    expect(h.stage.getGroup('group-1')?.modifiers?.boilEnabled).toBe(true);
+    expect(h.stage.getGroup('group-1')?.modifiers?.boilAmplitude).toBeCloseTo(0.09, 5);
+  });
+
+  it('skips rebuilding outline geometry for hidden strokes in syncModifiersForStroke', () => {
+    const h = createRealHarness();
+    const { outlineMeshes } = attachCurveAndTimelineState(h);
+    h.stage.setGroupModifiers('group-1', { outlineEnabled: true, outlineWidth: 1.4 });
+
+    const s1 = makeStroke('s-hidden');
+    h.strokes.set(s1.id, s1);
+    const mesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    mesh.visible = false;
+    (h.raw.strokeMeshes as Map<string, THREE.Mesh>).set(s1.id, mesh);
+
+    (
+      h.raw as unknown as {
+        syncModifiersForStroke: (
+          id: string,
+          forceOutlineRebuild: boolean,
+          timeSec?: number,
+          forExport?: boolean,
+        ) => void;
+      }
+    ).syncModifiersForStroke(s1.id, true, 0, true);
+
+    expect(outlineMeshes.has(s1.id)).toBe(false);
+
+    // If an outlineMesh already existed while hidden, it stays hidden without rebuilding
+    const existingGeo = new THREE.BufferGeometry();
+    const existingOutline = new THREE.Mesh(existingGeo, new THREE.MeshBasicMaterial());
+    existingOutline.visible = true;
+    outlineMeshes.set(s1.id, existingOutline);
+    (
+      h.raw as unknown as {
+        syncModifiersForStroke: (
+          id: string,
+          forceOutlineRebuild: boolean,
+          timeSec?: number,
+          forExport?: boolean,
+        ) => void;
+      }
+    ).syncModifiersForStroke(s1.id, true, 0, true);
+    expect(existingOutline.visible).toBe(false);
+    expect(existingOutline.geometry).toBe(existingGeo);
   });
 });

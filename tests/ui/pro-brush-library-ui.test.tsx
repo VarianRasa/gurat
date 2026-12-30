@@ -346,6 +346,57 @@ describe('Pro Studio 640+ BrushLibraryPopover & CustomBrushModal v2', () => {
     });
   });
 
+  it('preserves active view mode, search query, pack, and builder filter when selecting a brush and avoids duplicate recordRecent calls', () => {
+    const recordRecentSpy = vi.spyOn(brushRegistry, 'recordRecent');
+    const { engine } = createMockEngine({ brushId: 'technical-pen' });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    act(() => {
+      useGuratStore.getState().setOpenPopover('brush');
+    });
+
+    render(<BrushLibraryPopover />);
+
+    // 1. Search filter preserved on selection
+    const searchInput = screen.getByLabelText('Search brushes') as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: 'chain' } });
+    const firstFav = screen.getAllByRole('button', { name: /^Favorite / })[0];
+    const firstResult = firstFav.previousElementSibling as HTMLButtonElement;
+    expect(firstResult).toBeTruthy();
+    fireEvent.click(firstResult);
+    expect(engine.setBrush).toHaveBeenCalledTimes(1);
+    expect(searchInput.value).toBe('chain');
+    expect(recordRecentSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Pack + Builder filter preserved on selection in All tab
+    fireEvent.click(screen.getByRole('tab', { name: /^all$/i }));
+    const packsGroup = screen.getByRole('group', { name: 'Brush packs' });
+    const chainsPack = BRUSH_PACKS.find((p) => p.id === 'chains-fabrics')!;
+    const chainsPackBtn = within(packsGroup).getByRole('button', {
+      name: new RegExp(chainsPack.name, 'i'),
+    });
+    fireEvent.click(chainsPackBtn);
+    const builderGroup = screen.getByRole('group', { name: 'Filter by brush builder' });
+    const chainChip = within(builderGroup).getByRole('button', { name: 'Chain' });
+    fireEvent.click(chainChip);
+    const packFav = screen.getAllByRole('button', { name: /^Favorite / })[0];
+    const packBrushBtn = packFav.previousElementSibling as HTMLButtonElement;
+    expect(packBrushBtn).toBeTruthy();
+    fireEvent.click(packBrushBtn);
+    expect(engine.setBrush).toHaveBeenCalledTimes(2);
+    expect(chainsPackBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(chainChip.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('tab', { name: /^all$/i }).getAttribute('aria-selected')).toBe('true');
+
+    // 3. Favorites tab preserved on selection
+    fireEvent.click(within(builderGroup).getByRole('button', { name: 'All' }));
+    brushRegistry.toggleFavorite('tapered-ink');
+    fireEvent.click(screen.getByRole('tab', { name: /favorites/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Tapered Ink/i }));
+    expect(engine.setBrush).toHaveBeenCalledWith('tapered-ink');
+    expect(screen.getByRole('tab', { name: /favorites/i }).getAttribute('aria-selected')).toBe('true');
+  });
+
   it('contains zero em dashes across src/ui/ and src/App.tsx', () => {
     const entries = Object.entries(uiSourceModules);
     expect(entries.length).toBeGreaterThan(10);

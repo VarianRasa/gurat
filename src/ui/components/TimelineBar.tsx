@@ -344,7 +344,7 @@ export function TimelineBar() {
                     onClick={() =>
                       engine?.setOnionSkin({ onionSkinEnabled: !animation.onionSkinEnabled })
                     }
-                    className={`relative inline-flex h-8 w-12 shrink-0 cursor-pointer items-center rounded-full px-1 transition-colors focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)] ${
+                    className={`relative inline-flex h-10 w-12 shrink-0 cursor-pointer items-center rounded-full px-1 transition-colors focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)] ${
                       animation.onionSkinEnabled
                         ? 'bg-[var(--studio-active-bg)]'
                         : 'bg-[var(--studio-track)]'

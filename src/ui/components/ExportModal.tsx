@@ -238,8 +238,8 @@ export function ExportModal({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <span className="text-[12px] font-medium">Turntable Duration</span>
-              <div role="group" aria-label="Turntable duration" className="grid grid-cols-3 gap-1.5">
+              <span className="text-[12px] font-medium">Video Duration</span>
+              <div role="group" aria-label="Video duration" className="grid grid-cols-3 gap-1.5">
                 {DURATIONS.map((sec) => (
                   <button
                     key={sec}

@@ -564,6 +564,7 @@ export class GuratEngine {
   private previousToolBeforeEyedropper: ToolId | null = null;
   private editingCurveStrokeId: string | null = null;
   private snapToEndpoint = false;
+  private pendingModifierSnapshots = new Map<string, GroupModifiers | null>();
   private curveDragState: {
     strokeId: string;
     handleIndex: number;
@@ -1286,7 +1287,7 @@ export class GuratEngine {
       return;
     }
     const sel = this.tools.getSelection();
-    if (sel.length !== 1 || !this.strokes.has(sel[0])) {
+    if (sel.length !== 1 || !this.isStrokeCurveEditable(sel[0])) {
       this.editingCurveStrokeId = null;
       this.clearCurveHandlesOverlay();
       this.emitSnapshot();
@@ -2357,6 +2358,7 @@ export class GuratEngine {
     const before = this.stage.serialize();
     this.stage.setGroupLocked(id, locked);
     const after = this.stage.serialize();
+    this.updateSelectionOverlay();
     this.recordStageCommand('Toggle Group Lock', before, after);
   }
 
@@ -2398,20 +2400,65 @@ export class GuratEngine {
     this.recordStageCommand('Toggle Group Reference', before, after);
   }
 
-  setGroupModifiers(groupId: string, patch: Partial<GroupModifiers>): void {
+  setGroupModifiers(
+    groupId: string,
+    patch: Partial<GroupModifiers>,
+    options?: { recordHistory?: boolean },
+  ): void {
     const existing = this.stage.getGroup(groupId);
     if (!existing) return;
-    const before = this.stage.serialize();
+    const recordHistory = options?.recordHistory ?? true;
+    const prevModifiers = existing.modifiers ? { ...existing.modifiers } : null;
+    if (!this.pendingModifierSnapshots) {
+      this.pendingModifierSnapshots = new Map();
+    }
+    const hasPending = this.pendingModifierSnapshots.has(groupId);
+    const pendingBefore = hasPending ? (this.pendingModifierSnapshots.get(groupId) ?? null) : null;
+
     if (!this.stage.setGroupModifiers(groupId, patch)) return;
     const updated = this.stage.getGroup(groupId);
-    if (
-      existing.modifiers &&
-      updated?.modifiers &&
-      JSON.stringify(existing.modifiers) === JSON.stringify(updated.modifiers)
-    ) {
+    const modsUnchanged =
+      prevModifiers !== null &&
+      updated?.modifiers !== undefined &&
+      JSON.stringify(prevModifiers) === JSON.stringify(updated.modifiers);
+
+    if (!recordHistory) {
+      if (modsUnchanged) return;
+      if (!hasPending) {
+        this.pendingModifierSnapshots.set(groupId, prevModifiers);
+      }
+      this.syncArtworkRenderStates(false);
+      this.syncGroupModifiers(false);
+      this.emitSnapshot();
+      this.events.emit('mutated', undefined);
       return;
     }
+
+    this.pendingModifierSnapshots.delete(groupId);
+    const before = this.stage.serialize();
+    if (hasPending) {
+      const targetGroup = before.groups.find((g) => g.id === groupId);
+      if (targetGroup) {
+        if (pendingBefore === null) {
+          delete targetGroup.modifiers;
+        } else {
+          targetGroup.modifiers = { ...pendingBefore };
+        }
+      }
+    } else {
+      const targetGroup = before.groups.find((g) => g.id === groupId);
+      if (targetGroup) {
+        if (prevModifiers === null) {
+          delete targetGroup.modifiers;
+        } else {
+          targetGroup.modifiers = { ...prevModifiers };
+        }
+      }
+    }
     const after = this.stage.serialize();
+    if (JSON.stringify(before) === JSON.stringify(after)) {
+      return;
+    }
     this.syncArtworkRenderStates(false);
     this.syncGroupModifiers(false);
     this.recordStageCommand('Update Group Modifiers', before, after);
@@ -3802,7 +3849,7 @@ export class GuratEngine {
     let animExportFps = 12;
     let prevVisibilities: Array<{ obj: THREE.Object3D; visible: boolean }> = [];
     let savedItemVisibilities: Array<{ mesh: THREE.Mesh; visible: boolean }> = [];
-    let timelapseMeshes: THREE.Mesh[] = [];
+    let timelapseEntries: Array<{ mesh: THREE.Mesh; outlineMesh?: THREE.Mesh }> = [];
     let preparedState = false;
     let preparedBookmarks = false;
     let restored = false;
@@ -3923,19 +3970,30 @@ export class GuratEngine {
               // Suppress Context Fade and Onion Skinning across all exported video frames.
               this.syncArtworkRenderStates(true);
               if (opts.mode === 'animation') {
-                this.syncGroupModifiers(false, 0);
+                this.syncGroupModifiers(false, 0, true);
               }
 
               if (opts.mode === 'timelapse') {
                 savedItemVisibilities = [];
-                timelapseMeshes = [];
+                timelapseEntries = [];
                 for (const id of this.strokes.keys()) {
                   const mesh = this.strokeMeshes.get(id);
                   if (!mesh) continue;
                   savedItemVisibilities.push({ mesh, visible: mesh.visible });
+                  const outlineMesh = this.outlineMeshes?.get(id);
+                  if (outlineMesh) {
+                    savedItemVisibilities.push({ mesh: outlineMesh, visible: outlineMesh.visible });
+                  }
                   if (mesh.visible) {
-                    timelapseMeshes.push(mesh);
+                    const visibleOutline =
+                      outlineMesh && outlineMesh.visible ? outlineMesh : undefined;
+                    timelapseEntries.push({ mesh, outlineMesh: visibleOutline });
                     mesh.visible = false;
+                    if (visibleOutline) {
+                      visibleOutline.visible = false;
+                    }
+                  } else if (outlineMesh && outlineMesh.visible) {
+                    outlineMesh.visible = false;
                   }
                 }
                 for (const id of this.fills.keys()) {
@@ -3943,7 +4001,7 @@ export class GuratEngine {
                   if (!mesh) continue;
                   savedItemVisibilities.push({ mesh, visible: mesh.visible });
                   if (mesh.visible) {
-                    timelapseMeshes.push(mesh);
+                    timelapseEntries.push({ mesh });
                     mesh.visible = false;
                   }
                 }
@@ -3971,7 +4029,7 @@ export class GuratEngine {
             if (mode === 'animation') {
               this.timeline.setCurrentFrame(animExportFrame);
               this.syncArtworkRenderStates(true);
-              this.syncGroupModifiers(false, animExportFrame / animExportFps);
+              this.syncGroupModifiers(false, animExportFrame / animExportFps, true);
               const hasMore = animExportFrame < animLastFrame;
               animExportFrame += 1;
               return hasMore;
@@ -3986,11 +4044,16 @@ export class GuratEngine {
             }
 
             if (mode === 'timelapse') {
-              const total = timelapseMeshes.length;
+              const total = timelapseEntries.length;
               const revealCount =
                 progress >= 1 ? total : Math.min(total, Math.round(progress * total));
               for (let i = 0; i < total; i++) {
-                timelapseMeshes[i].visible = i < revealCount;
+                const show = i < revealCount;
+                const entry = timelapseEntries[i];
+                entry.mesh.visible = show;
+                if (entry.outlineMesh) {
+                  entry.outlineMesh.visible = show;
+                }
               }
               this.cameraRig.setState({
                 ...prevCamera,
@@ -4146,6 +4209,7 @@ export class GuratEngine {
     this.editingCurveStrokeId = null;
     this.clearCurveHandlesOverlay();
     this.curveDragState = null;
+    this.pendingModifierSnapshots?.clear();
     this.selectedGuideId = null;
     this.selectedCanvasId = null;
     this.clearSelectedLight();
@@ -4305,6 +4369,7 @@ export class GuratEngine {
     this.curveHandleMat?.dispose();
     this.curveHandleActiveMat?.dispose();
     this.curveDragState = null;
+    this.pendingModifierSnapshots?.clear();
     this.fillPreviewGeo?.dispose();
     this.fillPreviewGeo = null;
     if (this.fillPreviewMat) {
@@ -5210,7 +5275,16 @@ export class GuratEngine {
   }
 
   private beginSelectDrag(sample: DrawPointerSample): void {
-    if (this.editingCurveStrokeId != null && this.curveHandleMeshes?.length > 0) {
+    if (this.editingCurveStrokeId != null && !this.isStrokeCurveEditable(this.editingCurveStrokeId)) {
+      this.editingCurveStrokeId = null;
+      this.curveDragState = null;
+      this.clearCurveHandlesOverlay();
+    }
+    if (
+      this.editingCurveStrokeId != null &&
+      this.isStrokeCurveEditable(this.editingCurveStrokeId) &&
+      this.curveHandleMeshes?.length > 0
+    ) {
       const ray = this.sampleToRay(sample.clientX, sample.clientY);
       _raycaster.ray.copy(ray);
       const handleHits = _raycaster.intersectObjects(this.curveHandleMeshes, false);
@@ -5795,6 +5869,7 @@ export class GuratEngine {
     let bestWorldPos: Vec3 | null = null;
     const tmpWorld = new THREE.Vector3();
 
+    const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
     const activeCanvasGroup = canvasId ? this.canvases.getCanvasGroup(canvasId) : undefined;
     if (activeCanvasGroup) activeCanvasGroup.updateMatrixWorld(true);
 
@@ -5803,6 +5878,7 @@ export class GuratEngine {
       if (canvasId !== null && stroke.canvasId !== canvasId) continue;
       const mesh = this.strokeMeshes.get(stroke.id);
       if (!mesh || !mesh.visible) continue;
+      if (!evaluateFrameVisibility(stroke.frameIndex, animConfig, false).editable) continue;
       const eff = this.canvases.evaluateEffectiveRenderState({
         groupId: stroke.groupId,
         canvasId: stroke.canvasId ?? null,
@@ -6632,6 +6708,7 @@ export class GuratEngine {
     id: string,
     forceOutlineRebuild: boolean,
     timeSec?: number,
+    forExport = false,
   ): void {
     const stroke = this.strokes.get(id);
     const mesh = this.strokeMeshes.get(id);
@@ -6689,9 +6766,15 @@ export class GuratEngine {
     }
 
     const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
-    const frameVis = evaluateFrameVisibility(stroke.frameIndex, animConfig, false);
+    const frameVis = evaluateFrameVisibility(stroke.frameIndex, animConfig, forExport);
     if (mod?.outlineEnabled) {
       let outlineMesh = this.outlineMeshes.get(id);
+      if (!mesh.visible) {
+        if (outlineMesh) {
+          outlineMesh.visible = false;
+        }
+        return;
+      }
       const needsGeoRebuild =
         forceOutlineRebuild ||
         !outlineMesh ||
@@ -6774,9 +6857,13 @@ export class GuratEngine {
     }
   }
 
-  private syncGroupModifiers(forceOutlineRebuild = false, timeSec?: number): void {
+  private syncGroupModifiers(
+    forceOutlineRebuild = false,
+    timeSec?: number,
+    forExport = false,
+  ): void {
     for (const id of this.strokeMeshes.keys()) {
-      this.syncModifiersForStroke(id, forceOutlineRebuild, timeSec);
+      this.syncModifiersForStroke(id, forceOutlineRebuild, timeSec, forExport);
     }
     if (this.outlineMeshes) {
       for (const id of Array.from(this.outlineMeshes.keys())) {
@@ -7063,9 +7150,34 @@ export class GuratEngine {
     this.curveHandlesGroup.visible = false;
   }
 
+  private isStrokeCurveEditable(strokeId: string): boolean {
+    const stroke = this.strokes.get(strokeId);
+    if (!stroke || stroke.points.length === 0) return false;
+    const mesh = this.strokeMeshes.get(strokeId);
+    if (!mesh || !mesh.visible) return false;
+    const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
+    if (!evaluateFrameVisibility(stroke.frameIndex, animConfig, false).editable) return false;
+    const eff = this.canvases.evaluateEffectiveRenderState({
+      groupId: stroke.groupId,
+      canvasId: stroke.canvasId ?? null,
+      canvasLayerId: stroke.canvasLayerId ?? null,
+      stage: this.stage,
+      contextFadeEnabled: false,
+    });
+    if (!eff.editable) return false;
+    if (!this.guides.isStrokeAccessibleUnderIsolation(stroke)) return false;
+    return true;
+  }
+
   private updateCurveHandlesOverlay(preserveIndices = false): void {
     if (!this.curveHandlesGroup) return;
     if (!this.editingCurveStrokeId) {
+      this.clearCurveHandlesOverlay();
+      return;
+    }
+    if (!this.isStrokeCurveEditable(this.editingCurveStrokeId)) {
+      this.editingCurveStrokeId = null;
+      this.curveDragState = null;
       this.clearCurveHandlesOverlay();
       return;
     }
@@ -7179,7 +7291,7 @@ export class GuratEngine {
         this.tools.getTool() !== 'select' ||
         sel.length !== 1 ||
         sel[0] !== this.editingCurveStrokeId ||
-        !this.strokes.has(this.editingCurveStrokeId)
+        !this.isStrokeCurveEditable(this.editingCurveStrokeId)
       ) {
         this.editingCurveStrokeId = null;
         this.curveDragState = null;

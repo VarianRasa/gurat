@@ -345,6 +345,7 @@ export function BrushLibraryPopover({
   const idPrefix = useId();
   const popoverRef = useRef<HTMLElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
 
   const [viewMode, setViewMode] = useState<ViewMode>(() => {
     const preset = getBrushPreset(snapshot.brushId);
@@ -370,7 +371,8 @@ export function BrushLibraryPopover({
   }, []);
 
   useEffect(() => {
-    if (openPopover === 'brush') {
+    const isOpen = openPopover === 'brush';
+    if (isOpen && !wasOpenRef.current) {
       const preset = getBrushPreset(snapshot.brushId);
       if (brushRegistry.hasBuiltIn(preset.id) && preset.category !== 'custom') {
         setViewMode('category');
@@ -384,6 +386,7 @@ export function BrushLibraryPopover({
       setVisibleLimit(PAGE_SIZE);
       setImportError(null);
     }
+    wasOpenRef.current = isOpen;
   }, [openPopover, snapshot.brushId]);
 
   useEffect(() => {
@@ -534,7 +537,6 @@ export function BrushLibraryPopover({
   const handleSelectBrush = (preset: BrushPreset) => {
     if (!engine) return;
     engine.setBrush(preset.id);
-    brushRegistry.recordRecent(preset.id);
     if (selectionCount > 0) {
       engine.restyleSelected({
         brushId: preset.id,

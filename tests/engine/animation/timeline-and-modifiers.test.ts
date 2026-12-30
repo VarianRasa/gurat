@@ -519,6 +519,52 @@ describe('StageManager Group Modifiers & GuratSerializer v3 Round-Trip', () => {
     raw.animation = 'invalid';
     expect(deserializeGuratProject(JSON.stringify(raw)).ok).toBe(false);
   });
+
+  it('guards bookmark hingeAngles against prototype-pollution keys on both serialize and deserialize', () => {
+    const project = createDefaultProject('proto-guard', 'Guard Test');
+    const maliciousAngles = Object.create(null) as Record<string, number>;
+    maliciousAngles['canvas-1'] = 45.123456;
+    maliciousAngles['__proto__'] = 1;
+    maliciousAngles['constructor'] = 2;
+    maliciousAngles['prototype'] = 3;
+    project.bookmarks = [
+      {
+        id: 'bm-1',
+        name: 'Shot 1',
+        camera: { target: [0, 0, 0], azimuth: 0, polar: 1, distance: 6, fov: 37.8 },
+        thumbnailDataUrl: null,
+        transitionMs: 600,
+        hingeAngles: maliciousAngles,
+      },
+    ];
+
+    const serialized = JSON.parse(serializeGuratProject(project)) as {
+      bookmarks: Array<{ hingeAngles: Record<string, number> }>;
+    };
+    const serializedAngles = serialized.bookmarks[0].hingeAngles;
+    expect(Object.prototype.hasOwnProperty.call(serializedAngles, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(serializedAngles, 'constructor')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(serializedAngles, 'prototype')).toBe(false);
+    expect(serializedAngles['canvas-1']).toBeCloseTo(45.1235, 4);
+
+    for (const forbidden of ['__proto__', 'constructor', 'prototype']) {
+      const payload = JSON.stringify({
+        ...createDefaultProject('proto-bad', 'Bad'),
+        bookmarks: [
+          {
+            id: 'bm-bad',
+            name: 'Bad Shot',
+            camera: { target: [0, 0, 0], azimuth: 0, polar: 1, distance: 6, fov: 37.8 },
+            thumbnailDataUrl: null,
+            transitionMs: 600,
+            hingeAngles: JSON.parse(`{"${forbidden}": 10}`),
+          },
+        ],
+      });
+      const res = deserializeGuratProject(payload);
+      expect(res.ok).toBe(false);
+    }
+  });
 });
 
 describe('VideoExporter animation mode & GuratEngine API surface', () => {
