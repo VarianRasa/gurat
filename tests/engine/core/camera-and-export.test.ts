@@ -65,7 +65,7 @@ describe('CameraRig', () => {
     expect(state.fov).toBeCloseTo(defaults.fov, 5);
 
     rig.resize(1280, 720);
-    expect(rig.camera.aspect).toBeCloseTo(1280 / 720, 5);
+    expect(rig.perspectiveCamera.aspect).toBeCloseTo(1280 / 720, 5);
   });
 
   it('clamps polar angle away from poles to prevent gimbal flip', () => {
@@ -143,7 +143,7 @@ describe('CameraRig', () => {
       distance: 14,
       fov: 50,
     });
-    expect(rig.camera.fov).toBeCloseTo(50, 5);
+    expect(rig.perspectiveCamera.fov).toBeCloseTo(50, 5);
 
     out.target[0] = 999;
     expect(rig.getTarget().x).toBe(1);

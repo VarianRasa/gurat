@@ -367,6 +367,24 @@ export interface MirrorPlaneConfig {
   rotation: Vec3;
 }
 
+export interface RadialSymmetryConfig {
+  enabled: boolean;
+  axis: 'x' | 'y' | 'z';
+  count: number;
+  origin: Vec3;
+}
+
+export type CameraProjection = 'perspective' | 'orthographic';
+
+export function createDefaultRadialSymmetry(): RadialSymmetryConfig {
+  return {
+    enabled: false,
+    axis: 'y',
+    count: 6,
+    origin: [0, 0, 0],
+  };
+}
+
 export interface CameraState {
   target: Vec3;
   azimuth: number;
@@ -375,7 +393,15 @@ export interface CameraState {
   fov: number;
 }
 
-export type ToolId = 'draw' | 'shape' | 'fill' | 'erase' | 'vacuum' | 'select' | 'liquify';
+export type ToolId =
+  | 'draw'
+  | 'shape'
+  | 'fill'
+  | 'erase'
+  | 'vacuum'
+  | 'select'
+  | 'liquify'
+  | 'eyedropper';
 
 export type ShapeKind = 'line' | 'circle' | 'ellipse';
 
@@ -400,6 +426,7 @@ export interface GuratProject {
   camera: CameraState;
   environment: EnvironmentConfig;
   mirror: MirrorPlaneConfig;
+  radialSymmetry?: RadialSymmetryConfig;
   groups: GroupData[];
   guides: GuideData[];
   canvases: CanvasPlaneData[];

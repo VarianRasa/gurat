@@ -50,7 +50,7 @@ describe('Focal Length (mm) & Interior-Safe Near Plane (CameraRig)', () => {
 
     rig.setFocalLengthMm(120);
     expect(rig.getState().fov).toBeCloseTo(focalLengthMmToFov(120), 4);
-    expect(rig.camera.fov).toBeCloseTo(11.4212, 3);
+    expect(rig.perspectiveCamera.fov).toBeCloseTo(11.4212, 3);
     expect(rig.getFocalLengthMm()).toBeCloseTo(120, 3);
 
     rig.setFocalLengthMm(500);

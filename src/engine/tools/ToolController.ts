@@ -4,12 +4,14 @@ import type { CommandHistory } from '../core/CommandHistory';
 import type {
   FillPolygonData,
   MirrorPlaneConfig,
+  RadialSymmetryConfig,
   ShapeKind,
   StrokeData,
   StrokeMaterialConfig,
   ToolId,
   Vec3,
 } from '../core/types';
+import { createDefaultRadialSymmetry } from '../core/types';
 import {
   computePlaneBasis,
   projectWorldPointsToPlane2D,
@@ -24,7 +26,14 @@ import {
   type LiquifyBrushInput,
 } from './LiquifyMath';
 import {
+  scaleStrokeThickness,
+  simplifyStrokePoints,
+  smoothStrokePoints,
+} from './CurveEditMath';
+import {
+  clampRadialCount,
   createMirroredStroke,
+  createRadialSymmetryStrokes,
   getMirrorPlaneBasis,
   reflectNormalAcrossPlane,
   reflectPointAcrossPlane,
@@ -120,6 +129,41 @@ function cloneMirror(m: MirrorPlaneConfig): MirrorPlaneConfig {
     position: cloneVec3(m.position),
     rotation: cloneVec3(m.rotation),
   };
+}
+
+function cloneRadialSymmetry(r: RadialSymmetryConfig): RadialSymmetryConfig {
+  return {
+    enabled: Boolean(r.enabled),
+    axis: r.axis === 'x' || r.axis === 'y' || r.axis === 'z' ? r.axis : 'y',
+    count: clampRadialCount(r.count),
+    origin: cloneVec3(r.origin),
+  };
+}
+
+function strokesMatchApprox(a: StrokeData, b: StrokeData, epsSq = 1e-8): boolean {
+  if (a.points.length !== b.points.length) return false;
+  for (let i = 0; i < a.points.length; i++) {
+    if (distSqVec3(a.points[i].position, b.points[i].position) > epsSq) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function strokePointsChanged(a: StrokeData, b: StrokeData): boolean {
+  if (a.points.length !== b.points.length) return true;
+  for (let i = 0; i < a.points.length; i++) {
+    const pa = a.points[i].position;
+    const pb = b.points[i].position;
+    if (
+      Math.abs(pa[0] - pb[0]) > CHANGE_EPS ||
+      Math.abs(pa[1] - pb[1]) > CHANGE_EPS ||
+      Math.abs(pa[2] - pb[2]) > CHANGE_EPS
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function cloneStroke(stroke: StrokeData): StrokeData {
@@ -1139,6 +1183,7 @@ export class ToolController {
     position: [0, 0, 0],
     rotation: [0, 0, 0],
   };
+  private radialSymmetry: RadialSymmetryConfig = createDefaultRadialSymmetry();
   private selection: string[] = [];
   private fillSelection: string[] = [];
   private clipboard: StrokeData[] = [];
@@ -1176,6 +1221,14 @@ export class ToolController {
 
   setMirror(mirror: MirrorPlaneConfig): void {
     this.mirror = cloneMirror(mirror);
+  }
+
+  getRadialSymmetry(): RadialSymmetryConfig {
+    return cloneRadialSymmetry(this.radialSymmetry);
+  }
+
+  setRadialSymmetry(config: RadialSymmetryConfig): void {
+    this.radialSymmetry = cloneRadialSymmetry(config);
   }
 
   getSelection(): string[] {
@@ -1354,15 +1407,57 @@ export class ToolController {
     const original = cloneStroke(stroke);
     reserved.add(original.id);
     const created: StrokeData[] = [original];
+    const hasMirror = this.mirror.enabled;
+    const hasRadial =
+      this.radialSymmetry.enabled &&
+      this.radialSymmetry.count >= 3 &&
+      !original.canvasId;
 
-    if (this.mirror.enabled) {
+    const pushUnique = (candidate: StrokeData) => {
+      if (created.some((existing) => strokesMatchApprox(existing, candidate))) {
+        return;
+      }
+      created.push(candidate);
+    };
+
+    let mirrored: StrokeData | null = null;
+    if (hasMirror) {
       const mirrorId = this.allocateId(`${original.id}-mirror`, reserved);
-      created.push(this.createMirroredStrokeRespectingCanvas(original, mirrorId));
+      mirrored = this.createMirroredStrokeRespectingCanvas(original, mirrorId);
+      pushUnique(mirrored);
     }
+
+    if (hasRadial) {
+      const radialPrimary = createRadialSymmetryStrokes(
+        original,
+        this.radialSymmetry,
+        (k) => this.allocateId(`${original.id}-radial-${k}`, reserved),
+      );
+      for (const copy of radialPrimary) {
+        pushUnique(copy);
+      }
+      if (mirrored && !mirrored.canvasId) {
+        const radialMirror = createRadialSymmetryStrokes(
+          mirrored,
+          this.radialSymmetry,
+          (k) => this.allocateId(`${mirrored!.id}-radial-${k}`, reserved),
+        );
+        for (const copy of radialMirror) {
+          pushUnique(copy);
+        }
+      }
+    }
+
+    const label =
+      hasMirror && hasRadial
+        ? 'Draw Stroke (Symmetry)'
+        : hasRadial
+          ? 'Draw Stroke (Radial)'
+          : snapshotsLabelForCount(created.length);
 
     const snapshots = created.map(cloneStroke);
     this.host.history.execute({
-      label: snapshots.length > 1 ? 'Draw Stroke (Mirrored)' : 'Draw Stroke',
+      label,
       execute: () => {
         for (const s of snapshots) {
           this.host.addStroke(cloneStroke(s));
@@ -1966,6 +2061,118 @@ export class ToolController {
       },
     });
 
+    return true;
+  }
+
+  smoothSelectedStrokes(strength = 0.5): boolean {
+    const safeStrength = Number.isFinite(strength) ? Math.max(0.05, Math.min(1, strength)) : 0.5;
+    const iterations = Math.max(1, Math.min(8, Math.round(safeStrength * 4)));
+    const changes: Array<{ before: StrokeData; after: StrokeData }> = [];
+
+    for (const stroke of this.getAccessibleSelectedStrokes()) {
+      if (stroke.points.length <= 2) continue;
+      const before = cloneStroke(stroke);
+      const after = cloneStroke(stroke);
+      after.points = smoothStrokePoints(
+        stroke.points,
+        iterations,
+        safeStrength,
+        Boolean(stroke.canvasId),
+      );
+      if (strokePointsChanged(before, after)) {
+        changes.push({ before, after });
+      }
+    }
+
+    if (changes.length === 0) return false;
+    this.host.history.execute({
+      label: 'Smooth Selected Strokes',
+      execute: () => {
+        for (const c of changes) {
+          this.host.replaceStroke(cloneStroke(c.after));
+        }
+      },
+      undo: () => {
+        for (const c of changes) {
+          this.host.replaceStroke(cloneStroke(c.before));
+        }
+      },
+    });
+    return true;
+  }
+
+  simplifySelectedStrokes(tolerance = 0.02): boolean {
+    const changes: Array<{ before: StrokeData; after: StrokeData }> = [];
+
+    for (const stroke of this.getAccessibleSelectedStrokes()) {
+      if (stroke.points.length <= 2) continue;
+      const before = cloneStroke(stroke);
+      const after = cloneStroke(stroke);
+      after.points = simplifyStrokePoints(stroke.points, tolerance);
+      if (after.points.length !== before.points.length || strokePointsChanged(before, after)) {
+        changes.push({ before, after });
+      }
+    }
+
+    if (changes.length === 0) return false;
+    this.host.history.execute({
+      label: 'Simplify Selected Strokes',
+      execute: () => {
+        for (const c of changes) {
+          this.host.replaceStroke(cloneStroke(c.after));
+        }
+      },
+      undo: () => {
+        for (const c of changes) {
+          this.host.replaceStroke(cloneStroke(c.before));
+        }
+      },
+    });
+    return true;
+  }
+
+  adjustSelectedStrokeThickness(factor: number): boolean {
+    if (!Number.isFinite(factor) || factor <= 0) return false;
+    const changes: Array<{ before: StrokeData; after: StrokeData }> = [];
+
+    for (const stroke of this.getAccessibleSelectedStrokes()) {
+      const before = cloneStroke(stroke);
+      const after = scaleStrokeThickness(stroke, factor);
+      if (Math.abs(after.size - before.size) > CHANGE_EPS) {
+        changes.push({ before, after });
+      }
+    }
+
+    if (changes.length === 0) return false;
+    this.host.history.execute({
+      label: 'Adjust Stroke Thickness',
+      execute: () => {
+        for (const c of changes) {
+          this.host.replaceStroke(cloneStroke(c.after));
+        }
+      },
+      undo: () => {
+        for (const c of changes) {
+          this.host.replaceStroke(cloneStroke(c.before));
+        }
+      },
+    });
+    return true;
+  }
+
+  replaceStrokeWithHistory(before: StrokeData, after: StrokeData, label = 'Edit Curve'): boolean {
+    if (!strokePointsChanged(before, after)) return false;
+    const beforeSnap = cloneStroke(before);
+    const afterSnap = cloneStroke(after);
+    this.host.history.pushExecuted({
+      label,
+      execute: () => {
+        this.host.replaceStroke(cloneStroke(afterSnap));
+      },
+      undo: () => {
+        this.host.replaceStroke(cloneStroke(beforeSnap));
+      },
+    });
     return true;
   }
 
@@ -2793,4 +3000,8 @@ export class ToolController {
     reserved.add(candidate);
     return candidate;
   }
+}
+
+function snapshotsLabelForCount(count: number): string {
+  return count > 1 ? 'Draw Stroke (Mirrored)' : 'Draw Stroke';
 }

@@ -1,7 +1,9 @@
 import * as THREE from 'three';
-import type { MirrorPlaneConfig, StrokeData, Vec3 } from '../core/types';
+import type { MirrorPlaneConfig, RadialSymmetryConfig, StrokeData, Vec3 } from '../core/types';
 
 const MIN_VEC_LEN_SQ = 1e-12;
+const MIN_RADIAL_COUNT = 3;
+const MAX_RADIAL_COUNT = 16;
 
 function getAxisNormal(axis: MirrorPlaneConfig['axis']): THREE.Vector3 {
   if (axis === 'y') return new THREE.Vector3(0, 1, 0);
@@ -74,4 +76,63 @@ export function createMirroredStroke(
       t: pt.t,
     })),
   };
+}
+
+export function clampRadialCount(count: number): number {
+  if (!Number.isFinite(count)) return 6;
+  return Math.max(MIN_RADIAL_COUNT, Math.min(MAX_RADIAL_COUNT, Math.round(count)));
+}
+
+export function createRadialSymmetryStrokes(
+  stroke: StrokeData,
+  config: RadialSymmetryConfig,
+  idFactory?: (copyIndex: number) => string,
+): StrokeData[] {
+  if (!config.enabled || stroke.canvasId) {
+    return [];
+  }
+  if (!Number.isFinite(config.count) || Math.round(config.count) < MIN_RADIAL_COUNT) {
+    return [];
+  }
+
+  const count = clampRadialCount(config.count);
+  const axisVec = getAxisNormal(config.axis);
+  const ox = Number.isFinite(config.origin[0]) ? config.origin[0] : 0;
+  const oy = Number.isFinite(config.origin[1]) ? config.origin[1] : 0;
+  const oz = Number.isFinite(config.origin[2]) ? config.origin[2] : 0;
+
+  const quat = new THREE.Quaternion();
+  const pos = new THREE.Vector3();
+  const norm = new THREE.Vector3();
+  const copies: StrokeData[] = [];
+
+  for (let k = 1; k < count; k++) {
+    const angle = (2 * Math.PI * k) / count;
+    quat.setFromAxisAngle(axisVec, angle);
+    const id = idFactory ? idFactory(k) : `${stroke.id}-radial-${k}`;
+    copies.push({
+      id,
+      groupId: stroke.groupId,
+      guideId: stroke.guideId,
+      brushId: stroke.brushId,
+      size: stroke.size,
+      material: { ...stroke.material },
+      points: stroke.points.map((pt) => {
+        pos.set(pt.position[0] - ox, pt.position[1] - oy, pt.position[2] - oz).applyQuaternion(quat);
+        norm.set(pt.normal[0], pt.normal[1], pt.normal[2]).applyQuaternion(quat);
+        if (norm.lengthSq() > MIN_VEC_LEN_SQ) {
+          norm.normalize();
+        }
+        return {
+          position: [pos.x + ox, pos.y + oy, pos.z + oz],
+          normal: [norm.x, norm.y, norm.z],
+          pressure: pt.pressure,
+          tilt: [pt.tilt[0], pt.tilt[1]],
+          t: pt.t,
+        };
+      }),
+    });
+  }
+
+  return copies;
 }

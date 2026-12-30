@@ -216,7 +216,7 @@ export async function exportSceneToGLB(
 export function exportCanvasToImage(
   renderer: THREE.WebGLRenderer,
   scene: THREE.Scene,
-  camera: THREE.PerspectiveCamera,
+  camera: THREE.Camera,
   opts: ImageExportOptions,
 ): string {
   const prevSize = new THREE.Vector2();

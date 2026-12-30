@@ -39,8 +39,16 @@ import { LightManager } from '../rendering/LightManager';
 import { PostProcessingPipeline } from '../rendering/PostProcessingPipeline';
 import { StageManager } from '../stage/StageManager';
 import { generateShapeStrokePoints } from '../tools/DrawShapeMath';
+import {
+  deformStrokeAroundHandle,
+  sampleCurveControlHandles,
+} from '../tools/CurveEditMath';
 import type { LiquifyMode } from '../tools/LiquifyMath';
-import { createMirroredStroke } from '../tools/MirrorMath';
+import {
+  clampRadialCount,
+  createMirroredStroke,
+  createRadialSymmetryStrokes,
+} from '../tools/MirrorMath';
 import {
   ToolController,
   type RestylePatch,
@@ -59,6 +67,7 @@ import {
 } from './CameraRig';
 import { CommandHistory } from './CommandHistory';
 import { EventBus } from './EventBus';
+import { exportSceneToOBJ } from '../export/ObjExporter';
 import {
   exportCanvasToImage,
   exportSceneToGLB,
@@ -71,7 +80,9 @@ import {
 import {
   createDefaultMaterial,
   createDefaultProject,
+  createDefaultRadialSymmetry,
   type CameraBookmark,
+  type CameraProjection,
   type CanvasPlaneData,
   type CustomBrushDefinition,
   type DefaultPlaneMode,
@@ -84,6 +95,7 @@ import {
   type MirrorPlaneConfig,
   type NavigationMode,
   type PrimitiveKind,
+  type RadialSymmetryConfig,
   type SceneLightData,
   type ShapeKind,
   type StrokeData,
@@ -105,6 +117,10 @@ export interface EngineSnapshot {
   pressureEnabled: boolean;
   material: StrokeMaterialConfig;
   mirror: MirrorPlaneConfig;
+  radialSymmetry: RadialSymmetryConfig;
+  editingCurveStrokeId: string | null;
+  cameraProjection: CameraProjection;
+  snapToEndpoint: boolean;
   groups: GroupData[];
   activeGroupId: string;
   soloGroupId: string | null;
@@ -331,6 +347,10 @@ export function createDefaultEngineSnapshot(): EngineSnapshot {
       position: cloneVec3(project.mirror.position),
       rotation: cloneVec3(project.mirror.rotation),
     },
+    radialSymmetry: createDefaultRadialSymmetry(),
+    editingCurveStrokeId: null,
+    cameraProjection: 'perspective',
+    snapToEndpoint: false,
     groups: project.groups.map((g) => ({ ...g })),
     activeGroupId: project.activeGroupId,
     soloGroupId: null,
@@ -447,6 +467,19 @@ export class GuratEngine {
   private readonly mirrorPreviewMesh: THREE.Mesh;
   private primaryPreviewMat: THREE.Material;
   private mirrorPreviewMat: THREE.Material;
+  private readonly radialPreviewBuffers: DynamicStrokeBuffer[] = [];
+  private readonly radialPreviewMeshes: THREE.Mesh[] = [];
+  private radialPreviewMat: THREE.Material;
+  private readonly radialOverlayGroup = new THREE.Group();
+  private readonly snapIndicatorGeo: THREE.RingGeometry;
+  private readonly snapIndicatorMat: THREE.MeshBasicMaterial;
+  private readonly snapIndicatorMesh: THREE.Mesh;
+  private readonly curveHandlesGroup = new THREE.Group();
+  private readonly curveHandleGeo: THREE.SphereGeometry;
+  private readonly curveHandleMat: THREE.MeshBasicMaterial;
+  private readonly curveHandleActiveMat: THREE.MeshBasicMaterial;
+  private readonly curveHandleMeshes: THREE.Mesh[] = [];
+  private curveHandleIndices: number[] = [];
 
   private fillPreviewGeo: THREE.BufferGeometry | null = null;
   private fillPreviewMat: THREE.Material | null = null;
@@ -503,6 +536,18 @@ export class GuratEngine {
   private transformMode: TransformMode = 'move';
   private showGizmo = false;
   private stylusDetected = false;
+  private previousToolBeforeEyedropper: ToolId | null = null;
+  private editingCurveStrokeId: string | null = null;
+  private snapToEndpoint = false;
+  private curveDragState: {
+    strokeId: string;
+    handleIndex: number;
+    handleMeshIndex: number;
+    beforeStroke: StrokeData;
+    startWorld: THREE.Vector3;
+    planeNormal: THREE.Vector3;
+    canvasInvMatrix: THREE.Matrix4 | null;
+  } | null = null;
 
   private strokeIdSeq = 1;
   private fillIdSeq = 1;
@@ -689,6 +734,38 @@ export class GuratEngine {
       this.material,
       defaultBrush.grainTextureId,
     );
+    this.radialPreviewMat = this.materialFactory.createMaterial(
+      this.material,
+      defaultBrush.grainTextureId,
+    );
+    this.radialOverlayGroup.name = 'gurat-radial-symmetry-overlay';
+    this.radialOverlayGroup.visible = false;
+    this.snapIndicatorGeo = new THREE.RingGeometry(0.08, 0.115, 24);
+    this.snapIndicatorMat = new THREE.MeshBasicMaterial({
+      color: 0x10b981,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.snapIndicatorMesh = new THREE.Mesh(this.snapIndicatorGeo, this.snapIndicatorMat);
+    this.snapIndicatorMesh.name = 'gurat-endpoint-snap-indicator';
+    this.snapIndicatorMesh.visible = false;
+    this.snapIndicatorMesh.renderOrder = 23;
+    this.curveHandlesGroup.name = 'gurat-curve-edit-handles';
+    this.curveHandlesGroup.visible = false;
+    this.curveHandleGeo = new THREE.SphereGeometry(0.06, 12, 10);
+    this.curveHandleMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.curveHandleActiveMat = new THREE.MeshBasicMaterial({
+      color: 0x2563eb,
+      depthTest: false,
+      depthWrite: false,
+    });
     this.primaryPreviewMesh = new THREE.Mesh(this.primaryPreviewBuffer.geometry, this.primaryPreviewMat);
     this.primaryPreviewMesh.visible = false;
     this.primaryPreviewMesh.frustumCulled = false;
@@ -800,6 +877,9 @@ export class GuratEngine {
     this.overlaysRoot.add(
       this.primaryPreviewMesh,
       this.mirrorPreviewMesh,
+      this.radialOverlayGroup,
+      this.snapIndicatorMesh,
+      this.curveHandlesGroup,
       this.fillPreviewMesh,
       this.fillCloseLine,
       this.guidePreviewLine,
@@ -855,6 +935,7 @@ export class GuratEngine {
 
     this.applyEnvironmentToScene();
     this.applyMirrorVisual();
+    this.applyRadialSymmetryVisual();
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver((entries) => {
@@ -881,6 +962,16 @@ export class GuratEngine {
       pressureEnabled: this.pressureEnabled,
       material: { ...this.material },
       mirror: this.tools.getMirror(),
+      radialSymmetry:
+        typeof this.tools.getRadialSymmetry === 'function'
+          ? this.tools.getRadialSymmetry()
+          : createDefaultRadialSymmetry(),
+      editingCurveStrokeId: this.editingCurveStrokeId ?? null,
+      cameraProjection:
+        typeof this.cameraRig?.getProjection === 'function'
+          ? this.cameraRig.getProjection()
+          : 'perspective',
+      snapToEndpoint: Boolean(this.snapToEndpoint),
       groups: this.stage.getGroups(),
       activeGroupId: this.stage.getActiveGroupId(),
       soloGroupId: this.stage.getSoloGroupId(),
@@ -940,11 +1031,19 @@ export class GuratEngine {
   }
 
   setTool(tool: ToolId): void {
+    const prevTool = this.tools.getTool();
+    if (tool === 'eyedropper' && prevTool !== 'eyedropper') {
+      this.previousToolBeforeEyedropper = prevTool;
+    }
     this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
     const committedLiquify = this.finalizeLiquifySession(true);
     this.tools.commitEraseSession();
     this.isDrawingGuide = false;
+    if (tool !== 'select' && this.editingCurveStrokeId != null) {
+      this.editingCurveStrokeId = null;
+      this.clearCurveHandlesOverlay();
+    }
     this.tools.setTool(tool);
     if (tool !== 'liquify' && this.liquifyCursorMesh) {
       this.liquifyCursorMesh.visible = false;
@@ -1051,6 +1150,115 @@ export class GuratEngine {
     this.applyMirrorVisual();
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
+  }
+
+  setRadialSymmetry(patch: Partial<RadialSymmetryConfig>): void {
+    const current = this.tools.getRadialSymmetry();
+    const next: RadialSymmetryConfig = {
+      enabled: patch.enabled ?? current.enabled,
+      axis: patch.axis ?? current.axis,
+      count: clampRadialCount(patch.count ?? current.count),
+      origin: patch.origin ? cloneVec3(patch.origin) : current.origin,
+    };
+    this.tools.setRadialSymmetry(next);
+    this.applyRadialSymmetryVisual();
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  setCameraProjection(mode: CameraProjection): void {
+    if (mode !== 'perspective' && mode !== 'orthographic') return;
+    this.cameraRig.setProjection(mode);
+    this.transformControls.camera = this.cameraRig.camera;
+    this.emitCameraChangeIfNeeded();
+    this.emitToast(mode === 'orthographic' ? 'Orthographic view' : 'Perspective view');
+    this.emitSnapshot();
+  }
+
+  toggleCameraProjection(): void {
+    const next: CameraProjection =
+      this.cameraRig.getProjection() === 'orthographic' ? 'perspective' : 'orthographic';
+    this.setCameraProjection(next);
+  }
+
+  setSnapToEndpoint(enabled: boolean): void {
+    this.snapToEndpoint = Boolean(enabled);
+    if (!this.snapToEndpoint && this.snapIndicatorMesh) {
+      this.snapIndicatorMesh.visible = false;
+    }
+    this.emitSnapshot();
+  }
+
+  pickColorAt(clientX: number, clientY: number): string | null {
+    const ray = this.sampleToRay(clientX, clientY);
+    const strokeHit = this.pickAccessibleStrokeMesh(ray);
+    const fillHit = this.pickAccessibleFillMesh(ray);
+
+    let color: string | null = null;
+    if (strokeHit && (!fillHit || strokeHit.distance <= fillHit.distance)) {
+      const id = strokeHit.object.userData.strokeId as string | undefined;
+      color = id ? (this.strokes.get(id)?.material.color ?? null) : null;
+    } else if (fillHit) {
+      const id = fillHit.object.userData.fillId as string | undefined;
+      color = id ? (this.fills.get(id)?.material.color ?? null) : null;
+    }
+
+    if (!color) return null;
+    this.setMaterialConfig({ color });
+    this.emitToast(`Picked color ${color}`);
+    if (this.tools.getTool() === 'eyedropper') {
+      const prev = this.previousToolBeforeEyedropper ?? 'draw';
+      this.previousToolBeforeEyedropper = null;
+      this.setTool(prev);
+    }
+    return color;
+  }
+
+  smoothSelectedStrokes(strength = 0.5): boolean {
+    const changed = this.tools.smoothSelectedStrokes(strength);
+    if (!changed) return false;
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  simplifySelectedStrokes(tolerance = 0.02): boolean {
+    const changed = this.tools.simplifySelectedStrokes(tolerance);
+    if (!changed) return false;
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  adjustSelectedStrokeThickness(factor: number): boolean {
+    const changed = this.tools.adjustSelectedStrokeThickness(factor);
+    if (!changed) return false;
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  setCurveEditMode(enabled: boolean): void {
+    this.curveDragState = null;
+    if (!enabled) {
+      this.editingCurveStrokeId = null;
+      this.clearCurveHandlesOverlay();
+      this.emitSnapshot();
+      return;
+    }
+    const sel = this.tools.getSelection();
+    if (sel.length !== 1 || !this.strokes.has(sel[0])) {
+      this.editingCurveStrokeId = null;
+      this.clearCurveHandlesOverlay();
+      this.emitSnapshot();
+      return;
+    }
+    this.editingCurveStrokeId = sel[0];
+    this.updateCurveHandlesOverlay();
+    this.emitSnapshot();
   }
 
   setNavigationMode(mode: NavigationMode): void {
@@ -3070,6 +3278,9 @@ export class GuratEngine {
 
   clearSelection(): void {
     this.cancelActiveJoystickTransform();
+    this.curveDragState = null;
+    this.editingCurveStrokeId = null;
+    this.clearCurveHandlesOverlay();
     this.selectedGuideId = null;
     this.selectedCanvasId = null;
     this.clearSelectedLight();
@@ -3173,6 +3384,8 @@ export class GuratEngine {
     let savedSpeed: PlaybackSpeed = 1;
     let wasBookmarksFlying = false;
     let prevVisibilities: Array<{ obj: THREE.Object3D; visible: boolean }> = [];
+    let savedItemVisibilities: Array<{ mesh: THREE.Mesh; visible: boolean }> = [];
+    let timelapseMeshes: THREE.Mesh[] = [];
     let preparedState = false;
     let preparedBookmarks = false;
     let restored = false;
@@ -3185,6 +3398,9 @@ export class GuratEngine {
       if (this.disposed) return;
       for (const entry of prevVisibilities) {
         entry.obj.visible = entry.visible;
+      }
+      for (const entry of savedItemVisibilities) {
+        entry.mesh.visible = entry.visible;
       }
       if (preparedState && prevCamera !== null) {
         this.cameraRig.setState(prevCamera);
@@ -3250,6 +3466,29 @@ export class GuratEngine {
               // Suppress Context Fade across all exported video frames.
               this.syncArtworkRenderStates(true);
 
+              if (opts.mode === 'timelapse') {
+                savedItemVisibilities = [];
+                timelapseMeshes = [];
+                for (const id of this.strokes.keys()) {
+                  const mesh = this.strokeMeshes.get(id);
+                  if (!mesh) continue;
+                  savedItemVisibilities.push({ mesh, visible: mesh.visible });
+                  if (mesh.visible) {
+                    timelapseMeshes.push(mesh);
+                    mesh.visible = false;
+                  }
+                }
+                for (const id of this.fills.keys()) {
+                  const mesh = this.fillMeshes.get(id);
+                  if (!mesh) continue;
+                  savedItemVisibilities.push({ mesh, visible: mesh.visible });
+                  if (mesh.visible) {
+                    timelapseMeshes.push(mesh);
+                    mesh.visible = false;
+                  }
+                }
+              }
+
               if (opts.mode === 'sequence' && savedBookmarks.length >= 2) {
                 this.bookmarks.hydrate(savedBookmarks);
                 this.bookmarks.setSpeed(savedSpeed);
@@ -3274,6 +3513,21 @@ export class GuratEngine {
                 ...prevCamera,
                 target: cloneVec3(prevCamera.target),
                 azimuth: prevCamera.azimuth + progress * Math.PI * 2,
+              });
+              return progress < 1;
+            }
+
+            if (mode === 'timelapse') {
+              const total = timelapseMeshes.length;
+              const revealCount =
+                progress >= 1 ? total : Math.min(total, Math.round(progress * total));
+              for (let i = 0; i < total; i++) {
+                timelapseMeshes[i].visible = i < revealCount;
+              }
+              this.cameraRig.setState({
+                ...prevCamera,
+                target: cloneVec3(prevCamera.target),
+                azimuth: prevCamera.azimuth + progress * (Math.PI * 0.25),
               });
               return progress < 1;
             }
@@ -3313,6 +3567,25 @@ export class GuratEngine {
         this.videoRecordingActive = false;
       }
     });
+  }
+
+  exportOBJ(): string {
+    this.syncArtworkRenderStates(true);
+    try {
+      const groupsWithEffectiveVisibility = this.stage.getGroups().map((group) => ({
+        ...group,
+        visible: this.stage.isGroupVisible(group.id),
+      }));
+      return exportSceneToOBJ(
+        Array.from(this.strokes.values()),
+        groupsWithEffectiveVisibility,
+        (id) => this.strokeMeshes.get(id),
+        Array.from(this.fills.values()),
+        (id) => this.fillMeshes.get(id),
+      );
+    } finally {
+      this.syncArtworkRenderStates(false);
+    }
   }
 
   async exportGLB(): Promise<ArrayBuffer> {
@@ -3375,6 +3648,9 @@ export class GuratEngine {
       camera: this.cameraRig.getState(),
       environment: stageData.environment,
       mirror: this.tools.getMirror(),
+      ...(typeof this.tools.getRadialSymmetry === 'function'
+        ? { radialSymmetry: this.tools.getRadialSymmetry() }
+        : {}),
       groups: stageData.groups,
       guides: guideData.guides,
       canvases: canvasData.canvases,
@@ -3398,6 +3674,9 @@ export class GuratEngine {
     }
     this.tools.commitEraseSession();
     this.isDrawingGuide = false;
+    this.editingCurveStrokeId = null;
+    this.clearCurveHandlesOverlay();
+    this.curveDragState = null;
     this.selectedGuideId = null;
     this.selectedCanvasId = null;
     this.clearSelectedLight();
@@ -3446,6 +3725,7 @@ export class GuratEngine {
     this.cameraRig.setState(project.camera);
     this.emitCameraChangeIfNeeded();
     this.tools.setMirror(project.mirror);
+    this.tools.setRadialSymmetry(project.radialSymmetry ?? createDefaultRadialSymmetry());
 
     for (const stroke of project.strokes) {
       this.addStrokeInternal(cloneStroke(stroke));
@@ -3457,6 +3737,7 @@ export class GuratEngine {
     this.syncStrokeVisibility();
     this.applyEnvironmentToScene();
     this.applyMirrorVisual();
+    this.applyRadialSymmetryVisual();
     this.updateAxisPlaneOverlay();
     this.updateSelectionOverlay();
     this.emitSnapshot();
@@ -3515,6 +3796,29 @@ export class GuratEngine {
 
     this.primaryPreviewBuffer.dispose();
     this.mirrorPreviewBuffer.dispose();
+    if (this.radialPreviewBuffers) {
+      for (const buf of this.radialPreviewBuffers) {
+        buf.dispose();
+      }
+      this.radialPreviewBuffers.length = 0;
+    }
+    if (this.radialPreviewMeshes) {
+      for (const mesh of this.radialPreviewMeshes) {
+        this.overlaysRoot?.remove(mesh);
+      }
+      this.radialPreviewMeshes.length = 0;
+    }
+    if (this.radialPreviewMat) {
+      this.materialFactory.releaseMaterial(this.radialPreviewMat);
+    }
+    this.clearRadialOverlayGeometry();
+    this.snapIndicatorGeo?.dispose();
+    this.snapIndicatorMat?.dispose();
+    this.clearCurveHandlesOverlay();
+    this.curveHandleGeo?.dispose();
+    this.curveHandleMat?.dispose();
+    this.curveHandleActiveMat?.dispose();
+    this.curveDragState = null;
     this.fillPreviewGeo?.dispose();
     this.fillPreviewGeo = null;
     if (this.fillPreviewMat) {
@@ -3594,6 +3898,8 @@ export class GuratEngine {
       this.applyEraseOrVacuum(sample, tool);
     } else if (tool === 'liquify') {
       this.beginLiquifyDraw(sample);
+    } else if (tool === 'eyedropper') {
+      this.pickColorAt(sample.clientX, sample.clientY);
     } else if (tool === 'select') {
       this.beginSelectDrag(sample);
     }
@@ -3757,6 +4063,9 @@ export class GuratEngine {
 
       const strokeId = this.allocateStrokeId('stroke');
       const pressure = this.computePressure(sample, null);
+      const startPos =
+        this.resolveEndpointSnap(canvasHit.localPos, canvasHit.canvasId, null) ??
+        canvasHit.localPos;
       this.activeStroke = {
         id: strokeId,
         groupId: activeGroupId,
@@ -3768,7 +4077,7 @@ export class GuratEngine {
         material: { ...this.material, opacity: this.brushOpacity },
         points: [
           {
-            position: cloneVec3(canvasHit.localPos),
+            position: cloneVec3(startPos),
             normal: [0, 0, 1],
             pressure,
             tilt: [sample.tiltX / 90, sample.tiltY / 90],
@@ -3798,6 +4107,8 @@ export class GuratEngine {
 
     const strokeId = this.allocateStrokeId('stroke');
     const pressure = this.computePressure(sample, null);
+    const startPos =
+      this.resolveEndpointSnap(hit.position, null, null) ?? hit.position;
     this.activeStroke = {
       id: strokeId,
       groupId: activeGroupId,
@@ -3807,7 +4118,7 @@ export class GuratEngine {
       material: { ...this.material, opacity: this.brushOpacity },
       points: [
         {
-          position: cloneVec3(hit.position),
+          position: cloneVec3(startPos),
           normal: cloneVec3(hit.normal),
           pressure,
           tilt: [sample.tiltX / 90, sample.tiltY / 90],
@@ -3829,7 +4140,12 @@ export class GuratEngine {
     if (this.activeStrokeCanvasId !== null) {
       const canvasHit = this.canvases.raycastActiveCanvas(ray);
       if (!canvasHit || canvasHit.canvasId !== this.activeStrokeCanvasId) return;
-      nextPos = canvasHit.localPos;
+      nextPos =
+        this.resolveEndpointSnap(
+          canvasHit.localPos,
+          this.activeStrokeCanvasId,
+          this.activeStroke.id,
+        ) ?? canvasHit.localPos;
       nextNorm = [0, 0, 1];
     } else {
       const hit = this.guides.raycastSurface(
@@ -3840,7 +4156,8 @@ export class GuratEngine {
         this.activeStrokeStartedOnGuideId,
       );
       if (!hit) return;
-      nextPos = hit.position;
+      nextPos =
+        this.resolveEndpointSnap(hit.position, null, this.activeStroke.id) ?? hit.position;
       nextNorm = hit.normal;
     }
 
@@ -3901,8 +4218,11 @@ export class GuratEngine {
       if (!eff.editable) return;
       this.shapeCanvasId = canvasHit.canvasId;
       this.shapeCanvasLayerId = canvasHit.layerId;
+      const snappedStart =
+        this.resolveEndpointSnap(canvasHit.localPos, canvasHit.canvasId, null) ??
+        canvasHit.localPos;
       const localGuideHit: GuideHit = {
-        position: cloneVec3(canvasHit.localPos),
+        position: cloneVec3(snappedStart),
         normal: [0, 0, 1],
         guideId: null,
         clamped: canvasHit.clamped,
@@ -3923,11 +4243,17 @@ export class GuratEngine {
       null,
     );
     if (!hit) return;
+    const snappedWorldStart =
+      this.resolveEndpointSnap(hit.position, null, null) ?? hit.position;
+    const startHit: GuideHit = {
+      ...hit,
+      position: cloneVec3(snappedWorldStart),
+    };
     this.shapeCanvasId = null;
     this.shapeCanvasLayerId = null;
     this.shapePlaneAnchor = shapeAnchor;
-    this.shapeStartHit = hit;
-    this.shapeCurrentHit = hit;
+    this.shapeStartHit = startHit;
+    this.shapeCurrentHit = startHit;
     this.updateShapePreview();
   }
 
@@ -3937,8 +4263,11 @@ export class GuratEngine {
     if (this.shapeCanvasId !== null) {
       const canvasHit = this.canvases.raycastActiveCanvas(ray);
       if (!canvasHit || canvasHit.canvasId !== this.shapeCanvasId) return;
+      const snappedLocal =
+        this.resolveEndpointSnap(canvasHit.localPos, this.shapeCanvasId, null) ??
+        canvasHit.localPos;
       this.shapeCurrentHit = {
-        position: cloneVec3(canvasHit.localPos),
+        position: cloneVec3(snappedLocal),
         normal: [0, 0, 1],
         guideId: null,
         clamped: canvasHit.clamped,
@@ -3954,7 +4283,11 @@ export class GuratEngine {
       this.shapeStartHit.guideId,
     );
     if (!hit) return;
-    this.shapeCurrentHit = hit;
+    const snappedWorld = this.resolveEndpointSnap(hit.position, null, null) ?? hit.position;
+    this.shapeCurrentHit = {
+      ...hit,
+      position: cloneVec3(snappedWorld),
+    };
     this.updateShapePreview();
   }
 
@@ -4382,12 +4715,84 @@ export class GuratEngine {
   }
 
   private beginSelectDrag(sample: DrawPointerSample): void {
+    if (this.editingCurveStrokeId != null && this.curveHandleMeshes?.length > 0) {
+      const ray = this.sampleToRay(sample.clientX, sample.clientY);
+      _raycaster.ray.copy(ray);
+      const handleHits = _raycaster.intersectObjects(this.curveHandleMeshes, false);
+      if (handleHits.length > 0) {
+        const hitMesh = handleHits[0].object as THREE.Mesh;
+        const stroke = this.strokes.get(this.editingCurveStrokeId);
+        const handleMeshIndex = this.curveHandleMeshes.indexOf(hitMesh);
+        const handleIndex =
+          typeof hitMesh.userData.pointIndex === 'number'
+            ? hitMesh.userData.pointIndex
+            : (this.curveHandleIndices[handleMeshIndex] ?? 0);
+        if (stroke && handleMeshIndex >= 0) {
+          let canvasInvMatrix: THREE.Matrix4 | null = null;
+          if (stroke.canvasId) {
+            const grp = this.canvases.getCanvasGroup(stroke.canvasId);
+            if (grp) {
+              grp.updateMatrixWorld(true);
+              if (Math.abs(grp.matrixWorld.determinant()) > 1e-12) {
+                canvasInvMatrix = grp.matrixWorld.clone().invert();
+              }
+            }
+          }
+          const startWorld = hitMesh.getWorldPosition(new THREE.Vector3());
+          this.cameraRig.camera.getWorldDirection(_camDir).normalize();
+          this.curveDragState = {
+            strokeId: stroke.id,
+            handleIndex,
+            handleMeshIndex,
+            beforeStroke: cloneStroke(stroke),
+            startWorld,
+            planeNormal: _camDir.clone().negate(),
+            canvasInvMatrix,
+          };
+          hitMesh.material = this.curveHandleActiveMat;
+          return;
+        }
+      }
+    }
     this.selectDragStartSample = sample;
     this.selectDragMoved = false;
     this.selectDragPoints = [this.toCanvasLocalPoint(sample.clientX, sample.clientY)];
   }
 
   private moveSelectDrag(sample: DrawPointerSample): void {
+    if (this.curveDragState != null) {
+      const drag = this.curveDragState;
+      const ray = this.sampleToRay(sample.clientX, sample.clientY);
+      _plane.setFromNormalAndCoplanarPoint(drag.planeNormal, drag.startWorld);
+      if (!ray.intersectPlane(_plane, _planeHit)) return;
+      const wx = _planeHit.x - drag.startWorld.x;
+      const wy = _planeHit.y - drag.startWorld.y;
+      const wz = _planeHit.z - drag.startWorld.z;
+      let localDelta: Vec3 = [wx, wy, wz];
+      let preserveZ = false;
+      if (drag.canvasInvMatrix) {
+        const e = drag.canvasInvMatrix.elements;
+        localDelta = [
+          e[0] * wx + e[4] * wy + e[8] * wz,
+          e[1] * wx + e[5] * wy + e[9] * wz,
+          0,
+        ];
+        preserveZ = true;
+      }
+      const nextStroke = cloneStroke(drag.beforeStroke);
+      nextStroke.points = deformStrokeAroundHandle(
+        drag.beforeStroke.points,
+        drag.handleIndex,
+        localDelta,
+        0.35,
+        preserveZ,
+      );
+      this.replaceStrokeInternal(nextStroke);
+      this.updateCurveHandlesOverlay(true);
+      this.updateSelectionOverlay();
+      return;
+    }
+
     const start = this.selectDragStartSample;
     if (!start || this.selectDragPoints.length === 0) return;
 
@@ -4419,6 +4824,26 @@ export class GuratEngine {
   }
 
   private endSelectDrag(sample: DrawPointerSample): void {
+    if (this.curveDragState != null) {
+      const drag = this.curveDragState;
+      this.curveDragState = null;
+      const activeMesh = this.curveHandleMeshes[drag.handleMeshIndex];
+      if (activeMesh) {
+        activeMesh.material = this.curveHandleMat;
+      }
+      const currentStroke = this.strokes.get(drag.strokeId);
+      const changed =
+        currentStroke !== undefined &&
+        this.tools.replaceStrokeWithHistory(drag.beforeStroke, currentStroke, 'Edit Curve Handle');
+      this.updateCurveHandlesOverlay();
+      this.updateSelectionOverlay();
+      if (changed) {
+        this.emitSnapshot();
+        this.events.emit('mutated', undefined);
+      }
+      return;
+    }
+
     const start = this.selectDragStartSample;
     const moved = this.selectDragMoved;
     const points = this.selectDragPoints.slice();
@@ -4450,6 +4875,18 @@ export class GuratEngine {
   }
 
   private cancelSelectDrag(): void {
+    if (this.curveDragState != null) {
+      const drag = this.curveDragState;
+      this.curveDragState = null;
+      if (this.strokes.has(drag.strokeId)) {
+        this.replaceStrokeInternal(drag.beforeStroke);
+      }
+      const activeMesh = this.curveHandleMeshes[drag.handleMeshIndex];
+      if (activeMesh) {
+        activeMesh.material = this.curveHandleMat;
+      }
+      this.updateCurveHandlesOverlay();
+    }
     const wasActive = this.selectDragStartSample !== null || this.selectDragMoved;
     this.selectDragStartSample = null;
     this.selectDragMoved = false;
@@ -4784,6 +5221,34 @@ export class GuratEngine {
       this.mirrorPreviewMesh.visible = false;
       this.mirrorPreviewBuffer.reset();
     }
+
+    const radial = this.tools.getRadialSymmetry();
+    if (radial.enabled && radial.count >= 3 && !stroke.canvasId) {
+      const copies = createRadialSymmetryStrokes(previewStroke, radial);
+      this.radialPreviewMat = this.syncMaterialInstance(
+        this.radialPreviewMat,
+        previewStroke.material,
+        preset.grainTextureId,
+        preset.customTipDataUrl,
+        previewHasPointColor,
+      );
+      this.ensureRadialPreviewPool(copies.length);
+      for (let i = 0; i < this.radialPreviewMeshes.length; i++) {
+        if (i < copies.length) {
+          this.radialPreviewMeshes[i].material = this.radialPreviewMat;
+          this.radialPreviewBuffers[i].update(copies[i], preset);
+          this.radialPreviewMeshes[i].visible = true;
+        } else {
+          this.radialPreviewMeshes[i].visible = false;
+          this.radialPreviewBuffers[i].reset();
+        }
+      }
+    } else {
+      for (let i = 0; i < this.radialPreviewMeshes.length; i++) {
+        this.radialPreviewMeshes[i].visible = false;
+        this.radialPreviewBuffers[i].reset();
+      }
+    }
   }
 
   private hideStrokePreviews(): void {
@@ -4791,6 +5256,107 @@ export class GuratEngine {
     this.primaryPreviewBuffer.reset();
     this.mirrorPreviewMesh.visible = false;
     this.mirrorPreviewBuffer.reset();
+    if (this.radialPreviewMeshes) {
+      for (let i = 0; i < this.radialPreviewMeshes.length; i++) {
+        this.radialPreviewMeshes[i].visible = false;
+        this.radialPreviewBuffers[i].reset();
+      }
+    }
+    if (this.snapIndicatorMesh) {
+      this.snapIndicatorMesh.visible = false;
+    }
+  }
+
+  private ensureRadialPreviewPool(count: number): void {
+    while (this.radialPreviewMeshes.length < count) {
+      const buffer = new DynamicStrokeBuffer();
+      const mesh = new THREE.Mesh(buffer.geometry, this.radialPreviewMat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.radialPreviewBuffers.push(buffer);
+      this.radialPreviewMeshes.push(mesh);
+      this.overlaysRoot.add(mesh);
+    }
+  }
+
+  private resolveEndpointSnap(
+    pos: Vec3,
+    canvasId: string | null,
+    excludeStrokeId: string | null,
+  ): Vec3 | null {
+    if (!this.snapToEndpoint) {
+      if (this.snapIndicatorMesh) this.snapIndicatorMesh.visible = false;
+      return null;
+    }
+
+    const threshold = Math.max(0.18, this.brushSize * 2.5);
+    let bestDistSq = threshold * threshold;
+    let bestPos: Vec3 | null = null;
+    let bestWorldPos: Vec3 | null = null;
+    const tmpWorld = new THREE.Vector3();
+
+    const activeCanvasGroup = canvasId ? this.canvases.getCanvasGroup(canvasId) : undefined;
+    if (activeCanvasGroup) activeCanvasGroup.updateMatrixWorld(true);
+
+    for (const stroke of this.strokes.values()) {
+      if (stroke.id === excludeStrokeId || stroke.points.length === 0) continue;
+      if (canvasId !== null && stroke.canvasId !== canvasId) continue;
+      const mesh = this.strokeMeshes.get(stroke.id);
+      if (!mesh || !mesh.visible) continue;
+      const eff = this.canvases.evaluateEffectiveRenderState({
+        groupId: stroke.groupId,
+        canvasId: stroke.canvasId ?? null,
+        canvasLayerId: stroke.canvasLayerId ?? null,
+        stage: this.stage,
+        contextFadeEnabled: false,
+      });
+      if (!eff.editable) continue;
+      if (!this.guides.isStrokeAccessibleUnderIsolation(stroke)) continue;
+
+      const candidateCanvasGroup =
+        canvasId === null && stroke.canvasId
+          ? this.canvases.getCanvasGroup(stroke.canvasId)
+          : undefined;
+      if (candidateCanvasGroup) candidateCanvasGroup.updateMatrixWorld(true);
+
+      const endpoints: Vec3[] =
+        stroke.points.length === 1
+          ? [stroke.points[0].position]
+          : [stroke.points[0].position, stroke.points[stroke.points.length - 1].position];
+
+      for (const ep of endpoints) {
+        let comparePos: Vec3 = ep;
+        let worldPos: Vec3 = ep;
+        if (candidateCanvasGroup) {
+          tmpWorld.set(ep[0], ep[1], ep[2]).applyMatrix4(candidateCanvasGroup.matrixWorld);
+          comparePos = [tmpWorld.x, tmpWorld.y, tmpWorld.z];
+          worldPos = comparePos;
+        } else if (activeCanvasGroup) {
+          tmpWorld.set(ep[0], ep[1], ep[2]).applyMatrix4(activeCanvasGroup.matrixWorld);
+          worldPos = [tmpWorld.x, tmpWorld.y, tmpWorld.z];
+        }
+
+        const dx = comparePos[0] - pos[0];
+        const dy = comparePos[1] - pos[1];
+        const dz = comparePos[2] - pos[2];
+        const dSq = dx * dx + dy * dy + dz * dz;
+        if (dSq <= bestDistSq) {
+          bestDistSq = dSq;
+          bestPos = comparePos;
+          bestWorldPos = worldPos;
+        }
+      }
+    }
+
+    if (bestPos && bestWorldPos) {
+      this.snapIndicatorMesh.position.set(bestWorldPos[0], bestWorldPos[1], bestWorldPos[2]);
+      this.snapIndicatorMesh.quaternion.copy(this.cameraRig.camera.quaternion);
+      this.snapIndicatorMesh.visible = true;
+      return cloneVec3(bestPos);
+    }
+
+    this.snapIndicatorMesh.visible = false;
+    return null;
   }
 
   private updateGuidePreviewLine(): void {
@@ -5664,6 +6230,145 @@ export class GuratEngine {
     this.mirrorGroup.quaternion.copy(_eulerQuat).multiply(_baseQuat);
   }
 
+  private clearRadialOverlayGeometry(): void {
+    if (!this.radialOverlayGroup) return;
+    while (this.radialOverlayGroup.children.length > 0) {
+      const child = this.radialOverlayGroup.children[0];
+      this.radialOverlayGroup.remove(child);
+      if (child instanceof THREE.Line || child instanceof THREE.LineSegments || child instanceof THREE.LineLoop) {
+        child.geometry.dispose();
+        const mat = child.material;
+        if (Array.isArray(mat)) {
+          for (const m of mat) m.dispose();
+        } else {
+          mat.dispose();
+        }
+      }
+    }
+  }
+
+  private applyRadialSymmetryVisual(): void {
+    if (!this.radialOverlayGroup) return;
+    this.clearRadialOverlayGeometry();
+    const radial = this.tools.getRadialSymmetry();
+    if (!radial.enabled || radial.count < 3) {
+      this.radialOverlayGroup.visible = false;
+      return;
+    }
+
+    const radius = 1.6;
+    const segments = 64;
+    const count = clampRadialCount(radial.count);
+    const axis = radial.axis;
+    const [ox, oy, oz] = radial.origin;
+
+    const ringPts: THREE.Vector3[] = [];
+    for (let i = 0; i < segments; i++) {
+      const a = (i / segments) * Math.PI * 2;
+      const c = Math.cos(a) * radius;
+      const s = Math.sin(a) * radius;
+      if (axis === 'x') ringPts.push(new THREE.Vector3(0, c, s));
+      else if (axis === 'z') ringPts.push(new THREE.Vector3(c, s, 0));
+      else ringPts.push(new THREE.Vector3(c, 0, s));
+    }
+
+    const lineMat = new THREE.LineBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+    });
+    const ringGeo = new THREE.BufferGeometry().setFromPoints(ringPts);
+    this.radialOverlayGroup.add(new THREE.LineLoop(ringGeo, lineMat));
+
+    const spokePts: THREE.Vector3[] = [];
+    for (let k = 0; k < count; k++) {
+      const a = (2 * Math.PI * k) / count;
+      const c = Math.cos(a) * radius;
+      const s = Math.sin(a) * radius;
+      spokePts.push(new THREE.Vector3(0, 0, 0));
+      if (axis === 'x') spokePts.push(new THREE.Vector3(0, c, s));
+      else if (axis === 'z') spokePts.push(new THREE.Vector3(c, s, 0));
+      else spokePts.push(new THREE.Vector3(c, 0, s));
+    }
+    const axisExtent = 2.0;
+    if (axis === 'x') {
+      spokePts.push(new THREE.Vector3(-axisExtent, 0, 0), new THREE.Vector3(axisExtent, 0, 0));
+    } else if (axis === 'z') {
+      spokePts.push(new THREE.Vector3(0, 0, -axisExtent), new THREE.Vector3(0, 0, axisExtent));
+    } else {
+      spokePts.push(new THREE.Vector3(0, -axisExtent, 0), new THREE.Vector3(0, axisExtent, 0));
+    }
+    const spokeGeo = new THREE.BufferGeometry().setFromPoints(spokePts);
+    this.radialOverlayGroup.add(new THREE.LineSegments(spokeGeo, lineMat.clone()));
+
+    this.radialOverlayGroup.position.set(ox, oy, oz);
+    this.radialOverlayGroup.visible = true;
+  }
+
+  private clearCurveHandlesOverlay(): void {
+    if (!this.curveHandlesGroup) return;
+    while (this.curveHandlesGroup.children.length > 0) {
+      this.curveHandlesGroup.remove(this.curveHandlesGroup.children[0]);
+    }
+    this.curveHandleMeshes.length = 0;
+    this.curveHandleIndices = [];
+    this.curveHandlesGroup.visible = false;
+  }
+
+  private updateCurveHandlesOverlay(preserveIndices = false): void {
+    if (!this.curveHandlesGroup) return;
+    if (!this.editingCurveStrokeId) {
+      this.clearCurveHandlesOverlay();
+      return;
+    }
+    const stroke = this.strokes.get(this.editingCurveStrokeId);
+    if (!stroke || stroke.points.length === 0) {
+      this.editingCurveStrokeId = null;
+      this.clearCurveHandlesOverlay();
+      return;
+    }
+
+    let canvasMatrix: THREE.Matrix4 | null = null;
+    if (stroke.canvasId) {
+      const grp = this.canvases.getCanvasGroup(stroke.canvasId);
+      if (grp) {
+        grp.updateMatrixWorld(true);
+        canvasMatrix = grp.matrixWorld;
+      }
+    }
+
+    const tmp = new THREE.Vector3();
+    if (preserveIndices && this.curveHandleIndices.length === this.curveHandleMeshes.length) {
+      for (let i = 0; i < this.curveHandleMeshes.length; i++) {
+        const idx = this.curveHandleIndices[i];
+        const pt = stroke.points[idx];
+        if (!pt) continue;
+        tmp.set(pt.position[0], pt.position[1], pt.position[2]);
+        if (canvasMatrix) tmp.applyMatrix4(canvasMatrix);
+        this.curveHandleMeshes[i].position.copy(tmp);
+      }
+      this.curveHandlesGroup.visible = true;
+      return;
+    }
+
+    const handles = sampleCurveControlHandles(stroke.points, 9);
+    this.clearCurveHandlesOverlay();
+    for (let i = 0; i < handles.length; i++) {
+      const h = handles[i];
+      const mesh = new THREE.Mesh(this.curveHandleGeo, this.curveHandleMat);
+      tmp.set(h.position[0], h.position[1], h.position[2]);
+      if (canvasMatrix) tmp.applyMatrix4(canvasMatrix);
+      mesh.position.copy(tmp);
+      mesh.userData.pointIndex = h.pointIndex;
+      mesh.renderOrder = 24;
+      this.curveHandlesGroup.add(mesh);
+      this.curveHandleMeshes.push(mesh);
+      this.curveHandleIndices.push(h.pointIndex);
+    }
+    this.curveHandlesGroup.visible = handles.length > 0;
+  }
+
   private updateSelectionOverlay(): void {
     _box.makeEmpty();
     let hasBounds = false;
@@ -5718,6 +6423,22 @@ export class GuratEngine {
             hasBounds = true;
           }
         }
+      }
+    }
+
+    if (this.editingCurveStrokeId != null) {
+      const sel = this.tools.getSelection();
+      if (
+        this.tools.getTool() !== 'select' ||
+        sel.length !== 1 ||
+        sel[0] !== this.editingCurveStrokeId ||
+        !this.strokes.has(this.editingCurveStrokeId)
+      ) {
+        this.editingCurveStrokeId = null;
+        this.curveDragState = null;
+        this.clearCurveHandlesOverlay();
+      } else {
+        this.updateCurveHandlesOverlay(this.curveDragState != null);
       }
     }
 

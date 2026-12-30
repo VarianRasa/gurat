@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { CameraState, Vec3 } from './types';
+import type { CameraProjection, CameraState, Vec3 } from './types';
 
 export type ViewPreset = 'home' | 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
 export type CameraQuaternion = [number, number, number, number];
@@ -91,7 +91,11 @@ function computeSphericalOffset(azimuth: number, polar: number, distance: number
 }
 
 export class CameraRig {
-  readonly camera: THREE.PerspectiveCamera;
+  readonly perspectiveCamera: THREE.PerspectiveCamera;
+  readonly orthographicCamera: THREE.OrthographicCamera;
+
+  private projection: CameraProjection = 'perspective';
+  private viewportAspect = 16 / 9;
 
   private readonly desiredTarget = new THREE.Vector3(...HOME_TARGET);
   private desiredAzimuth = HOME_AZIMUTH;
@@ -108,8 +112,31 @@ export class CameraRig {
 
   constructor(aspect = 16 / 9) {
     const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
-    this.camera = new THREE.PerspectiveCamera(HOME_FOV, safeAspect, computeNearPlane(HOME_DISTANCE), 500);
+    this.viewportAspect = safeAspect;
+    const initialNear = computeNearPlane(HOME_DISTANCE);
+    this.perspectiveCamera = new THREE.PerspectiveCamera(HOME_FOV, safeAspect, initialNear, 500);
+    this.orthographicCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, initialNear, 500);
     this.syncCamera();
+  }
+
+  get camera(): THREE.PerspectiveCamera | THREE.OrthographicCamera {
+    return this.projection === 'orthographic' ? this.orthographicCamera : this.perspectiveCamera;
+  }
+
+  getProjection(): CameraProjection {
+    return this.projection;
+  }
+
+  setProjection(mode: CameraProjection): void {
+    if (mode !== 'perspective' && mode !== 'orthographic') return;
+    this.projection = mode;
+    this.syncCamera();
+  }
+
+  toggleProjection(): CameraProjection {
+    const next: CameraProjection = this.projection === 'orthographic' ? 'perspective' : 'orthographic';
+    this.setProjection(next);
+    return next;
   }
 
   orbit(dx: number, dy: number): void {
@@ -195,8 +222,10 @@ export class CameraRig {
       return;
     }
     this.viewportHeight = height;
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
+    this.viewportAspect = width / height;
+    this.perspectiveCamera.aspect = this.viewportAspect;
+    this.perspectiveCamera.updateProjectionMatrix();
+    this.syncOrthographicFrustum();
   }
 
   update(dt: number): void {
@@ -254,8 +283,9 @@ export class CameraRig {
     const nextFov = clamp(focalLengthMmToFov(clampedMm), MIN_FOV, MAX_FOV);
     if (nextFov !== this.desiredFov) {
       this.desiredFov = nextFov;
-      this.camera.fov = nextFov;
-      this.camera.updateProjectionMatrix();
+      this.perspectiveCamera.fov = nextFov;
+      this.perspectiveCamera.updateProjectionMatrix();
+      this.syncOrthographicFrustum();
     }
   }
 
@@ -282,8 +312,8 @@ export class CameraRig {
     const nextFov = clamp(finiteOr(state.fov, HOME_FOV), MIN_FOV, MAX_FOV);
     if (nextFov !== this.desiredFov) {
       this.desiredFov = nextFov;
-      this.camera.fov = nextFov;
-      this.camera.updateProjectionMatrix();
+      this.perspectiveCamera.fov = nextFov;
+      this.perspectiveCamera.updateProjectionMatrix();
     }
 
     this.snapCurrentToDesired();
@@ -297,15 +327,34 @@ export class CameraRig {
     this.syncCamera();
   }
 
+  private syncOrthographicFrustum(): void {
+    const halfHeight = this.currentDistance * Math.tan(THREE.MathUtils.degToRad(this.desiredFov * 0.5));
+    const halfWidth = halfHeight * this.viewportAspect;
+    this.orthographicCamera.left = -halfWidth;
+    this.orthographicCamera.right = halfWidth;
+    this.orthographicCamera.top = halfHeight;
+    this.orthographicCamera.bottom = -halfHeight;
+    this.orthographicCamera.near = this.perspectiveCamera.near;
+    this.orthographicCamera.far = this.perspectiveCamera.far;
+    this.orthographicCamera.zoom = 1;
+    this.orthographicCamera.updateProjectionMatrix();
+  }
+
   private syncCamera(): void {
     const nextNear = computeNearPlane(this.currentDistance);
-    if (Math.abs(this.camera.near - nextNear) > NEAR_EPS) {
-      this.camera.near = nextNear;
-      this.camera.updateProjectionMatrix();
+    if (Math.abs(this.perspectiveCamera.near - nextNear) > NEAR_EPS) {
+      this.perspectiveCamera.near = nextNear;
+      this.perspectiveCamera.updateProjectionMatrix();
     }
+    this.syncOrthographicFrustum();
     computeSphericalOffset(this.currentAzimuth, this.currentPolar, this.currentDistance, _offset);
-    this.camera.position.copy(this.currentTarget).add(_offset);
-    this.camera.lookAt(this.currentTarget);
-    this.camera.updateMatrixWorld();
+
+    this.perspectiveCamera.position.copy(this.currentTarget).add(_offset);
+    this.perspectiveCamera.lookAt(this.currentTarget);
+    this.perspectiveCamera.updateMatrixWorld();
+
+    this.orthographicCamera.position.copy(this.perspectiveCamera.position);
+    this.orthographicCamera.quaternion.copy(this.perspectiveCamera.quaternion);
+    this.orthographicCamera.updateMatrixWorld();
   }
 }

@@ -18,6 +18,7 @@ import {
   type MirrorPlaneConfig,
   type PatternType,
   type PrimitiveKind,
+  type RadialSymmetryConfig,
   type SceneLightData,
   type StrokeData,
   type StrokeMaterialConfig,
@@ -433,6 +434,20 @@ export function serializeGuratProject(project: GuratProject): string {
       position: roundVec3(project.mirror.position, defaults.mirror.position),
       rotation: roundVec3(project.mirror.rotation, defaults.mirror.rotation),
     },
+    ...(project.radialSymmetry !== undefined
+      ? {
+          radialSymmetry: {
+            enabled: Boolean(project.radialSymmetry.enabled),
+            axis: VALID_MIRROR_AXES.has(project.radialSymmetry.axis)
+              ? project.radialSymmetry.axis
+              : 'y',
+            count: Number.isFinite(project.radialSymmetry.count)
+              ? Math.max(3, Math.min(16, Math.round(project.radialSymmetry.count)))
+              : 6,
+            origin: roundVec3(project.radialSymmetry.origin, [0, 0, 0]),
+          },
+        }
+      : {}),
     groups: project.groups.map((grp) => ({
       id: grp.id,
       name: grp.name,
@@ -596,6 +611,21 @@ function hydrateMirror(raw: unknown, defaults: MirrorPlaneConfig): MirrorPlaneCo
         : defaults.axis,
     position: parseVec3(raw.position) ?? [...defaults.position],
     rotation: parseVec3(raw.rotation) ?? [...defaults.rotation],
+  };
+}
+
+function hydrateRadialSymmetry(raw: unknown): RadialSymmetryConfig | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : false,
+    axis:
+      typeof raw.axis === 'string' && VALID_MIRROR_AXES.has(raw.axis)
+        ? (raw.axis as RadialSymmetryConfig['axis'])
+        : 'y',
+    count: isFiniteNumber(raw.count)
+      ? Math.max(3, Math.min(16, Math.round(raw.count)))
+      : 6,
+    origin: parseVec3(raw.origin) ?? [0, 0, 0],
   };
 }
 
@@ -1216,6 +1246,9 @@ export function deserializeGuratProject(json: string): DeserializeResult {
     camera: hydrateCamera(parsed.camera, cameraDefaults),
     environment: hydrateEnvironment(parsed.environment, defaults.environment),
     mirror: hydrateMirror(parsed.mirror, defaults.mirror),
+    ...(parsed.radialSymmetry !== undefined && hydrateRadialSymmetry(parsed.radialSymmetry)
+      ? { radialSymmetry: hydrateRadialSymmetry(parsed.radialSymmetry)! }
+      : {}),
     groups,
     guides,
     canvases,

@@ -1,4 +1,4 @@
-export type VideoExportMode = 'turntable' | 'sequence';
+export type VideoExportMode = 'turntable' | 'sequence' | 'timelapse';
 
 export interface VideoExportOptions {
   mode: VideoExportMode;
@@ -276,7 +276,7 @@ export function recordCanvasVideo(
 
       const reachedEnd =
         !keepGoing ||
-        (opts.mode === 'turntable' && frameIndex >= totalFrames) ||
+        ((opts.mode === 'turntable' || opts.mode === 'timelapse') && frameIndex >= totalFrames) ||
         (opts.mode === 'sequence' && frameIndex >= maxSequenceFrames);
 
       try {
