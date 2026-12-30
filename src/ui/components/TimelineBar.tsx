@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -27,38 +27,40 @@ export function TimelineBar() {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
   const timelineOpen = useGuratStore((s) => s.timelineOpen);
+  const timelineOnionOpen = useGuratStore((s) => s.timelineOnionOpen);
   const stageOpen = useGuratStore((s) => s.stageOpen);
   const canvasesRailOpen = useGuratStore((s) => s.canvasesRailOpen);
+  const openPopover = useGuratStore((s) => s.openPopover);
   const handedness = useGuratStore((s) => s.handedness);
   const setTimelineOpen = useGuratStore((s) => s.setTimelineOpen);
+  const setTimelineOnionOpen = useGuratStore((s) => s.setTimelineOnionOpen);
 
   const isLeftHanded = handedness === 'left';
   const idPrefix = useId();
-  const [onionPopoverOpen, setOnionPopoverOpen] = useState(false);
-  const onionWrapRef = useRef<HTMLDivElement | null>(null);
+  const timelineCardRef = useRef<HTMLDivElement | null>(null);
   const activeFrameBtnRef = useRef<HTMLButtonElement | null>(null);
 
   const { animation, isPlayingAnimation, populatedFrames } = snapshot;
 
   useEffect(() => {
-    if (!timelineOpen) {
-      setOnionPopoverOpen(false);
+    if (!timelineOpen && timelineOnionOpen) {
+      setTimelineOnionOpen(false);
     }
-  }, [timelineOpen]);
+  }, [timelineOpen, timelineOnionOpen, setTimelineOnionOpen]);
 
   useEffect(() => {
-    if (!onionPopoverOpen) return;
+    if (!timelineOnionOpen) return;
     const onPointerDown = (e: PointerEvent) => {
-      const container = onionWrapRef.current;
+      const container = timelineCardRef.current;
       if (container && !container.contains(e.target as Node)) {
-        setOnionPopoverOpen(false);
+        setTimelineOnionOpen(false);
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [onionPopoverOpen]);
+  }, [timelineOnionOpen, setTimelineOnionOpen]);
 
   useEffect(() => {
     if (!timelineOpen) return;
@@ -70,7 +72,8 @@ export function TimelineBar() {
 
   if (!timelineOpen) return null;
 
-  const hideOnMobileDrawer = stageOpen || canvasesRailOpen ? 'max-md:hidden' : '';
+  const hideOnMobileDrawer =
+    stageOpen || canvasesRailOpen || openPopover !== 'none' ? 'max-md:hidden' : '';
   const sideClass = isLeftHanded
     ? 'left-3 right-3 sm:left-[168px] sm:right-4'
     : 'left-3 right-3 sm:left-4 sm:right-[168px]';
@@ -85,7 +88,121 @@ export function TimelineBar() {
       aria-label="Animation Timeline"
       className={`pointer-events-none fixed bottom-4 z-20 flex justify-center ${sideClass} ${hideOnMobileDrawer}`}
     >
-      <div className="studio-popover studio-drawer-panel pointer-events-auto relative flex w-full max-w-[1160px] flex-wrap items-center gap-1.5 rounded-[22px] px-2.5 py-1.5 lg:flex-nowrap">
+      <div
+        ref={timelineCardRef}
+        className="studio-popover studio-drawer-panel pointer-events-auto relative flex w-full max-w-[1160px] flex-col rounded-[22px] px-2.5 py-1.5"
+      >
+        {timelineOnionOpen ? (
+          <div
+            role="dialog"
+            aria-label="Onion skin settings"
+            className="mb-1.5 flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-[var(--studio-divider)] px-1 pb-2 pt-0.5 sm:flex-nowrap"
+          >
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="text-[12px] font-semibold tracking-tight">Onion Skin</span>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Enable onion skin"
+                aria-checked={animation.onionSkinEnabled}
+                onClick={() =>
+                  engine?.setOnionSkin({ onionSkinEnabled: !animation.onionSkinEnabled })
+                }
+                className={`relative inline-flex h-10 w-12 shrink-0 cursor-pointer items-center rounded-full px-1 transition-colors focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)] ${
+                  animation.onionSkinEnabled
+                    ? 'bg-[var(--studio-active-bg)]'
+                    : 'bg-[var(--studio-track)]'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-5 w-5 rounded-full shadow-sm transition-transform ${
+                    animation.onionSkinEnabled
+                      ? 'translate-x-5 bg-[var(--studio-active-fg)]'
+                      : 'translate-x-0 border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)]'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex min-w-[120px] flex-1 items-center gap-2">
+              <label
+                htmlFor={`${idPrefix}-onion-before`}
+                className="shrink-0 whitespace-nowrap text-[11px] font-semibold text-[var(--studio-axis-y)]"
+              >
+                Before (Green)
+              </label>
+              <input
+                id={`${idPrefix}-onion-before`}
+                type="range"
+                aria-label="Onion skin before frames"
+                min={MIN_ONION_SKIN_FRAMES}
+                max={MAX_ONION_SKIN_FRAMES}
+                step={1}
+                value={animation.onionSkinBefore}
+                onChange={(e) =>
+                  engine?.setOnionSkin({ onionSkinBefore: Number(e.target.value) })
+                }
+                className="studio-slider min-w-0 flex-1"
+              />
+              <span className="w-4 shrink-0 text-right text-[11px] font-semibold tabular-nums text-[var(--studio-fg-muted)]">
+                {animation.onionSkinBefore}
+              </span>
+            </div>
+
+            <div className="flex min-w-[120px] flex-1 items-center gap-2">
+              <label
+                htmlFor={`${idPrefix}-onion-after`}
+                className="shrink-0 whitespace-nowrap text-[11px] font-semibold text-[var(--studio-axis-z)]"
+              >
+                After (Blue)
+              </label>
+              <input
+                id={`${idPrefix}-onion-after`}
+                type="range"
+                aria-label="Onion skin after frames"
+                min={MIN_ONION_SKIN_FRAMES}
+                max={MAX_ONION_SKIN_FRAMES}
+                step={1}
+                value={animation.onionSkinAfter}
+                onChange={(e) =>
+                  engine?.setOnionSkin({ onionSkinAfter: Number(e.target.value) })
+                }
+                className="studio-slider min-w-0 flex-1"
+              />
+              <span className="w-4 shrink-0 text-right text-[11px] font-semibold tabular-nums text-[var(--studio-fg-muted)]">
+                {animation.onionSkinAfter}
+              </span>
+            </div>
+
+            <div className="flex min-w-[120px] flex-1 items-center gap-2">
+              <label
+                htmlFor={`${idPrefix}-onion-opacity`}
+                className="shrink-0 whitespace-nowrap text-[11px] font-medium"
+              >
+                Opacity
+              </label>
+              <input
+                id={`${idPrefix}-onion-opacity`}
+                type="range"
+                aria-label="Onion skin opacity"
+                min={MIN_ONION_SKIN_OPACITY}
+                max={MAX_ONION_SKIN_OPACITY}
+                step={0.05}
+                value={animation.onionSkinOpacity}
+                onChange={(e) =>
+                  engine?.setOnionSkin({ onionSkinOpacity: Number(e.target.value) })
+                }
+                className="studio-slider min-w-0 flex-1"
+              />
+              <span className="w-8 shrink-0 text-right text-[11px] font-semibold tabular-nums text-[var(--studio-fg-muted)]">
+                {Math.round(animation.onionSkinOpacity * 100)}%
+              </span>
+            </div>
+          </div>
+        ) : null}
+
+        <div className="flex w-full flex-wrap items-center gap-1.5 lg:flex-nowrap">
         {/* Mode toggle + Playback transport + Counter */}
         <div className="flex shrink-0 items-center gap-1">
           <button
@@ -296,8 +413,8 @@ export function TimelineBar() {
             })}
           </div>
 
-          {/* Onion Skin toggle + unclipped floating settings popover */}
-          <div ref={onionWrapRef} className="relative flex items-center gap-0.5">
+          {/* Onion Skin toggle + inline settings drawer trigger */}
+          <div className="relative flex items-center gap-0.5">
             <button
               type="button"
               onClick={() =>
@@ -314,132 +431,17 @@ export function TimelineBar() {
             </button>
             <button
               type="button"
-              onClick={() => setOnionPopoverOpen((prev) => !prev)}
+              onClick={() => setTimelineOnionOpen(!timelineOnionOpen)}
               aria-label="Onion skin settings"
-              aria-expanded={onionPopoverOpen}
+              aria-expanded={timelineOnionOpen}
               aria-haspopup="dialog"
               title="Configure Onion Skin range and opacity"
               className={`studio-btn h-10 w-10 shrink-0 ${
-                onionPopoverOpen ? 'studio-btn-active' : ''
+                timelineOnionOpen ? 'studio-btn-active' : ''
               }`}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" strokeWidth={1.75} />
             </button>
-
-            {onionPopoverOpen ? (
-              <div
-                role="dialog"
-                aria-label="Onion skin settings"
-                className={`studio-popover absolute bottom-full z-50 mb-2.5 flex w-[236px] flex-col gap-3 rounded-2xl p-3.5 ${
-                  isLeftHanded ? 'left-0 sm:left-auto sm:right-0' : 'right-0'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-semibold tracking-tight">Onion Skin</span>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-label="Enable onion skin"
-                    aria-checked={animation.onionSkinEnabled}
-                    onClick={() =>
-                      engine?.setOnionSkin({ onionSkinEnabled: !animation.onionSkinEnabled })
-                    }
-                    className={`relative inline-flex h-10 w-12 shrink-0 cursor-pointer items-center rounded-full px-1 transition-colors focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)] ${
-                      animation.onionSkinEnabled
-                        ? 'bg-[var(--studio-active-bg)]'
-                        : 'bg-[var(--studio-track)]'
-                    }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={`h-5 w-5 rounded-full shadow-sm transition-transform ${
-                        animation.onionSkinEnabled
-                          ? 'translate-x-5 bg-[var(--studio-active-fg)]'
-                          : 'translate-x-0 border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)]'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <label
-                      htmlFor={`${idPrefix}-onion-before`}
-                      className="font-semibold text-[var(--studio-axis-y)]"
-                    >
-                      Before (Green)
-                    </label>
-                    <span className="font-semibold tabular-nums text-[var(--studio-fg-muted)]">
-                      {animation.onionSkinBefore}
-                    </span>
-                  </div>
-                  <input
-                    id={`${idPrefix}-onion-before`}
-                    type="range"
-                    aria-label="Onion skin before frames"
-                    min={MIN_ONION_SKIN_FRAMES}
-                    max={MAX_ONION_SKIN_FRAMES}
-                    step={1}
-                    value={animation.onionSkinBefore}
-                    onChange={(e) =>
-                      engine?.setOnionSkin({ onionSkinBefore: Number(e.target.value) })
-                    }
-                    className="studio-slider w-full"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <label
-                      htmlFor={`${idPrefix}-onion-after`}
-                      className="font-semibold text-[var(--studio-axis-z)]"
-                    >
-                      After (Blue)
-                    </label>
-                    <span className="font-semibold tabular-nums text-[var(--studio-fg-muted)]">
-                      {animation.onionSkinAfter}
-                    </span>
-                  </div>
-                  <input
-                    id={`${idPrefix}-onion-after`}
-                    type="range"
-                    aria-label="Onion skin after frames"
-                    min={MIN_ONION_SKIN_FRAMES}
-                    max={MAX_ONION_SKIN_FRAMES}
-                    step={1}
-                    value={animation.onionSkinAfter}
-                    onChange={(e) =>
-                      engine?.setOnionSkin({ onionSkinAfter: Number(e.target.value) })
-                    }
-                    className="studio-slider w-full"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <label htmlFor={`${idPrefix}-onion-opacity`} className="font-medium">
-                      Opacity
-                    </label>
-                    <span className="font-semibold tabular-nums text-[var(--studio-fg-muted)]">
-                      {Math.round(animation.onionSkinOpacity * 100)}%
-                    </span>
-                  </div>
-                  <input
-                    id={`${idPrefix}-onion-opacity`}
-                    type="range"
-                    aria-label="Onion skin opacity"
-                    min={MIN_ONION_SKIN_OPACITY}
-                    max={MAX_ONION_SKIN_OPACITY}
-                    step={0.05}
-                    value={animation.onionSkinOpacity}
-                    onChange={(e) =>
-                      engine?.setOnionSkin({ onionSkinOpacity: Number(e.target.value) })
-                    }
-                    className="studio-slider w-full"
-                  />
-                </div>
-              </div>
-            ) : null}
           </div>
 
           <button
@@ -451,6 +453,7 @@ export function TimelineBar() {
           >
             <X className="h-4 w-4" strokeWidth={1.75} />
           </button>
+        </div>
         </div>
       </div>
     </section>

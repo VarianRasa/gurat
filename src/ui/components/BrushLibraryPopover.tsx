@@ -789,7 +789,7 @@ export function BrushLibraryPopover({
       <div
         role="tablist"
         aria-label="Brush views"
-        className="mx-3 mb-1.5 grid grid-cols-4 gap-1 rounded-xl bg-[var(--studio-surface-subtle)] p-1"
+        className="studio-scrollbar mx-3 mb-1.5 flex items-center gap-1 overflow-x-auto rounded-xl bg-[var(--studio-surface-subtle)] p-1 sm:grid sm:grid-cols-4 sm:overflow-visible"
       >
         {(
           [
@@ -807,18 +807,18 @@ export function BrushLibraryPopover({
               role="tab"
               aria-selected={active}
               onClick={() => handleSwitchView(tab.id)}
-              className={`flex min-h-10 items-center justify-center gap-1 rounded-lg px-1 text-[10.5px] font-medium leading-tight tracking-tight transition-colors ${
+              className={`flex min-h-10 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 text-[10.5px] font-medium leading-tight tracking-tight transition-colors sm:shrink sm:px-1 ${
                 active
                   ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)] shadow-xs'
                   : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
               }`}
             >
               {tab.icon === 'star' ? (
-                <Star className="h-3 w-3 shrink-0" strokeWidth={1.9} aria-hidden="true" />
+                <Star className="hidden h-3 w-3 shrink-0 sm:inline-block" strokeWidth={1.9} aria-hidden="true" />
               ) : tab.icon === 'clock' ? (
-                <Clock className="h-3 w-3 shrink-0" strokeWidth={1.9} aria-hidden="true" />
+                <Clock className="hidden h-3 w-3 shrink-0 sm:inline-block" strokeWidth={1.9} aria-hidden="true" />
               ) : null}
-              <span className="truncate">{tab.label}</span>
+              <span>{tab.label}</span>
               {tab.count !== null && tab.count > 0 ? (
                 <span
                   className={`inline-flex min-w-[16px] shrink-0 items-center justify-center rounded-full px-1 text-[10px] tabular-nums ${

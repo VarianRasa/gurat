@@ -83,6 +83,7 @@ export function BottomContextDock() {
   const stageOpen = useGuratStore((s) => s.stageOpen);
   const canvasesRailOpen = useGuratStore((s) => s.canvasesRailOpen);
   const timelineOpen = useGuratStore((s) => s.timelineOpen);
+  const timelineOnionOpen = useGuratStore((s) => s.timelineOnionOpen);
   const transformPadMode = useGuratStore((s) => s.transformPadMode);
   const setTransformPadMode = useGuratStore((s) => s.setTransformPadMode);
 
@@ -96,7 +97,11 @@ export function BottomContextDock() {
   const isLiquifyTool = snapshot.activeTool === 'liquify';
   const showContextualBar = hasSelection || isLiquifyTool;
   const hideOnMobileDrawer = stageOpen || canvasesRailOpen ? 'max-md:hidden' : '';
-  const bottomOffsetClass = timelineOpen ? 'bottom-[172px] sm:bottom-[132px] lg:bottom-[84px]' : 'bottom-4';
+  const bottomOffsetClass = timelineOpen
+    ? timelineOnionOpen
+      ? 'bottom-[260px] sm:bottom-[204px] lg:bottom-[152px]'
+      : 'bottom-[172px] sm:bottom-[132px] lg:bottom-[84px]'
+    : 'bottom-4';
 
   const padRef = useRef<HTMLDivElement | null>(null);
   const puckRef = useRef<HTMLDivElement | null>(null);

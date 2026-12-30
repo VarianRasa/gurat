@@ -96,6 +96,7 @@ export interface GuratStoreState {
   canvasesRailOpen: boolean;
   bookmarksOpen: boolean;
   timelineOpen: boolean;
+  timelineOnionOpen: boolean;
   layersCanvasId: string | null;
   toastMessage: string | null;
   transformPadMode: TransformPadMode;
@@ -122,6 +123,7 @@ export interface GuratStoreState {
   toggleBookmarks(): void;
   setTimelineOpen(open: boolean): void;
   toggleTimeline(): void;
+  setTimelineOnionOpen(open: boolean): void;
   setLayersCanvasId(id: string | null): void;
   showToast(msg: string): void;
   clearToast(): void;
@@ -194,6 +196,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   canvasesRailOpen: false,
   bookmarksOpen: false,
   timelineOpen: false,
+  timelineOnionOpen: false,
   layersCanvasId: null,
   toastMessage: null,
   transformPadMode: 'joystick',
@@ -299,7 +302,11 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   },
 
   setBookmarksOpen(bookmarksOpen) {
-    set(bookmarksOpen ? { bookmarksOpen: true, timelineOpen: false } : { bookmarksOpen: false });
+    set(
+      bookmarksOpen
+        ? { bookmarksOpen: true, timelineOpen: false, timelineOnionOpen: false }
+        : { bookmarksOpen: false },
+    );
   },
 
   toggleBookmarks() {
@@ -307,11 +314,19 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   },
 
   setTimelineOpen(timelineOpen) {
-    set(timelineOpen ? { timelineOpen: true, bookmarksOpen: false } : { timelineOpen: false });
+    set(
+      timelineOpen
+        ? { timelineOpen: true, bookmarksOpen: false }
+        : { timelineOpen: false, timelineOnionOpen: false },
+    );
   },
 
   toggleTimeline() {
     get().setTimelineOpen(!get().timelineOpen);
+  },
+
+  setTimelineOnionOpen(timelineOnionOpen) {
+    set({ timelineOnionOpen });
   },
 
   setLayersCanvasId(layersCanvasId) {

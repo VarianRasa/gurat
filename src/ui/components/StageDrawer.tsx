@@ -42,6 +42,7 @@ export function StageDrawer() {
   const stageOpen = useGuratStore((s) => s.stageOpen);
   const stageTab = useGuratStore((s) => s.stageTab);
   const timelineOpen = useGuratStore((s) => s.timelineOpen);
+  const timelineOnionOpen = useGuratStore((s) => s.timelineOnionOpen);
   const theme = useGuratStore((s) => s.theme);
   const handedness = useGuratStore((s) => s.handedness);
   const setStageOpen = useGuratStore((s) => s.setStageOpen);
@@ -252,9 +253,13 @@ export function StageDrawer() {
       } ${
         hasContextualDock
           ? timelineOpen
-            ? 'md:bottom-[276px] md:max-h-[calc(100vh-276px)]'
+            ? timelineOnionOpen
+              ? 'md:bottom-[340px] md:max-h-[calc(100vh-340px)]'
+              : 'md:bottom-[276px] md:max-h-[calc(100vh-276px)]'
             : 'md:bottom-[204px] md:max-h-[calc(100vh-204px)]'
-          : 'md:bottom-[124px] md:max-h-[calc(100vh-124px)]'
+          : timelineOpen && timelineOnionOpen
+            ? 'md:bottom-[164px] md:max-h-[calc(100vh-164px)]'
+            : 'md:bottom-[124px] md:max-h-[calc(100vh-124px)]'
       }`}
     >
       {/* Header with all 3 Stage tabs: Groups | Resources | Back */}
