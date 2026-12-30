@@ -45,6 +45,11 @@ import {
   type TransformMode,
 } from '../tools/ToolController';
 import {
+  isWorldPolylineInMarquee,
+  type SelectionMarqueeOverlay,
+  type SelectMarqueeMode,
+} from '../tools/SelectionMarquee';
+import {
   CameraRig,
   fovToFocalLengthMm,
   type CameraQuaternion,
@@ -124,6 +129,7 @@ export interface EngineSnapshot {
   isDrawingGuide: boolean;
   selectedStrokeIds: string[];
   selectedGuideId: string | null;
+  selectDragMode: SelectMarqueeMode;
   transformMode: TransformMode;
   showGizmo: boolean;
   clipboardCount: number;
@@ -142,6 +148,7 @@ export type GuratEngineEvents = {
   mutated: undefined;
   toast: { message: string };
   cameraChange: CameraQuaternion;
+  selectionMarquee: SelectionMarqueeOverlay | null;
 };
 
 interface SelectionSnapshot {
@@ -347,6 +354,7 @@ export function createDefaultEngineSnapshot(): EngineSnapshot {
     isDrawingGuide: false,
     selectedStrokeIds: [],
     selectedGuideId: null,
+    selectDragMode: 'lasso',
     transformMode: 'move',
     showGizmo: false,
     clipboardCount: 0,
@@ -475,6 +483,10 @@ export class GuratEngine {
   private liquifyMode: LiquifyMode = DEFAULT_LIQUIFY_MODE;
   private liquifyRadius = DEFAULT_LIQUIFY_RADIUS;
   private liquifyStrength = DEFAULT_LIQUIFY_STRENGTH;
+  private selectDragMode: SelectMarqueeMode = 'lasso';
+  private selectDragStartSample: DrawPointerSample | null = null;
+  private selectDragPoints: Array<[number, number]> = [];
+  private selectDragMoved = false;
   private liquifyActive = false;
   private liquifyLastPoint: Vec3 | null = null;
   private liquifyPlaneAnchor = new THREE.Vector3();
@@ -875,6 +887,7 @@ export class GuratEngine {
       isDrawingGuide: this.isDrawingGuide,
       selectedStrokeIds: this.tools.getSelection(),
       selectedGuideId: this.selectedGuideId,
+      selectDragMode: this.selectDragMode,
       transformMode: this.transformMode,
       showGizmo: this.showGizmo,
       clipboardCount: this.tools.getClipboardCount(),
@@ -929,6 +942,14 @@ export class GuratEngine {
   setLiquifyStrength(strength: number): void {
     if (!Number.isFinite(strength)) return;
     this.liquifyStrength = clamp(strength, MIN_LIQUIFY_STRENGTH, MAX_LIQUIFY_STRENGTH);
+    this.emitSnapshot();
+  }
+
+  setSelectDragMode(mode: SelectMarqueeMode): void {
+    if (mode !== 'lasso' && mode !== 'box') return;
+    if (this.selectDragMode === mode) return;
+    this.cancelSelectDrag();
+    this.selectDragMode = mode;
     this.emitSnapshot();
   }
 
@@ -3506,7 +3527,7 @@ export class GuratEngine {
     } else if (tool === 'liquify') {
       this.beginLiquifyDraw(sample);
     } else if (tool === 'select') {
-      this.handleSelectAt(sample);
+      this.beginSelectDrag(sample);
     }
   }
 
@@ -3529,6 +3550,8 @@ export class GuratEngine {
       this.applyEraseOrVacuum(sample, tool);
     } else if (tool === 'liquify') {
       this.moveLiquifyDraw(sample);
+    } else if (tool === 'select') {
+      this.moveSelectDrag(sample);
     }
   }
 
@@ -3558,6 +3581,8 @@ export class GuratEngine {
         this.emitSnapshot();
         this.events.emit('mutated', undefined);
       }
+    } else if (tool === 'select') {
+      this.endSelectDrag(sample);
     }
   }
 
@@ -4276,6 +4301,209 @@ export class GuratEngine {
     return fallback ? { worldPt: fallback.position, hitStroke: null } : null;
   }
 
+  private toCanvasLocalPoint(clientX: number, clientY: number): [number, number] {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    return [clientX - rect.left, clientY - rect.top];
+  }
+
+  private beginSelectDrag(sample: DrawPointerSample): void {
+    this.selectDragStartSample = sample;
+    this.selectDragMoved = false;
+    this.selectDragPoints = [this.toCanvasLocalPoint(sample.clientX, sample.clientY)];
+  }
+
+  private moveSelectDrag(sample: DrawPointerSample): void {
+    const start = this.selectDragStartSample;
+    if (!start || this.selectDragPoints.length === 0) return;
+
+    const pt = this.toCanvasLocalPoint(sample.clientX, sample.clientY);
+    const origin = this.selectDragPoints[0];
+    if (!this.selectDragMoved) {
+      if (Math.hypot(pt[0] - origin[0], pt[1] - origin[1]) < 5) {
+        return;
+      }
+      this.selectDragMoved = true;
+    }
+
+    if (this.selectDragMode === 'box') {
+      this.selectDragPoints = [origin, pt];
+    } else {
+      const last = this.selectDragPoints[this.selectDragPoints.length - 1];
+      if (
+        Math.hypot(pt[0] - last[0], pt[1] - last[1]) >= 4 &&
+        this.selectDragPoints.length < 512
+      ) {
+        this.selectDragPoints.push(pt);
+      }
+    }
+
+    this.events.emit('selectionMarquee', {
+      mode: this.selectDragMode,
+      points: this.selectDragPoints.slice(),
+    });
+  }
+
+  private endSelectDrag(sample: DrawPointerSample): void {
+    const start = this.selectDragStartSample;
+    const moved = this.selectDragMoved;
+    const points = this.selectDragPoints.slice();
+    const mode = this.selectDragMode;
+
+    this.selectDragStartSample = null;
+    this.selectDragMoved = false;
+    this.selectDragPoints = [];
+    this.events.emit('selectionMarquee', null);
+
+    if (!start) return;
+    if (!moved) {
+      this.handleSelectAt(sample);
+      return;
+    }
+
+    // Ensure box mode captures exact release coordinate
+    const finalPt = this.toCanvasLocalPoint(sample.clientX, sample.clientY);
+    if (mode === 'box' && points.length >= 1) {
+      points[1] = finalPt;
+    } else if (mode === 'lasso' && points.length >= 2) {
+      const last = points[points.length - 1];
+      if (Math.hypot(finalPt[0] - last[0], finalPt[1] - last[1]) >= 2) {
+        points.push(finalPt);
+      }
+    }
+
+    this.selectStrokesAndFillsInMarquee(mode, points, Boolean(sample.shiftKey || start.shiftKey));
+  }
+
+  private cancelSelectDrag(): void {
+    const wasActive = this.selectDragStartSample !== null || this.selectDragMoved;
+    this.selectDragStartSample = null;
+    this.selectDragMoved = false;
+    this.selectDragPoints = [];
+    if (wasActive) {
+      this.events.emit('selectionMarquee', null);
+    }
+  }
+
+  private selectStrokesAndFillsInMarquee(
+    mode: SelectMarqueeMode,
+    marqueePoints: ReadonlyArray<[number, number]>,
+    additive: boolean,
+  ): void {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const width = rect.width > 0 ? rect.width : this.renderer.domElement.clientWidth || 1;
+    const height = rect.height > 0 ? rect.height : this.renderer.domElement.clientHeight || 1;
+    const camera = this.cameraRig.camera;
+    camera.updateMatrixWorld();
+
+    const matchedStrokeIds: string[] = [];
+    const matchedFillIds: string[] = [];
+
+    for (const [id, mesh] of this.strokeMeshes) {
+      if (!mesh.visible) continue;
+      const stroke = this.strokes.get(id);
+      if (!stroke || stroke.points.length === 0) continue;
+      const eff = this.canvases.evaluateEffectiveRenderState({
+        groupId: stroke.groupId,
+        canvasId: stroke.canvasId ?? null,
+        canvasLayerId: stroke.canvasLayerId ?? null,
+        stage: this.stage,
+        contextFadeEnabled: false,
+      });
+      if (!eff.editable) continue;
+      if (!this.guides.isStrokeAccessibleUnderIsolation(stroke)) continue;
+
+      let canvasMatrix: THREE.Matrix4 | null = null;
+      if (stroke.canvasId) {
+        const group = this.canvases.getCanvasGroup(stroke.canvasId);
+        if (group) {
+          group.updateWorldMatrix(true, false);
+          canvasMatrix = group.matrixWorld;
+        }
+      }
+
+      const worldPts = stroke.points.map((pt) => {
+        const v = new THREE.Vector3(pt.position[0], pt.position[1], pt.position[2]);
+        if (canvasMatrix) v.applyMatrix4(canvasMatrix);
+        return v;
+      });
+
+      if (isWorldPolylineInMarquee(worldPts, mode, marqueePoints, camera, width, height, false)) {
+        matchedStrokeIds.push(id);
+      }
+    }
+
+    for (const [id, mesh] of this.fillMeshes) {
+      if (!mesh.visible) continue;
+      const fill = this.fills.get(id);
+      if (!fill || fill.contour.length < 3) continue;
+      const eff = this.canvases.evaluateEffectiveRenderState({
+        groupId: fill.groupId,
+        canvasId: fill.canvasId ?? null,
+        canvasLayerId: fill.canvasLayerId ?? null,
+        stage: this.stage,
+        contextFadeEnabled: false,
+      });
+      if (!eff.editable) continue;
+
+      let canvasMatrix: THREE.Matrix4 | null = null;
+      if (fill.canvasId) {
+        const group = this.canvases.getCanvasGroup(fill.canvasId);
+        if (group) {
+          group.updateWorldMatrix(true, false);
+          canvasMatrix = group.matrixWorld;
+        }
+      }
+
+      const basis = computePlaneBasis(fill.planeNormal, fill.planeTangent);
+      const worldPts = fill.contour.map(([u, v]) => {
+        const pt = new THREE.Vector3(
+          fill.planeOrigin[0] + basis.tangent.x * u + basis.bitangent.x * v,
+          fill.planeOrigin[1] + basis.tangent.y * u + basis.bitangent.y * v,
+          fill.planeOrigin[2] + basis.tangent.z * u + basis.bitangent.z * v,
+        );
+        if (canvasMatrix) pt.applyMatrix4(canvasMatrix);
+        return pt;
+      });
+
+      if (isWorldPolylineInMarquee(worldPts, mode, marqueePoints, camera, width, height, true)) {
+        matchedFillIds.push(id);
+      }
+    }
+
+    const nextStrokeIds = additive
+      ? Array.from(new Set([...this.tools.getSelection(), ...matchedStrokeIds]))
+      : matchedStrokeIds;
+    const nextFillIds = additive
+      ? Array.from(new Set([...this.tools.getSelectedFillIds(), ...matchedFillIds]))
+      : matchedFillIds;
+
+    if (!additive || matchedStrokeIds.length > 0 || matchedFillIds.length > 0) {
+      this.selectedGuideId = null;
+      this.selectedCanvasId = null;
+      this.clearSelectedLight();
+    }
+
+    this.tools.setSelection(nextStrokeIds);
+    this.tools.setSelectedFills(nextFillIds);
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+
+    const totalMatched = matchedStrokeIds.length + matchedFillIds.length;
+    if (totalMatched > 0) {
+      if (matchedFillIds.length === 0) {
+        this.emitToast(
+          `${matchedStrokeIds.length} ${matchedStrokeIds.length === 1 ? 'stroke' : 'strokes'} selected`,
+        );
+      } else if (matchedStrokeIds.length === 0) {
+        this.emitToast(
+          `${matchedFillIds.length} ${matchedFillIds.length === 1 ? 'fill' : 'fills'} selected`,
+        );
+      } else {
+        this.emitToast(`${totalMatched} items selected`);
+      }
+    }
+  }
+
   private handleSelectAt(sample: DrawPointerSample): void {
     const ray = this.sampleToRay(sample.clientX, sample.clientY);
 
@@ -4801,6 +5029,7 @@ export class GuratEngine {
 
   private handleWindowBlur(): void {
     if (this.disposed) return;
+    this.cancelSelectDrag();
     this.finalizeLiquifySession(false);
     if (this.liquifyCursorMesh) {
       this.liquifyCursorMesh.visible = false;
@@ -4812,6 +5041,7 @@ export class GuratEngine {
 
   private handleCanvasPointerCancel(): void {
     if (this.disposed) return;
+    this.cancelSelectDrag();
     this.finalizeLiquifySession(false);
     if (this.liquifyCursorMesh) {
       this.liquifyCursorMesh.visible = false;
@@ -4891,6 +5121,7 @@ export class GuratEngine {
   }
 
   private cancelTransientDrawings(): void {
+    this.cancelSelectDrag();
     this.activeStroke = null;
     this.activeStrokeStartedOnGuideId = null;
     this.activeStrokeCanvasId = null;
