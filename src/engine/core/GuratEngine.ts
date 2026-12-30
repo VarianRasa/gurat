@@ -624,9 +624,9 @@ export class GuratEngine {
     this.rimLight.position.set(-4, 4, 12);
     this.scene.add(this.rimLight);
 
-    // Soft shadow-catching ground plane
+    // Soft shadow-catching ground plane (depthWrite: false so transparent 3D strokes below y = 0 are never occluded)
     this.shadowPlaneGeo = new THREE.PlaneGeometry(60, 60);
-    this.shadowPlaneMat = new THREE.ShadowMaterial({ opacity: 0.14 });
+    this.shadowPlaneMat = new THREE.ShadowMaterial({ opacity: 0.14, depthWrite: false });
     this.shadowPlane = new THREE.Mesh(this.shadowPlaneGeo, this.shadowPlaneMat);
     this.shadowPlane.name = 'gurat-shadow-plane';
     this.shadowPlane.rotation.x = -Math.PI / 2;
