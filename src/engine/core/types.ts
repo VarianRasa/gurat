@@ -269,7 +269,7 @@ export function createDefaultProject(id: string, name = 'Untitled Sketch'): Gura
     activeGroupId: defaultGroupId,
     activeGuideId: null,
     activeCanvasId: null,
-    defaultPlaneMode: 'ground',
+    defaultPlaneMode: 'view',
     guideLock: false,
     isolateGuide: false,
     camera: {

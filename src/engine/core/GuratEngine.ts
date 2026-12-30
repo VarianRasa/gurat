@@ -44,7 +44,12 @@ import {
   type RestylePatch,
   type TransformMode,
 } from '../tools/ToolController';
-import { CameraRig, fovToFocalLengthMm, type ViewPreset } from './CameraRig';
+import {
+  CameraRig,
+  fovToFocalLengthMm,
+  type CameraQuaternion,
+  type ViewPreset,
+} from './CameraRig';
 import { CommandHistory } from './CommandHistory';
 import { EventBus } from './EventBus';
 import {
@@ -136,6 +141,7 @@ export type GuratEngineEvents = {
   strokeStart: undefined;
   mutated: undefined;
   toast: { message: string };
+  cameraChange: CameraQuaternion;
 };
 
 interface SelectionSnapshot {
@@ -526,6 +532,7 @@ export class GuratEngine {
   private resizeObserver: ResizeObserver | null = null;
   private rafId: number | null = null;
   private lastFrameTimeMs = 0;
+  private lastEmittedCamQuat: CameraQuaternion = [NaN, NaN, NaN, NaN];
   private disposed = false;
 
   constructor(container: HTMLElement) {
@@ -3027,6 +3034,21 @@ export class GuratEngine {
   snapCamera(preset: ViewPreset): void {
     this.interruptBookmarksPlayback();
     this.cameraRig.snapToView(preset);
+    this.emitCameraChangeIfNeeded();
+  }
+
+  orbitCamera(dx: number, dy: number): void {
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    this.interruptBookmarksPlayback();
+    this.cameraRig.orbit(dx, dy);
+  }
+
+  getCameraQuaternion(): CameraQuaternion {
+    if (typeof this.cameraRig?.getOrientationQuaternion === 'function') {
+      return this.cameraRig.getOrientationQuaternion();
+    }
+    const q = this.cameraRig?.camera?.quaternion;
+    return q ? [q.x, q.y, q.z, q.w] : [0, 0, 0, 1];
   }
 
   undo(): void {
@@ -3343,6 +3365,7 @@ export class GuratEngine {
     this.hadTransientBookmarkHinges = false;
     this.canvases.applyTransientHingeAngles(null);
     this.cameraRig.setState(project.camera);
+    this.emitCameraChangeIfNeeded();
     this.tools.setMirror(project.mirror);
 
     for (const stroke of project.strokes) {
@@ -5787,6 +5810,23 @@ export class GuratEngine {
     this.events.emit('snapshot', this.getSnapshot());
   }
 
+  private emitCameraChangeIfNeeded(): void {
+    if (!this.cameraRig || typeof this.cameraRig.getOrientationQuaternion !== 'function') {
+      return;
+    }
+    const q = this.cameraRig.getOrientationQuaternion();
+    const prev = this.lastEmittedCamQuat;
+    if (
+      Array.isArray(prev) &&
+      Number.isFinite(prev[0]) &&
+      Math.abs(q[0] * prev[0] + q[1] * prev[1] + q[2] * prev[2] + q[3] * prev[3]) > 1 - 1e-6
+    ) {
+      return;
+    }
+    this.lastEmittedCamQuat = q;
+    this.events.emit('cameraChange', q);
+  }
+
   private handleResize(width: number, height: number): void {
     if (this.disposed || width <= 0 || height <= 0) return;
     this.cameraRig.resize(width, height);
@@ -5827,6 +5867,7 @@ export class GuratEngine {
           this.cameraRig.update(dtSec);
         }
 
+        this.emitCameraChangeIfNeeded();
         this.postProcessing.render(this.scene, this.cameraRig.camera);
       }
       this.rafId = requestAnimationFrame(tick);

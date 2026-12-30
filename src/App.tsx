@@ -198,7 +198,16 @@ export default function App() {
         }
 
         if (loaded) {
-          engine.hydrateProject(loaded);
+          const isBlankLegacyGround =
+            loaded.defaultPlaneMode === 'ground' &&
+            loaded.strokes.length === 0 &&
+            (loaded.fills?.length ?? 0) === 0 &&
+            loaded.guides.length === 0 &&
+            (loaded.canvases?.length ?? 0) === 0;
+          const hydratedProject = isBlankLegacyGround
+            ? { ...loaded, defaultPlaneMode: 'view' as const }
+            : loaded;
+          engine.hydrateProject(hydratedProject);
           setProjects(summaries);
         } else {
           const fresh = createDefaultProject(createProjectId(), 'Untitled Sketch');
