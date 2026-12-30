@@ -62,7 +62,7 @@ export function BookmarksBar() {
     return (
       <section
         aria-label="Camera bookmarks"
-        className={`pointer-events-none fixed bottom-[120px] left-3 z-20 sm:bottom-[68px] lg:bottom-4 lg:left-4 ${visibilityClass}`}
+        className={`pointer-events-none fixed bottom-[164px] left-3 z-20 sm:bottom-[68px] lg:bottom-4 lg:left-4 ${visibilityClass}`}
       >
         <div className="studio-pill pointer-events-auto rounded-full p-1">
           <button
@@ -92,7 +92,7 @@ export function BookmarksBar() {
       ? '0/0'
       : `${Math.max(1, activeBookmarkIndex + 1)}/${bookmarks.length}`;
 
-  const bottomClass = hasSelection ? 'bottom-[192px]' : 'bottom-[120px] sm:bottom-[76px]';
+  const bottomClass = hasSelection ? 'bottom-[192px]' : 'bottom-[164px] sm:bottom-[76px]';
   const leftClass = hasSelection ? 'left-3 sm:left-4 md:left-[84px]' : 'left-3 sm:left-4';
   const maxWidthClass = stageOpen
     ? hasSelection

@@ -465,6 +465,7 @@ export class GuratEngine {
   private readonly liquifyCursorGeo: THREE.SphereGeometry;
   private readonly liquifyCursorMat: THREE.MeshBasicMaterial;
   private readonly liquifyCursorMesh: THREE.Mesh;
+  private readonly activeAxisPlaneGrid: THREE.GridHelper;
   private readonly gizmoProxy = new THREE.Object3D();
   private readonly transformControls: TransformControls;
   private readonly transformControlsHelper: THREE.Object3D;
@@ -503,12 +504,14 @@ export class GuratEngine {
   private activeStroke: StrokeData | null = null;
   private activeStrokeStartedOnGuideId: string | null = null;
   private activeStrokeCanvasId: string | null = null;
+  private activeStrokePlaneAnchor: THREE.Vector3 | null = null;
   private prevDrawSample: DrawPointerSample | null = null;
 
   private shapeStartHit: GuideHit | null = null;
   private shapeCurrentHit: GuideHit | null = null;
   private shapeCanvasId: string | null = null;
   private shapeCanvasLayerId: string | null = null;
+  private shapePlaneAnchor: THREE.Vector3 | null = null;
 
   private fillStartSurface: FillDrawSurface | null = null;
   private fillWorldPoints: Vec3[] = [];
@@ -759,6 +762,18 @@ export class GuratEngine {
     this.liquifyCursorMesh.visible = false;
     this.liquifyCursorMesh.renderOrder = 21;
 
+    this.activeAxisPlaneGrid = new THREE.GridHelper(12, 12, 0x2563eb, 0x94a3b8);
+    this.activeAxisPlaneGrid.name = 'gurat-active-axis-plane-grid';
+    this.activeAxisPlaneGrid.visible = false;
+    const axisGridMats = Array.isArray(this.activeAxisPlaneGrid.material)
+      ? this.activeAxisPlaneGrid.material
+      : [this.activeAxisPlaneGrid.material];
+    for (const mat of axisGridMats) {
+      mat.transparent = true;
+      mat.opacity = 0.24;
+      mat.depthWrite = false;
+    }
+
     // Interactive TransformControls attached to a world-aligned proxy inside overlaysRoot
     // so exports/thumbnails hide it automatically. Register before UniversalInputManager
     // so gizmo pointerdown sets dragging-changed before input routing sees the event.
@@ -785,6 +800,7 @@ export class GuratEngine {
       this.guidePreviewLine,
       this.selectionOverlay,
       this.liquifyCursorMesh,
+      this.activeAxisPlaneGrid,
       this.gizmoProxy,
       this.transformControlsHelper,
     );
@@ -1413,6 +1429,7 @@ export class GuratEngine {
 
   setDefaultPlaneMode(mode: DefaultPlaneMode): void {
     this.guides.setDefaultPlaneMode(mode);
+    this.updateAxisPlaneOverlay();
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
   }
@@ -3399,6 +3416,7 @@ export class GuratEngine {
     this.syncStrokeVisibility();
     this.applyEnvironmentToScene();
     this.applyMirrorVisual();
+    this.updateAxisPlaneOverlay();
     this.updateSelectionOverlay();
     this.emitSnapshot();
   }
@@ -3473,6 +3491,15 @@ export class GuratEngine {
     this.selectionTintMat.dispose();
     this.liquifyCursorGeo?.dispose();
     this.liquifyCursorMat?.dispose();
+    if (this.activeAxisPlaneGrid) {
+      this.activeAxisPlaneGrid.geometry.dispose();
+      const axisMats = Array.isArray(this.activeAxisPlaneGrid.material)
+        ? this.activeAxisPlaneGrid.material
+        : [this.activeAxisPlaneGrid.material];
+      for (const mat of axisMats) {
+        mat.dispose();
+      }
+    }
 
     this.shadowPlaneGeo.dispose();
     this.shadowPlaneMat.dispose();
@@ -3713,10 +3740,11 @@ export class GuratEngine {
     }
 
     if (!this.stage.isGroupEditable(activeGroupId)) return;
+    const planeAnchor = this.resolveDrawingAnchor(ray);
     const hit = this.guides.raycastSurface(
       ray,
       this.cameraRig.camera,
-      this.cameraRig.getTarget(),
+      planeAnchor,
       false,
       null,
     );
@@ -3725,6 +3753,7 @@ export class GuratEngine {
     this.prevDrawSample = sample;
     this.activeStrokeStartedOnGuideId = hit.guideId;
     this.activeStrokeCanvasId = null;
+    this.activeStrokePlaneAnchor = planeAnchor;
 
     const strokeId = this.allocateStrokeId('stroke');
     const pressure = this.computePressure(sample, null);
@@ -3765,7 +3794,7 @@ export class GuratEngine {
       const hit = this.guides.raycastSurface(
         ray,
         this.cameraRig.camera,
-        this.cameraRig.getTarget(),
+        this.activeStrokePlaneAnchor ?? this.cameraRig.getTarget(),
         true,
         this.activeStrokeStartedOnGuideId,
       );
@@ -3802,6 +3831,7 @@ export class GuratEngine {
     this.activeStroke = null;
     this.activeStrokeStartedOnGuideId = null;
     this.activeStrokeCanvasId = null;
+    this.activeStrokePlaneAnchor = null;
     this.prevDrawSample = null;
     this.hideStrokePreviews();
 
@@ -3843,16 +3873,18 @@ export class GuratEngine {
     }
 
     if (!this.stage.isGroupEditable(activeGroupId)) return;
+    const shapeAnchor = this.resolveDrawingAnchor(ray);
     const hit = this.guides.raycastSurface(
       ray,
       this.cameraRig.camera,
-      this.cameraRig.getTarget(),
+      shapeAnchor,
       false,
       null,
     );
     if (!hit) return;
     this.shapeCanvasId = null;
     this.shapeCanvasLayerId = null;
+    this.shapePlaneAnchor = shapeAnchor;
     this.shapeStartHit = hit;
     this.shapeCurrentHit = hit;
     this.updateShapePreview();
@@ -3876,7 +3908,7 @@ export class GuratEngine {
     const hit = this.guides.raycastSurface(
       ray,
       this.cameraRig.camera,
-      this.cameraRig.getTarget(),
+      this.shapePlaneAnchor ?? this.cameraRig.getTarget(),
       true,
       this.shapeStartHit.guideId,
     );
@@ -3894,6 +3926,7 @@ export class GuratEngine {
     this.shapeCurrentHit = null;
     this.shapeCanvasId = null;
     this.shapeCanvasLayerId = null;
+    this.shapePlaneAnchor = null;
     this.hideStrokePreviews();
 
     if (!start || !end) return;
@@ -4002,10 +4035,11 @@ export class GuratEngine {
     }
 
     if (!this.stage.isGroupEditable(activeGroupId)) return;
+    const fillAnchor = this.resolveDrawingAnchor(ray);
     const hit = this.guides.raycastSurface(
       ray,
       this.cameraRig.camera,
-      this.cameraRig.getTarget(),
+      fillAnchor,
       false,
       null,
     );
@@ -5120,16 +5154,58 @@ export class GuratEngine {
     this.tools.cancelTransformSession();
   }
 
+  private resolveDrawingAnchor(ray: THREE.Ray): THREE.Vector3 {
+    const fallback = this.cameraRig.getTarget();
+    if (
+      this.guides.getActiveGuideId() !== null ||
+      this.guides.getDefaultPlaneMode() !== 'view'
+    ) {
+      return fallback;
+    }
+    // In free 3D View mode, starting a stroke/fill directly on an existing 3D stroke or fill
+    // anchors the camera-facing plane at that exact 3D depth so users can build across X/Y/Z seamlessly.
+    const strokeHit = this.pickAccessibleStrokeMesh(ray);
+    const fillHit = this.pickAccessibleFillMesh(ray);
+    if (strokeHit && fillHit) {
+      return (strokeHit.distance <= fillHit.distance ? strokeHit.point : fillHit.point).clone();
+    }
+    if (strokeHit) return strokeHit.point.clone();
+    if (fillHit) return fillHit.point.clone();
+    return fallback;
+  }
+
+  private updateAxisPlaneOverlay(): void {
+    if (!this.activeAxisPlaneGrid) return;
+    const mode = this.guides.getDefaultPlaneMode();
+    const show =
+      this.guides.getActiveGuideId() === null &&
+      this.canvases.getActiveCanvasId() === null &&
+      (mode === 'xy' || mode === 'yz');
+    this.activeAxisPlaneGrid.visible = show;
+    if (!show) return;
+
+    const target = this.cameraRig.getTarget();
+    this.activeAxisPlaneGrid.position.copy(target);
+    if (mode === 'xy') {
+      this.activeAxisPlaneGrid.rotation.set(Math.PI / 2, 0, 0);
+    } else {
+      this.activeAxisPlaneGrid.rotation.set(0, 0, Math.PI / 2);
+    }
+  }
+
   private cancelTransientDrawings(): void {
     this.cancelSelectDrag();
     this.activeStroke = null;
     this.activeStrokeStartedOnGuideId = null;
     this.activeStrokeCanvasId = null;
+    this.activeStrokePlaneAnchor = null;
     this.prevDrawSample = null;
     this.shapeStartHit = null;
     this.shapeCurrentHit = null;
     this.shapeCanvasId = null;
     this.shapeCanvasLayerId = null;
+    this.shapePlaneAnchor = null;
+    this.shapePlaneAnchor = null;
     this.fillStartSurface = null;
     this.fillWorldPoints = [];
     this.activeGuideCurve = [];
@@ -6099,6 +6175,7 @@ export class GuratEngine {
         }
 
         this.emitCameraChangeIfNeeded();
+        this.updateAxisPlaneOverlay();
         this.postProcessing.render(this.scene, this.cameraRig.camera);
       }
       this.rafId = requestAnimationFrame(tick);

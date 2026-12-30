@@ -198,16 +198,36 @@ export default function App() {
         }
 
         if (loaded) {
-          const isBlankLegacyGround =
-            loaded.defaultPlaneMode === 'ground' &&
-            loaded.strokes.length === 0 &&
-            (loaded.fills?.length ?? 0) === 0 &&
-            loaded.guides.length === 0 &&
-            (loaded.canvases?.length ?? 0) === 0;
-          const hydratedProject = isBlankLegacyGround
+          let needsLegacy3DMigration = false;
+          if (loaded.defaultPlaneMode === 'ground') {
+            const isBlank =
+              loaded.strokes.length === 0 &&
+              (loaded.fills?.length ?? 0) === 0 &&
+              loaded.guides.length === 0 &&
+              (loaded.canvases?.length ?? 0) === 0;
+            let alreadyMigrated = false;
+            try {
+              alreadyMigrated = window.localStorage.getItem('gurat-3d-view-migrated-v1') === '1';
+            } catch {
+              // ignore storage errors
+            }
+            if (isBlank || !alreadyMigrated) {
+              needsLegacy3DMigration = true;
+              try {
+                window.localStorage.setItem('gurat-3d-view-migrated-v1', '1');
+              } catch {
+                // ignore storage errors
+              }
+            }
+          }
+          const hydratedProject = needsLegacy3DMigration
             ? { ...loaded, defaultPlaneMode: 'view' as const }
             : loaded;
           engine.hydrateProject(hydratedProject);
+          if (needsLegacy3DMigration) {
+            await store.saveProject(hydratedProject, engine.captureThumbnail());
+            if (cancelled) return;
+          }
           setProjects(summaries);
         } else {
           const fresh = createDefaultProject(createProjectId(), 'Untitled Sketch');

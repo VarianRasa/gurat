@@ -361,6 +361,34 @@ describe('GuideManager', () => {
     // Parallel ray to ground plane returns null
     const parallelRay = new THREE.Ray(new THREE.Vector3(0, 2, 0), new THREE.Vector3(1, 0, 0));
     expect(manager.raycastSurface(parallelRay, camera, orbitTarget, false, null)).toBeNull();
+
+    // Vertical XY wall plane (X and Y axes through orbitTarget.z = -2)
+    manager.setDefaultPlaneMode('xy');
+    expect(manager.getDefaultPlaneMode()).toBe('xy');
+    const xyRay = new THREE.Ray(
+      new THREE.Vector3(0, 3, 6),
+      new THREE.Vector3(2, -1, -8).normalize(),
+    );
+    const xyHit = manager.raycastSurface(xyRay, camera, orbitTarget, false, null);
+    expect(xyHit).not.toBeNull();
+    expect(xyHit!.position[0]).toBeCloseTo(2, 3);
+    expect(xyHit!.position[1]).toBeCloseTo(2, 3);
+    expect(xyHit!.position[2]).toBeCloseTo(orbitTarget.z, 3);
+    expect(xyHit!.normal).toEqual([0, 0, 1]);
+
+    // Vertical YZ side wall plane (Y and Z axes through orbitTarget.x = 0)
+    manager.setDefaultPlaneMode('yz');
+    expect(manager.getDefaultPlaneMode()).toBe('yz');
+    const yzRay = new THREE.Ray(
+      new THREE.Vector3(6, 0, 0),
+      new THREE.Vector3(-6, 2.5, -3).normalize(),
+    );
+    const yzHit = manager.raycastSurface(yzRay, camera, orbitTarget, false, null);
+    expect(yzHit).not.toBeNull();
+    expect(yzHit!.position[0]).toBeCloseTo(orbitTarget.x, 3);
+    expect(yzHit!.position[1]).toBeCloseTo(2.5, 3);
+    expect(yzHit!.position[2]).toBeCloseTo(-3, 3);
+    expect(yzHit!.normal).toEqual([1, 0, 0]);
   });
 
   it('enforces Guide Isolation by guideId and surface proximity epsilon', () => {
