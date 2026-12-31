@@ -397,6 +397,36 @@ describe('Pro Studio 640+ BrushLibraryPopover & CustomBrushModal v2', () => {
     expect(screen.getByRole('tab', { name: /favorites/i }).getAttribute('aria-selected')).toBe('true');
   });
 
+  it('groups brushes by type with View all shortcuts and applies shrink-0 to all filter strips', () => {
+    const { engine } = createMockEngine({ brushId: 'technical-pen' });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    act(() => {
+      useGuratStore.getState().setOpenPopover('brush');
+    });
+
+    render(<BrushLibraryPopover />);
+
+    // Every filter container must carry shrink-0 so flexbox never crushes them
+    expect(screen.getByRole('tablist', { name: 'Brush views' }).className).toContain('shrink-0');
+    expect(screen.getByRole('tablist', { name: 'Brush categories' }).className).toContain('shrink-0');
+    expect(screen.getByRole('group', { name: 'Brush packs' }).className).toContain('shrink-0');
+    expect(screen.getByRole('group', { name: 'Filter by brush builder' }).className).toContain('shrink-0');
+
+    // In default Sketch view, brushes are grouped by Brush Type Pack with View all buttons
+    const viewAllButtons = screen.getAllByRole('button', { name: /^View all \(\d+\)$/ });
+    expect(viewAllButtons.length).toBeGreaterThan(0);
+
+    // Clicking a specific pack (e.g., Pencils & Graphite) focuses into that brush type and shows its description
+    const packsGroup = screen.getByRole('group', { name: 'Brush packs' });
+    const pencilsPack = BRUSH_PACKS.find((p) => p.id === 'pencils-graphite')!;
+    fireEvent.click(within(packsGroup).getByRole('button', { name: new RegExp(pencilsPack.name, 'i') }));
+
+    expect(screen.getByRole('heading', { name: pencilsPack.name })).toBeTruthy();
+    expect(screen.getByText(pencilsPack.description)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /^View all \(\d+\)$/ })).toBeNull();
+  });
+
   it('contains zero em dashes across src/ui/ and src/App.tsx', () => {
     const entries = Object.entries(uiSourceModules);
     expect(entries.length).toBeGreaterThan(10);

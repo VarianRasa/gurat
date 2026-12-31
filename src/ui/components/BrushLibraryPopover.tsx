@@ -416,10 +416,17 @@ export function BrushLibraryPopover({
     [userBrushes],
   );
 
-  const packNameMap = useMemo(
-    () => new Map<BrushPackId, string>(BRUSH_PACKS.map((p) => [p.id, p.name])),
+  const packMetaMap = useMemo(
+    () => new Map(BRUSH_PACKS.map((p) => [p.id, p])),
     [],
   );
+
+  const packsByCategory = useMemo(() => {
+    return CORE_CATEGORIES.map((cat) => ({
+      ...cat,
+      packs: BRUSH_PACKS.filter((pack) => pack.category === cat.id),
+    }));
+  }, []);
 
   const packCounts = useMemo(() => {
     const counts = new Map<BrushPackId, number>();
@@ -526,13 +533,61 @@ export function BrushLibraryPopover({
   const totalBrushCount = BRUSH_PRESETS.length + userBrushes.length;
   const visibleBrushes = filtered.slice(0, visibleLimit);
   const hasMore = filtered.length > visibleBrushes.length;
+  const activePackMeta = packId ? packMetaMap.get(packId) ?? null : null;
+  const activeCategoryMeta = CORE_CATEGORIES.find((c) => c.id === category) ?? CORE_CATEGORIES[0];
+  const shouldGroupByPack =
+    packId === null && viewMode !== 'recent' && viewMode !== 'custom';
   const showPackBadge =
-    packId === null &&
-    (isSearching ||
-      viewMode === 'all' ||
-      viewMode === 'favorites' ||
-      viewMode === 'recent' ||
-      builderFilter !== 'all');
+    packId === null && !shouldGroupByPack && (isSearching || viewMode === 'recent');
+
+  const groupedVisibleBrushes: Array<{
+    key: string;
+    packId: BrushPackId | null;
+    label: string;
+    brushes: BrushPreset[];
+  }> = [];
+  if (shouldGroupByPack) {
+    const groups = new Map<
+      string,
+      { key: string; packId: BrushPackId | null; label: string; brushes: BrushPreset[] }
+    >();
+    for (const preset of visibleBrushes) {
+      const pid = preset.packId ?? null;
+      const key = pid ?? '__custom__';
+      let bucket = groups.get(key);
+      if (!bucket) {
+        bucket = {
+          key,
+          packId: pid,
+          label: pid ? (packMetaMap.get(pid)?.name ?? 'Other Brushes') : 'Custom Brushes',
+          brushes: [],
+        };
+        groups.set(key, bucket);
+        groupedVisibleBrushes.push(bucket);
+      }
+      bucket.brushes.push(preset);
+    }
+  }
+
+  const activePaneTitle = isSearching
+    ? `Search: "${trimmedQuery}"`
+    : activePackMeta
+      ? activePackMeta.name
+      : viewMode === 'favorites'
+        ? 'Favorites'
+        : viewMode === 'recent'
+          ? 'Recently Used'
+          : viewMode === 'custom'
+            ? 'Custom Brushes'
+            : viewMode === 'category'
+              ? activeCategoryMeta.label
+              : 'All Brush Types';
+
+  const activePaneDescription = activePackMeta
+    ? activePackMeta.description
+    : viewMode === 'category' && !isSearching
+      ? 'Grouped by brush type. Select any type to focus.'
+      : null;
 
   const handleSelectBrush = (preset: BrushPreset) => {
     if (!engine) return;
@@ -684,16 +739,167 @@ export function BrushLibraryPopover({
           ? 'Create a custom brush or import a .guratbrush file.'
           : 'Try switching pack or builder filter back to All.';
 
+  const renderBrushCard = (preset: BrushPreset, includePackBadge: boolean) => {
+    const active = snapshot.brushId === preset.id;
+    const isUserCustom = customBrushIds.has(preset.id);
+    const isFavorite = favoriteIds.has(preset.id);
+    const geometryTag = getBrushGeometryTag(preset);
+    const packLabel = preset.packId ? packMetaMap.get(preset.packId)?.name : undefined;
+
+    return (
+      <div
+        key={preset.id}
+        className={`flex flex-col rounded-2xl border transition-colors ${
+          active
+            ? 'border-[var(--studio-active-bg)] bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)] shadow-sm'
+            : 'border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] text-[var(--studio-fg)] hover:bg-[var(--studio-hover)]'
+        }`}
+      >
+        <div className="flex items-center gap-0.5 pr-1">
+          <button
+            type="button"
+            onClick={() => handleSelectBrush(preset)}
+            aria-pressed={active}
+            className="flex min-h-[50px] min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-2xl px-2.5 py-1.5 text-left"
+          >
+            <BrushStrokePreview preset={preset} />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-[12px] font-medium leading-tight tracking-tight">
+                  {preset.name}
+                </span>
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                <span
+                  className={`inline-flex rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none ${
+                    active
+                      ? 'bg-[var(--studio-active-fg)]/18 text-[var(--studio-active-fg)]'
+                      : 'bg-[var(--studio-hover)] text-[var(--studio-fg-muted)]'
+                  }`}
+                >
+                  {geometryTag}
+                </span>
+                {includePackBadge && packLabel ? (
+                  <span
+                    className={`max-w-[140px] truncate rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
+                      active
+                        ? 'bg-[var(--studio-active-fg)]/12 text-[var(--studio-active-fg)]'
+                        : 'bg-[var(--studio-surface-elevated)] text-[var(--studio-fg-muted)]'
+                    }`}
+                  >
+                    {packLabel}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => brushRegistry.toggleFavorite(preset.id)}
+            aria-label={`Favorite ${preset.name}`}
+            aria-pressed={isFavorite}
+            title={
+              isFavorite
+                ? `Remove ${preset.name} from Favorites`
+                : `Add ${preset.name} to Favorites`
+            }
+            className={`studio-btn h-10 w-10 shrink-0 ${
+              active
+                ? 'text-[var(--studio-active-fg)] hover:bg-white/15'
+                : isFavorite
+                  ? theme === 'dark'
+                    ? 'text-amber-400'
+                    : 'text-amber-700'
+                  : 'text-[var(--studio-fg-muted)]'
+            }`}
+          >
+            <Star
+              className="h-3.5 w-3.5"
+              strokeWidth={1.85}
+              fill={isFavorite ? 'currentColor' : 'none'}
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openCustomBrushStudio(preset.id)}
+            aria-label={isUserCustom ? `Edit ${preset.name}` : `Customize ${preset.name}`}
+            title={
+              isUserCustom
+                ? `Edit ${preset.name}`
+                : `Duplicate and customize ${preset.name}`
+            }
+            className={`studio-btn h-10 w-10 shrink-0 ${
+              active
+                ? 'text-[var(--studio-active-fg)] hover:bg-white/15'
+                : 'text-[var(--studio-fg-muted)]'
+            }`}
+          >
+            {isUserCustom ? (
+              <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} />
+            ) : (
+              <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
+            )}
+          </button>
+        </div>
+
+        {isUserCustom ? (
+          <div
+            className={`flex items-center justify-end gap-1 border-t px-2 py-1 ${
+              active ? 'border-white/15' : 'border-[var(--studio-divider)]'
+            }`}
+          >
+            <button
+              type="button"
+              disabled={preset.lockedSource === true}
+              onClick={() => handleExportBrush(preset)}
+              aria-label={`Export ${preset.name}`}
+              title={
+                preset.lockedSource === true
+                  ? 'Subscriber brush cannot be exported'
+                  : `Export ${preset.name} as .guratbrush`
+              }
+              className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                active
+                  ? 'text-[var(--studio-active-fg)] hover:bg-white/15 disabled:hover:bg-transparent'
+                  : 'text-[var(--studio-fg-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-fg)] disabled:hover:bg-transparent disabled:hover:text-[var(--studio-fg-muted)]'
+              }`}
+            >
+              <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Export</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void handleDeleteBrush(preset.id);
+              }}
+              aria-label={`Delete ${preset.name}`}
+              className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium transition-colors ${
+                active
+                  ? 'text-[var(--studio-active-fg)] hover:bg-red-500/25'
+                  : 'text-[var(--studio-danger)] hover:bg-[var(--studio-danger-bg)]'
+              }`}
+            >
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <span>Delete</span>
+            </button>
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   return (
     <section
       ref={popoverRef}
       aria-label="Brush Library"
-      className={`studio-popover fixed top-1/2 z-30 flex max-h-[calc(100vh-112px)] w-[min(420px,calc(100vw-84px))] -translate-y-1/2 flex-col overflow-hidden rounded-[22px] ${
+      className={`studio-popover fixed bottom-3 top-[122px] z-30 flex w-[min(370px,calc(100vw-80px))] flex-col overflow-hidden rounded-[22px] sm:bottom-auto sm:top-1/2 sm:h-[min(700px,calc(100vh-112px))] sm:max-h-[calc(100vh-112px)] sm:w-[min(640px,calc(100vw-92px))] sm:-translate-y-1/2 ${
         isLeftHanded ? 'right-[74px] sm:right-[78px]' : 'left-[74px] sm:left-[78px]'
       }`}
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 px-4 pb-2 pt-3">
+      <div className="flex shrink-0 items-center justify-between gap-2 px-4 pb-2 pt-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h2 className="text-[13px] font-semibold tracking-tight">Brushes</h2>
@@ -718,60 +924,62 @@ export function BrushLibraryPopover({
       </div>
 
       {/* Search + Custom Brush & Import Actions */}
-      <div className="flex flex-col gap-2 px-3 pb-2">
-        <div className="relative flex items-center">
-          <Search
-            aria-hidden="true"
-            className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[var(--studio-fg-muted)]"
-            strokeWidth={1.85}
-          />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => handleSearchChange(e.target.value)}
-            aria-label="Search brushes"
-            placeholder="Search 640+ brushes, packs, styles..."
-            className="min-h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] pl-8 pr-10 text-[12px] text-[var(--studio-fg)] placeholder:text-[var(--studio-fg-muted)] focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)]"
-          />
-          {isSearching ? (
+      <div className="flex shrink-0 flex-col gap-2 px-3 pb-2">
+        <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center">
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-[var(--studio-fg-muted)]"
+              strokeWidth={1.85}
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => handleSearchChange(e.target.value)}
+              aria-label="Search brushes"
+              placeholder="Search 640+ brushes, pencil, pen, ink..."
+              className="min-h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] pl-8 pr-10 text-[12px] text-[var(--studio-fg)] placeholder:text-[var(--studio-fg-muted)] focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)]"
+            />
+            {isSearching ? (
+              <button
+                type="button"
+                onClick={() => handleSearchChange('')}
+                aria-label="Clear brush search"
+                className="studio-btn absolute right-0 min-h-10 min-w-10"
+              >
+                <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </button>
+            ) : null}
+          </div>
+
+          <div className="grid shrink-0 grid-cols-[1fr_auto] gap-1.5 sm:flex">
             <button
               type="button"
-              onClick={() => handleSearchChange('')}
-              aria-label="Clear brush search"
-              className="studio-btn absolute right-0 min-h-10 min-w-10"
+              onClick={() => openCustomBrushStudio(null)}
+              className="studio-chip studio-chip-active gap-1.5 whitespace-nowrap px-3 text-[11.5px]"
             >
-              <X className="h-3.5 w-3.5" strokeWidth={1.75} />
+              <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+              <span>Custom Brush</span>
             </button>
-          ) : null}
-        </div>
-
-        <div className="grid grid-cols-[1fr_auto] gap-1.5">
-          <button
-            type="button"
-            onClick={() => openCustomBrushStudio(null)}
-            className="studio-chip studio-chip-active gap-1.5 px-3 text-[11.5px]"
-          >
-            <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
-            <span>Custom Brush</span>
-          </button>
-          <input
-            ref={importInputRef}
-            type="file"
-            accept=".guratbrush,.json"
-            aria-label="Import brush file"
-            onChange={(e) => {
-              void handleImportChange(e);
-            }}
-            className="sr-only"
-          />
-          <button
-            type="button"
-            onClick={() => importInputRef.current?.click()}
-            className="studio-chip gap-1.5 px-3 text-[11.5px]"
-          >
-            <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-            <span>Import</span>
-          </button>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".guratbrush,.json"
+              aria-label="Import brush file"
+              onChange={(e) => {
+                void handleImportChange(e);
+              }}
+              className="sr-only"
+            />
+            <button
+              type="button"
+              onClick={() => importInputRef.current?.click()}
+              className="studio-chip gap-1.5 whitespace-nowrap px-3 text-[11.5px]"
+            >
+              <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <span>Import</span>
+            </button>
+          </div>
         </div>
 
         {importError ? (
@@ -789,7 +997,7 @@ export function BrushLibraryPopover({
       <div
         role="tablist"
         aria-label="Brush views"
-        className="studio-scrollbar mx-3 mb-1.5 flex items-center gap-1 overflow-x-auto rounded-xl bg-[var(--studio-surface-subtle)] p-1 sm:grid sm:grid-cols-4 sm:overflow-visible"
+        className="studio-scrollbar mx-3 mb-2 flex shrink-0 items-center gap-1 overflow-x-auto rounded-xl bg-[var(--studio-surface-subtle)] p-1 sm:grid sm:grid-cols-4 sm:overflow-visible"
       >
         {(
           [
@@ -807,7 +1015,7 @@ export function BrushLibraryPopover({
               role="tab"
               aria-selected={active}
               onClick={() => handleSwitchView(tab.id)}
-              className={`flex min-h-10 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 text-[10.5px] font-medium leading-tight tracking-tight transition-colors sm:shrink sm:px-1 ${
+              className={`flex min-h-10 min-w-[44px] shrink-0 cursor-pointer items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2.5 text-[11px] font-medium leading-tight tracking-tight transition-colors focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)] sm:min-w-0 sm:shrink sm:px-1.5 ${
                 active
                   ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)] shadow-xs'
                   : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
@@ -835,11 +1043,11 @@ export function BrushLibraryPopover({
         })}
       </div>
 
-      {/* 7 Core Category Tabs */}
+      {/* 7 Broad Media Category Tabs (always shrink-0 so they never collapse) */}
       <div
         role="tablist"
         aria-label="Brush categories"
-        className="studio-scrollbar mx-3 mb-1.5 flex gap-1 overflow-x-auto pb-0.5"
+        className="studio-scrollbar mx-3 mb-2 flex shrink-0 items-center gap-1 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0"
       >
         {CORE_CATEGORIES.map((tab) => {
           const active = !isSearching && viewMode === 'category' && category === tab.id;
@@ -850,7 +1058,7 @@ export function BrushLibraryPopover({
               role="tab"
               aria-selected={active}
               onClick={() => handleSelectCategory(tab.id)}
-              className={`inline-flex min-h-10 shrink-0 items-center justify-center whitespace-nowrap rounded-lg px-2.5 text-[11px] font-medium tracking-tight transition-colors ${
+              className={`inline-flex min-h-10 shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-lg px-2.5 text-[11px] font-medium tracking-tight transition-colors focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)] sm:min-h-8 ${
                 active
                   ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
                   : 'bg-[var(--studio-surface-subtle)] text-[var(--studio-fg-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-fg)]'
@@ -862,248 +1070,167 @@ export function BrushLibraryPopover({
         })}
       </div>
 
-      {/* 20 Studio Packs Strip */}
-      <div
-        role="group"
-        aria-label="Brush packs"
-        className="studio-scrollbar mx-3 mb-1.5 flex gap-1 overflow-x-auto pb-0.5"
-      >
-        <button
-          type="button"
-          aria-pressed={packId === null}
-          onClick={() => handleSelectPack(null)}
-          className={`inline-flex min-h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[10.5px] font-medium transition-colors ${
-            packId === null
-              ? 'border-[var(--studio-active-bg)] bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
-              : 'border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] text-[var(--studio-fg-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-fg)]'
-          }`}
+      {/* Two-Pane Studio Body: Left Brush Type Categories (20 Packs) + Right Brush List */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-[var(--studio-divider)] sm:flex-row">
+        {/* 20 Studio Brush Type Categories (Horizontal scroll strip on mobile, Vertical Sidebar on sm+) */}
+        <div
+          role="group"
+          aria-label="Brush packs"
+          className="studio-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-[var(--studio-divider)] px-3 py-2 sm:w-[204px] sm:flex-col sm:items-stretch sm:gap-0.5 sm:overflow-y-auto sm:overflow-x-hidden sm:border-b-0 sm:border-r sm:px-2 sm:py-2"
         >
-          <span>All Packs</span>
-          <span className="tabular-nums opacity-75">{totalBrushCount}</span>
-        </button>
-        {BRUSH_PACKS.map((pack) => {
-          const active = packId === pack.id;
-          const count = packCounts.get(pack.id) ?? 0;
-          return (
-            <button
-              key={pack.id}
-              type="button"
-              aria-pressed={active}
-              onClick={() => handleSelectPack(pack.id)}
-              className={`inline-flex min-h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[10.5px] font-medium transition-colors ${
-                active
-                  ? 'border-[var(--studio-active-bg)] bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
-                  : 'border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] text-[var(--studio-fg-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-fg)]'
-              }`}
+          <button
+            type="button"
+            aria-pressed={packId === null}
+            onClick={() => handleSelectPack(null)}
+            className={`inline-flex min-h-10 shrink-0 cursor-pointer items-center justify-between gap-2 whitespace-nowrap rounded-xl border px-2.5 text-left text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)] sm:min-h-9 sm:w-full ${
+              packId === null
+                ? 'border-[var(--studio-active-bg)] bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
+                : 'border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] text-[var(--studio-fg)] hover:bg-[var(--studio-hover)] sm:border-transparent sm:bg-transparent'
+            }`}
+          >
+            <span className="truncate">All Packs</span>
+            <span className="shrink-0 text-[10px] tabular-nums opacity-75">{totalBrushCount}</span>
+          </button>
+
+          {packsByCategory.map((group) => (
+            <div
+              key={group.id}
+              className="flex shrink-0 items-center gap-1.5 sm:mt-2 sm:flex-col sm:items-stretch sm:gap-0.5"
             >
-              <span>{pack.name}</span>
-              <span className="tabular-nums opacity-75">{count}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Builder Tag Filter Chips */}
-      <div
-        role="group"
-        aria-label="Filter by brush builder"
-        className="studio-scrollbar mx-3 mb-2 flex gap-1 overflow-x-auto pb-0.5"
-      >
-        {BUILDER_FILTERS.map((chip) => {
-          const active = builderFilter === chip.id;
-          return (
-            <button
-              key={chip.id}
-              type="button"
-              aria-pressed={active}
-              onClick={() => handleSelectBuilder(chip.id)}
-              className={`inline-flex min-h-10 shrink-0 items-center whitespace-nowrap rounded-full px-2.5 text-[10.5px] font-medium transition-colors ${
-                active
-                  ? 'bg-[var(--studio-accent)] text-white'
-                  : 'bg-[var(--studio-surface-subtle)] text-[var(--studio-fg-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-fg)]'
-              }`}
-            >
-              {chip.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Brush list (progressively windowed in chunks of 48) */}
-      <div className="studio-scrollbar flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-3 pb-3 pt-0.5">
-        {filtered.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[var(--studio-border)] px-4 py-6 text-center">
-            <p className="text-[12px] font-medium text-[var(--studio-fg)]">{emptyStateTitle}</p>
-            <p className="text-[11px] text-[var(--studio-fg-muted)]">{emptyStateBody}</p>
-          </div>
-        ) : (
-          <>
-            {visibleBrushes.map((preset) => {
-              const active = snapshot.brushId === preset.id;
-              const isUserCustom = customBrushIds.has(preset.id);
-              const isFavorite = favoriteIds.has(preset.id);
-              const geometryTag = getBrushGeometryTag(preset);
-              const packLabel = preset.packId ? packNameMap.get(preset.packId) : undefined;
-
-              return (
-                <div
-                  key={preset.id}
-                  className={`flex flex-col rounded-2xl border transition-colors ${
-                    active
-                      ? 'border-[var(--studio-active-bg)] bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)] shadow-sm'
-                      : 'border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] text-[var(--studio-fg)] hover:bg-[var(--studio-hover)]'
-                  }`}
-                >
-                  <div className="flex items-center gap-0.5 pr-1">
-                    <button
-                      type="button"
-                      onClick={() => handleSelectBrush(preset)}
-                      aria-pressed={active}
-                      className="flex min-h-[50px] min-w-0 flex-1 items-center gap-2 rounded-2xl px-2.5 py-1.5 text-left"
-                    >
-                      <BrushStrokePreview preset={preset} />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-[12px] font-medium leading-tight tracking-tight">
-                            {preset.name}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                          <span
-                            className={`inline-flex rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none ${
-                              active
-                                ? 'bg-[var(--studio-active-fg)]/18 text-[var(--studio-active-fg)]'
-                                : 'bg-[var(--studio-hover)] text-[var(--studio-fg-muted)]'
-                            }`}
-                          >
-                            {geometryTag}
-                          </span>
-                          {showPackBadge && packLabel ? (
-                            <span
-                              className={`max-w-[140px] truncate rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
-                                active
-                                  ? 'bg-[var(--studio-active-fg)]/12 text-[var(--studio-active-fg)]'
-                                  : 'bg-[var(--studio-surface-elevated)] text-[var(--studio-fg-muted)]'
-                              }`}
-                            >
-                              {packLabel}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => brushRegistry.toggleFavorite(preset.id)}
-                      aria-label={`Favorite ${preset.name}`}
-                      aria-pressed={isFavorite}
-                      title={isFavorite ? `Remove ${preset.name} from Favorites` : `Add ${preset.name} to Favorites`}
-                      className={`studio-btn h-10 w-10 shrink-0 ${
-                        active
-                          ? 'text-[var(--studio-active-fg)] hover:bg-white/15'
-                          : isFavorite
-                            ? theme === 'dark'
-                              ? 'text-amber-400'
-                              : 'text-amber-700'
-                            : 'text-[var(--studio-fg-muted)]'
-                      }`}
-                    >
-                      <Star
-                        className="h-3.5 w-3.5"
-                        strokeWidth={1.85}
-                        fill={isFavorite ? 'currentColor' : 'none'}
-                      />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => openCustomBrushStudio(preset.id)}
-                      aria-label={
-                        isUserCustom
-                          ? `Edit ${preset.name}`
-                          : `Customize ${preset.name}`
-                      }
-                      title={
-                        isUserCustom
-                          ? `Edit ${preset.name}`
-                          : `Duplicate and customize ${preset.name}`
-                      }
-                      className={`studio-btn h-10 w-10 shrink-0 ${
-                        active
-                          ? 'text-[var(--studio-active-fg)] hover:bg-white/15'
-                          : 'text-[var(--studio-fg-muted)]'
-                      }`}
-                    >
-                      {isUserCustom ? (
-                        <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" strokeWidth={1.75} />
-                      )}
-                    </button>
-                  </div>
-
-                  {isUserCustom ? (
-                    <div
-                      className={`flex items-center justify-end gap-1 border-t px-2 py-1 ${
-                        active ? 'border-white/15' : 'border-[var(--studio-divider)]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        disabled={preset.lockedSource === true}
-                        onClick={() => handleExportBrush(preset)}
-                        aria-label={`Export ${preset.name}`}
-                        title={
-                          preset.lockedSource === true
-                            ? 'Subscriber brush cannot be exported'
-                            : `Export ${preset.name} as .guratbrush`
-                        }
-                        className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-                          active
-                            ? 'text-[var(--studio-active-fg)] hover:bg-white/15 disabled:hover:bg-transparent'
-                            : 'text-[var(--studio-fg-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-fg)] disabled:hover:bg-transparent disabled:hover:text-[var(--studio-fg-muted)]'
-                        }`}
-                      >
-                        <Download className="h-3.5 w-3.5" strokeWidth={1.75} />
-                        <span>Export</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void handleDeleteBrush(preset.id);
-                        }}
-                        aria-label={`Delete ${preset.name}`}
-                        className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium transition-colors ${
-                          active
-                            ? 'text-[var(--studio-active-fg)] hover:bg-red-500/25'
-                            : 'text-[var(--studio-danger)] hover:bg-[var(--studio-danger-bg)]'
-                        }`}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
-                        <span>Delete</span>
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
-
-            {hasMore ? (
-              <button
-                type="button"
-                onClick={() => setVisibleLimit((n) => n + PAGE_SIZE)}
-                className="studio-chip mt-1 w-full justify-center tabular-nums"
+              <div
+                aria-hidden="true"
+                className="hidden px-2 pb-0.5 pt-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)] sm:block"
               >
-                Load more (showing {visibleBrushes.length} of {filtered.length})
-              </button>
-            ) : null}
-          </>
-        )}
+                {group.label}
+              </div>
+              {group.packs.map((pack) => {
+                const active = packId === pack.id;
+                const count = packCounts.get(pack.id) ?? 0;
+                return (
+                  <button
+                    key={pack.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleSelectPack(pack.id)}
+                    title={pack.description}
+                    className={`inline-flex min-h-10 shrink-0 cursor-pointer items-center justify-between gap-1.5 whitespace-nowrap rounded-xl border px-2.5 text-left text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)] sm:min-h-9 sm:w-full sm:whitespace-normal ${
+                      active
+                        ? 'border-[var(--studio-active-bg)] bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
+                        : 'border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] text-[var(--studio-fg-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-fg)] sm:border-transparent sm:bg-transparent'
+                    }`}
+                  >
+                    <span className="truncate leading-snug">{pack.name}</span>
+                    <span className="shrink-0 text-[10px] tabular-nums opacity-75">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+        </div>
+
+        {/* Right Pane: Active Category Header + Builder Filter + Grouped Brush List */}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="flex shrink-0 flex-col gap-1.5 border-b border-[var(--studio-divider)] px-3 py-2">
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="truncate text-[12px] font-semibold tracking-tight text-[var(--studio-fg)]">
+                  {activePaneTitle}
+                </h3>
+                {activePaneDescription ? (
+                  <p className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-[var(--studio-fg-muted)]">
+                    {activePaneDescription}
+                  </p>
+                ) : null}
+              </div>
+              <span className="shrink-0 rounded-full bg-[var(--studio-surface-subtle)] px-2 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--studio-fg-muted)]">
+                {filtered.length}
+              </span>
+            </div>
+
+            {/* Builder Tag Filter Chips (wrapped cleanly, never crushed) */}
+            <div
+              role="group"
+              aria-label="Filter by brush builder"
+              className="studio-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0"
+            >
+              {BUILDER_FILTERS.map((chip) => {
+                const active = builderFilter === chip.id;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleSelectBuilder(chip.id)}
+                    className={`inline-flex min-h-10 min-w-[44px] shrink-0 cursor-pointer items-center justify-center whitespace-nowrap rounded-full px-2.5 text-[10.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)] sm:min-h-7 sm:min-w-0 sm:px-2 ${
+                      active
+                        ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
+                        : 'bg-[var(--studio-surface-subtle)] text-[var(--studio-fg-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-fg)]'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Brush list (progressively windowed in chunks of 48, grouped by Brush Type when browsing multiple packs) */}
+          <div className="studio-scrollbar flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto px-3 pb-3 pt-2">
+            {filtered.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-[var(--studio-border)] px-4 py-6 text-center">
+                <p className="text-[12px] font-medium text-[var(--studio-fg)]">{emptyStateTitle}</p>
+                <p className="text-[11px] text-[var(--studio-fg-muted)]">{emptyStateBody}</p>
+              </div>
+            ) : (
+              <>
+                {shouldGroupByPack
+                  ? groupedVisibleBrushes.map((group) => {
+                      const totalInPack = group.packId
+                        ? (packCounts.get(group.packId) ?? group.brushes.length)
+                        : group.brushes.length;
+                      return (
+                        <div key={group.key} className="mb-1 flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between gap-2 px-1 pt-1">
+                            <span className="truncate text-[11px] font-semibold tracking-tight text-[var(--studio-fg)]">
+                              {group.label}
+                            </span>
+                            {group.packId ? (
+                              <button
+                                type="button"
+                                onClick={() => handleSelectPack(group.packId)}
+                                className="shrink-0 cursor-pointer rounded-md px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums text-[var(--studio-accent)] transition-colors hover:bg-[var(--studio-hover)] focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)]"
+                              >
+                                View all ({totalInPack})
+                              </button>
+                            ) : (
+                              <span className="shrink-0 text-[10px] font-medium tabular-nums text-[var(--studio-fg-muted)]">
+                                {group.brushes.length}
+                              </span>
+                            )}
+                          </div>
+                          {group.brushes.map((preset) => renderBrushCard(preset, false))}
+                        </div>
+                      );
+                    })
+                  : visibleBrushes.map((preset) => renderBrushCard(preset, showPackBadge))}
+
+                {hasMore ? (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((n) => n + PAGE_SIZE)}
+                    className="studio-chip mt-1 w-full justify-center tabular-nums"
+                  >
+                    Load more (showing {visibleBrushes.length} of {filtered.length})
+                  </button>
+                ) : null}
+              </>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Quick stroke feel controls */}
-      <div className="flex flex-col gap-1.5 border-t border-[var(--studio-divider)] px-3 py-2.5">
+      <div className="flex shrink-0 flex-col gap-1.5 border-t border-[var(--studio-divider)] px-3 py-2.5">
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
