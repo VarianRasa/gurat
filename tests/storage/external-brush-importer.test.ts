@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   apply3DConversionMode,
   importExternalBrushBuffer,
@@ -753,5 +753,165 @@ describe('ExternalBrushImporter', () => {
     expect(afterFail.some((b) => b.id === 'should-not-write')).toBe(false);
     expect(await store.saveCustomBrushes([])).toEqual([]);
     store.close();
+  });
+
+  it('rejects crafted ABR PackBits RLE entries with invalid rowCounts before allocation', async () => {
+    const buildMalformedRleAbrV1 = (
+      width: number,
+      height: number,
+      rowCounts: number[],
+      trailingBytes = 0,
+    ): ArrayBuffer => {
+      const body = new ByteBuilder()
+        .pushU32BE(0) // misc
+        .pushU16BE(25) // spacing
+        .pushU8(1) // antialias
+        .pushZeros(8) // shortBounds
+        .pushI32BE(0) // top
+        .pushI32BE(0) // left
+        .pushI32BE(height) // bottom
+        .pushI32BE(width) // right
+        .pushU16BE(8) // depth
+        .pushU8(1); // compression = PackBits RLE
+      for (const c of rowCounts) body.pushU16BE(c);
+      if (trailingBytes > 0) body.pushZeros(trailingBytes);
+      const bodyBytes = body.toUint8Array();
+      return new ByteBuilder()
+        .pushU16BE(1)
+        .pushU16BE(1)
+        .pushU16BE(2)
+        .pushU32BE(bodyBytes.length)
+        .pushBytes(bodyBytes)
+        .toArrayBuffer();
+    };
+
+    // Case 1: Zero rowCounts for a 4x2 tip (tight minimum is 2 bytes/row)
+    const zeroCountsRes = await importExternalBrushBuffer(
+      'zero-rle.abr',
+      buildMalformedRleAbrV1(4, 2, [0, 0]),
+    );
+    expect(zeroCountsRes.ok).toBe(false);
+
+    // Case 2: rowCount=1 is below minimum 2 bytes for width=4
+    const tinyCountRes = await importExternalBrushBuffer(
+      'tiny-rle.abr',
+      buildMalformedRleAbrV1(4, 2, [1, 2], 4),
+    );
+    expect(tinyCountRes.ok).toBe(false);
+
+    // Case 3: Each row meets minimum (>=2) but sum exceeds remaining entry payload
+    const overflowSumRes = await importExternalBrushBuffer(
+      'overflow-rle.abr',
+      buildMalformedRleAbrV1(4, 2, [4, 4], 4),
+    );
+    expect(overflowSumRes.ok).toBe(false);
+  });
+
+  it('clamps extreme MyPaint radius_logarithmic before Math.exp to avoid Infinity', async () => {
+    const hugeMyb = JSON.stringify({
+      version: 3,
+      settings: {
+        radius_logarithmic: { base_value: 1000 },
+        opaque: { base_value: 1 },
+      },
+    });
+    const res = await importExternalBrushBuffer(
+      'Huge.myb',
+      utf8Encoder.encode(hugeMyb).buffer as ArrayBuffer,
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.candidates[0].baseDefinition.defaultSize).toBe(0.45);
+  });
+
+  it('rejects truncated ABR v6 samp entries before skipping preamble bytes', async () => {
+    const truncatedEntry = new ByteBuilder()
+      .pushU8(3)
+      .pushAscii('Bad')
+      .pushZeros(6) // shorter than v6 subVersion=1 preamble (10) + 19-byte header
+      .toUint8Array();
+    const samp = new ByteBuilder()
+      .pushU32BE(truncatedEntry.length)
+      .pushBytes(truncatedEntry);
+    const pad = (4 - (truncatedEntry.length % 4)) % 4;
+    if (pad > 0) samp.pushZeros(pad);
+    const sampBytes = samp.toUint8Array();
+    const file = new ByteBuilder()
+      .pushU16BE(6)
+      .pushU16BE(1)
+      .pushAscii('8BIM')
+      .pushAscii('samp')
+      .pushU32BE(sampBytes.length)
+      .pushBytes(sampBytes)
+      .toArrayBuffer();
+
+    const res = await importExternalBrushBuffer('truncated-v6.abr', file);
+    expect(res.ok).toBe(false);
+
+    // Valid tip followed by truncated preamble-plus-header entry skips malformed record cleanly
+    const partialHeaderEntry = new ByteBuilder()
+      .pushU8(4)
+      .pushAscii('Half')
+      .pushZeros(10 + 10) // preamble fits, 19-byte bounds header truncated
+      .toUint8Array();
+    const validTipEntry = new ByteBuilder()
+      .pushU8(4)
+      .pushAscii('Good')
+      .pushZeros(10)
+      .pushI32BE(0)
+      .pushI32BE(0)
+      .pushI32BE(2)
+      .pushI32BE(2)
+      .pushU16BE(8)
+      .pushU8(0)
+      .pushBytes([0, 64, 128, 255])
+      .toUint8Array();
+    const mixedSamp = new ByteBuilder()
+      .pushU32BE(partialHeaderEntry.length)
+      .pushBytes(partialHeaderEntry);
+    const partialPad = (4 - (partialHeaderEntry.length % 4)) % 4;
+    if (partialPad > 0) mixedSamp.pushZeros(partialPad);
+    mixedSamp.pushU32BE(validTipEntry.length).pushBytes(validTipEntry);
+    const validPad = (4 - (validTipEntry.length % 4)) % 4;
+    if (validPad > 0) mixedSamp.pushZeros(validPad);
+    const mixedSampBytes = mixedSamp.toUint8Array();
+    const mixedFile = new ByteBuilder()
+      .pushU16BE(6)
+      .pushU16BE(1)
+      .pushAscii('8BIM')
+      .pushAscii('samp')
+      .pushU32BE(mixedSampBytes.length)
+      .pushBytes(mixedSampBytes)
+      .toArrayBuffer();
+
+    const mixedRes = await importExternalBrushBuffer('mixed-v6.abr', mixedFile);
+    expect(mixedRes.ok).toBe(true);
+    if (!mixedRes.ok) return;
+    expect(mixedRes.candidates.map((c) => c.name)).toEqual(['Good']);
+    expect(mixedRes.warnings.some((w) => w.includes('malformed sampled brush'))).toBe(true);
+  });
+
+  it('drops corrupt PNG tips instead of passing raw bytes through when createImageBitmap throws', async () => {
+    const badBitmap = vi.fn().mockRejectedValue(new Error('Corrupt IDAT'));
+    vi.stubGlobal('createImageBitmap', badBitmap);
+    try {
+      const corruptPng = makeMinimalValidPng(2, 2);
+      const zipBuf = await buildZip([
+        { name: 'Shape.png', data: corruptPng, method: 0 },
+        {
+          name: 'Brush.archive',
+          data: utf8Encoder.encode('<plist><dict><key>name</key><string>Corrupt Tip</string></dict></plist>'),
+          method: 0,
+        },
+      ]);
+      const res = await importExternalBrushBuffer('corrupt.brush', zipBuf);
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(badBitmap).toHaveBeenCalledTimes(1);
+      expect(res.candidates[0].tipDataUrl).toBeUndefined();
+      expect(res.warnings.some((w) => w.toLowerCase().includes('corrupt'))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

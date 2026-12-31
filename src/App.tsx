@@ -129,6 +129,7 @@ export default function App() {
   const setLayersCanvasId = useGuratStore((s) => s.setLayersCanvasId);
   const setSettingsOpen = useGuratStore((s) => s.setSettingsOpen);
   const closeCustomBrushStudio = useGuratStore((s) => s.closeCustomBrushStudio);
+  const setExternalImportOpen = useGuratStore((s) => s.setExternalImportOpen);
   const closeAuthModal = useGuratStore((s) => s.closeAuthModal);
   const closeCommunity = useGuratStore((s) => s.closeCommunity);
   const closePublishModal = useGuratStore((s) => s.closePublishModal);
@@ -151,6 +152,16 @@ export default function App() {
   } | null>(null);
   const [isSavingExternalImport, setIsSavingExternalImport] = useState(false);
   const [externalImportError, setExternalImportError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setExternalImportOpen(pendingExternalImport !== null);
+  }, [pendingExternalImport, setExternalImportOpen]);
+
+  useEffect(() => {
+    return () => {
+      setExternalImportOpen(false);
+    };
+  }, [setExternalImportOpen]);
 
   const projectStoreRef = useRef<ProjectStore | null>(null);
   const hydratedRef = useRef(false);
@@ -989,7 +1000,8 @@ export default function App() {
     if (isSavingExternalImport) return;
     setPendingExternalImport(null);
     setExternalImportError(null);
-  }, [isSavingExternalImport]);
+    setExternalImportOpen(false);
+  }, [isSavingExternalImport, setExternalImportOpen]);
 
   const handleConfirmExternalImport = useCallback(
     async (brushes: CustomBrushDefinition[]) => {
@@ -1011,6 +1023,7 @@ export default function App() {
           engine?.setBrush(saved[0].id);
         }
         setPendingExternalImport(null);
+        setExternalImportOpen(false);
         setOpenPopover('brush');
         const label = saved.length === 1 ? 'brush' : 'brushes';
         useGuratStore
@@ -1024,7 +1037,7 @@ export default function App() {
         setIsSavingExternalImport(false);
       }
     },
-    [engine, pendingExternalImport, setOpenPopover],
+    [engine, pendingExternalImport, setExternalImportOpen, setOpenPopover],
   );
 
   const handleImportCustomBrushFile = useCallback(

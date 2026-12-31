@@ -1992,7 +1992,7 @@ export function CustomBrushModal({
         {/* Body */}
         <div className="studio-scrollbar grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 lg:grid-cols-[minmax(300px,360px)_1fr] lg:p-5">
           {/* Left / Top Scratch Pad + Identity */}
-          <div className="flex flex-col gap-3.5">
+          <div className="flex flex-col gap-3.5 lg:sticky lg:top-0 lg:self-start">
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[12px] font-semibold tracking-tight">

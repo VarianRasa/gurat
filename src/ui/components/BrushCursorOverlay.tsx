@@ -546,6 +546,7 @@ export function BrushCursorOverlay({
   const openPopover = useGuratStore((s) => s.openPopover);
   const settingsOpen = useGuratStore((s) => s.settingsOpen);
   const customBrushModalOpen = useGuratStore((s) => s.customBrushModalOpen);
+  const externalImportOpen = useGuratStore((s) => s.externalImportOpen);
   const authModalOpen = useGuratStore((s) => s.authModalOpen);
   const communityOpen = useGuratStore((s) => s.communityOpen);
   const publishModalOpen = useGuratStore((s) => s.publishModalOpen);
@@ -572,6 +573,7 @@ export function BrushCursorOverlay({
     openPopover !== 'none' ||
     settingsOpen ||
     customBrushModalOpen ||
+    externalImportOpen ||
     authModalOpen ||
     communityOpen ||
     publishModalOpen;

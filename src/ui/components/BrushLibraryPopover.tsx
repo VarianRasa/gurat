@@ -967,7 +967,7 @@ export function BrushLibraryPopover({
                   className={`inline-flex rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none ${
                     active
                       ? 'bg-[var(--studio-active-fg)]/18 text-[var(--studio-active-fg)]'
-                      : 'bg-[var(--studio-hover)] text-[var(--studio-fg-muted)]'
+                      : 'bg-[var(--studio-hover)] text-[var(--studio-fg)]'
                   }`}
                 >
                   {geometryTag}

@@ -569,7 +569,10 @@ async function normalizePngBytesToTipDataUrl(
         if (encoded) return { dataUrl: encoded };
       }
     } catch {
-      // Headless or restricted environments fall through to validated pass-through.
+      return {
+        dataUrl: null,
+        warning: 'Skipped corrupted or unreadable PNG brush tip image.',
+      };
     } finally {
       bitmap?.close();
     }
@@ -737,7 +740,7 @@ function parseMyPaintBrushObject(
       builder,
       grainTextureId: grain,
       defaultMaterialMode: 'shaded',
-      defaultSize: clamp(Math.exp(radiusLog) * 0.016, 0.008, 0.45),
+      defaultSize: clamp(Math.exp(clamp(radiusLog, -10, 10)) * 0.016, 0.008, 0.45),
       defaultOpacity: clamp(opaque, 0.05, 1),
       spacing: clamp(2.0 / Math.max(0.25, dabsPerBasicRadius), 0.1, 4.0),
       jitterOffset: clamp(offsetByRandom, 0, 3.0),
@@ -984,17 +987,20 @@ function decodeAbrPixels(
       return null;
     }
     const rowCounts = new Uint16Array(height);
+    const minEncodedRowBytes = Math.ceil(rowBytes / 128) * 2;
+    let totalEncodedBytes = 0;
     for (let y = 0; y < height; y++) {
       const c = reader.readU16BE();
-      if (c === null) return null;
+      if (c === null || c < minEncodedRowBytes) return null;
       rowCounts[y] = c;
+      totalEncodedBytes += c;
+    }
+    if (totalEncodedBytes > entryEnd - reader.offset) {
+      return null;
     }
     rawData = new Uint8Array(totalBytes);
     for (let y = 0; y < height; y++) {
       const count = rowCounts[y];
-      if (reader.offset + count > entryEnd) {
-        return null;
-      }
       const row = decodePackBitsRow(reader.bytes, reader.offset, count, rowBytes);
       if (!row) return null;
       rawData.set(row, y * rowBytes);
@@ -1164,7 +1170,11 @@ async function parsePhotoshopAbr(bytes: Uint8Array, fileName: string): Promise<E
 
           const rawId = reader.readPascalString();
           const preambleLen = subVersion === 1 ? 10 : 264;
-          const preambleOk = rawId !== null && reader.skip(preambleLen);
+          const headerWithinEntry =
+            rawId !== null &&
+            reader.offset <= entryEnd &&
+            reader.offset + preambleLen + 19 <= entryEnd;
+          const preambleOk = headerWithinEntry && reader.skip(preambleLen);
           const top = reader.readI32BE();
           const left = reader.readI32BE();
           const bottom = reader.readI32BE();

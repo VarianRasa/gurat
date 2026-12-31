@@ -10,7 +10,10 @@ import {
 } from '../animation/TimelineManager';
 import { getBrushPreset, type BrushPreset } from '../brushes/BrushPresets';
 import { brushRegistry } from '../brushes/BrushRegistry';
-import { BrushTextureFactory } from '../brushes/BrushTextureFactory';
+import {
+  BrushTextureFactory,
+  isValidCustomTipDataUrl,
+} from '../brushes/BrushTextureFactory';
 import {
   DynamicStrokeBuffer,
   buildStrokeGeometry,
@@ -6997,15 +7000,19 @@ export class GuratEngine {
     shaderFx?: BrushPreset['shaderFx'],
     shaderSpeed?: number,
   ): THREE.Material {
+    const normalizedCustomTip =
+      customTipDataUrl && isValidCustomTipDataUrl(customTipDataUrl)
+        ? customTipDataUrl
+        : undefined;
     if (
       current.userData.guratMode !== config.mode ||
       current.userData.guratGrainId !== grainId ||
-      current.userData.guratCustomTipDataUrl !== customTipDataUrl
+      current.userData.guratCustomTipDataUrl !== normalizedCustomTip
     ) {
       const next = this.materialFactory.createMaterial(
         config,
         grainId,
-        customTipDataUrl,
+        normalizedCustomTip,
         true,
         hasPointColor,
         shaderFx,

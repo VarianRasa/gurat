@@ -80,6 +80,7 @@ describe('Monochrome Brush Pack Tool Icons & Dynamic Brush Cursor', () => {
       openPopover: 'none',
       settingsOpen: false,
       customBrushModalOpen: false,
+      externalImportOpen: false,
       authModalOpen: false,
       communityOpen: false,
       publishModalOpen: false,
@@ -257,6 +258,19 @@ describe('Monochrome Brush Pack Tool Icons & Dynamic Brush Cursor', () => {
     act(() => {
       useGuratStore.getState().setOpenPopover('none');
     });
+
+    // Opening external brush import modal hides overlay and restores native cursor
+    act(() => {
+      useGuratStore.getState().setExternalImportOpen(true);
+    });
+    expect(overlay.style.opacity).toBe('0');
+    expect(onNativeHidden).toHaveBeenLastCalledWith(false);
+
+    act(() => {
+      useGuratStore.getState().setExternalImportOpen(false);
+    });
+    expect(overlay.style.opacity).toBe('1');
+    expect(onNativeHidden).toHaveBeenLastCalledWith(true);
 
     // 2. Stylus (pen) pressure scales live footprint
     fireEvent.pointerDown(viewport, {

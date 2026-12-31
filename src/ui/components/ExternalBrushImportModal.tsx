@@ -114,8 +114,13 @@ function buildNameDrafts(candidates: ImportedBrushCandidate[]): Record<string, s
   return drafts;
 }
 
-export function ExternalBrushImportModal({
-  open,
+export function ExternalBrushImportModal(props: ExternalBrushImportModalProps) {
+  if (!props.open) return null;
+  const batchKey = `${props.fileName}\0${props.format}\0${props.candidates.map((c) => c.tempId).join('\0')}`;
+  return <ExternalBrushImportModalContent key={batchKey} {...props} />;
+}
+
+function ExternalBrushImportModalContent({
   fileName,
   format,
   candidates,
@@ -139,25 +144,17 @@ export function ExternalBrushImportModal({
   const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
-    setSelectedIds(new Set(candidates.map((c) => c.tempId)));
-    setNameDrafts(buildNameDrafts(candidates));
-    setConversionMode(pickDefaultConversionMode(candidates));
-    setLocalError(null);
-  }, [open, fileName, format, candidates]);
-
-  useEffect(() => {
-    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isSaving) {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, isSaving, onClose]);
+  }, [isSaving, onClose]);
 
   const dedupedWarnings = useMemo(() => {
     const unique: string[] = [];
@@ -170,8 +167,6 @@ export function ExternalBrushImportModal({
     }
     return unique;
   }, [warnings]);
-
-  if (!open) return null;
 
   const totalCount = candidates.length;
   const selectedCount = candidates.reduce(
@@ -450,7 +445,7 @@ export function ExternalBrushImportModal({
                     className={`flex items-center gap-2 rounded-2xl border p-2 transition-colors ${
                       selected
                         ? 'border-[var(--studio-active-bg)] bg-[var(--studio-surface-subtle)]'
-                        : 'border-[var(--studio-border)] bg-transparent opacity-80'
+                        : 'border-[var(--studio-border)] bg-transparent'
                     }`}
                   >
                     <label className="flex min-h-10 min-w-10 shrink-0 cursor-pointer items-center justify-center rounded-xl hover:bg-[var(--studio-hover)]">
@@ -466,6 +461,8 @@ export function ExternalBrushImportModal({
 
                     <div
                       className={`flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--studio-border)] ${
+                        selected ? '' : 'opacity-65'
+                      } ${
                         itemHasTip
                           ? 'bg-[#1a1d24] p-1'
                           : 'bg-[var(--studio-surface-elevated)] text-[var(--studio-fg)]'
@@ -493,7 +490,7 @@ export function ExternalBrushImportModal({
                         className="min-h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2.5 text-[12px] font-medium text-[var(--studio-fg)] placeholder:text-[var(--studio-fg-muted)] focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)] disabled:cursor-not-allowed disabled:opacity-60"
                       />
                       <div className="flex flex-wrap items-center gap-1 px-0.5">
-                        <span className="inline-flex rounded-full bg-[var(--studio-hover)] px-2 py-0.5 text-[10px] font-medium leading-none text-[var(--studio-fg-muted)]">
+                        <span className="inline-flex rounded-full bg-[var(--studio-hover)] px-2 py-0.5 text-[10px] font-medium leading-none text-[var(--studio-fg)]">
                           {itemHasTip ? 'Raster Tip' : grainLabel}
                         </span>
                         {candidate.warnings && candidate.warnings.length > 0 ? (

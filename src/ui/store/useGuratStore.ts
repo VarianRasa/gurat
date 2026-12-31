@@ -102,6 +102,7 @@ export interface GuratStoreState {
   transformPadMode: TransformPadMode;
   customBrushModalOpen: boolean;
   editingBrushId: string | null;
+  externalImportOpen: boolean;
   currentUser: AuthUser | null;
   authProviders: AuthProvidersInfo | null;
   authModalOpen: boolean;
@@ -137,6 +138,7 @@ export interface GuratStoreState {
   openSettings(tab?: SettingsTab): void;
   openCustomBrushStudio(sourceBrushId?: string | null): void;
   closeCustomBrushStudio(): void;
+  setExternalImportOpen(open: boolean): void;
   setCurrentUser(user: AuthUser | null): void;
   setAuthProviders(providers: AuthProvidersInfo | null): void;
   openAuthModal(mode?: 'login' | 'register'): void;
@@ -202,6 +204,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   transformPadMode: 'joystick',
   customBrushModalOpen: false,
   editingBrushId: null,
+  externalImportOpen: false,
   currentUser: null,
   authProviders: null,
   authModalOpen: false,
@@ -411,6 +414,12 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
       customBrushModalOpen: false,
       editingBrushId: null,
     });
+  },
+
+  setExternalImportOpen(externalImportOpen) {
+    if (get().externalImportOpen !== externalImportOpen) {
+      set({ externalImportOpen });
+    }
   },
 
   setCurrentUser(currentUser) {
