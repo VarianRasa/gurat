@@ -2,16 +2,22 @@ import {
   BRUSH_CATEGORIES,
   BRUSH_GEOMETRY_KINDS,
   BRUSH_PACK_IDS,
+  BRUSH_SHADER_FX_IDS,
   GRAIN_TEXTURE_IDS,
+  HULL_STYLES,
   MAX_CUSTOM_TIP_DATA_URL_LENGTH,
+  MOLDING_PROFILES,
   SAFE_CUSTOM_TIP_DATA_URL,
   TUBE_PROFILES,
   type BrushCategory,
   type BrushGeometryKind,
   type BrushPackId,
+  type BrushShaderFx,
   type CustomBrushDefinition,
   type GrainTextureId,
+  type HullStyle,
   type MaterialMode,
+  type MoldingProfile,
   type TubeProfile,
 } from '../engine/core/types';
 
@@ -35,6 +41,9 @@ const VALID_MATERIAL_MODES: ReadonlySet<string> = new Set<MaterialMode>([
   'cutout',
 ]);
 const VALID_TUBE_PROFILES: ReadonlySet<string> = new Set<string>(TUBE_PROFILES);
+const VALID_HULL_STYLES: ReadonlySet<string> = new Set<string>(HULL_STYLES);
+const VALID_MOLDING_PROFILES: ReadonlySet<string> = new Set<string>(MOLDING_PROFILES);
+const VALID_SHADER_FX_IDS: ReadonlySet<string> = new Set<string>(BRUSH_SHADER_FX_IDS);
 const VALID_PACK_IDS: ReadonlySet<string> = new Set<string>(BRUSH_PACK_IDS);
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
@@ -134,6 +143,30 @@ export function parseCustomBrushDefinition(raw: unknown): ParseCustomBrushResult
       };
     }
   }
+  if (raw.hullStyle !== undefined) {
+    if (typeof raw.hullStyle !== 'string' || !VALID_HULL_STYLES.has(raw.hullStyle)) {
+      return {
+        ok: false,
+        error: `Brush "${id}" has unsupported hullStyle "${String(raw.hullStyle)}".`,
+      };
+    }
+  }
+  if (raw.moldingProfile !== undefined) {
+    if (typeof raw.moldingProfile !== 'string' || !VALID_MOLDING_PROFILES.has(raw.moldingProfile)) {
+      return {
+        ok: false,
+        error: `Brush "${id}" has unsupported moldingProfile "${String(raw.moldingProfile)}".`,
+      };
+    }
+  }
+  if (raw.shaderFx !== undefined) {
+    if (typeof raw.shaderFx !== 'string' || !VALID_SHADER_FX_IDS.has(raw.shaderFx)) {
+      return {
+        ok: false,
+        error: `Brush "${id}" has unsupported shaderFx "${String(raw.shaderFx)}".`,
+      };
+    }
+  }
 
   let customTipDataUrl: string | undefined;
   if (raw.customTipDataUrl !== undefined && raw.customTipDataUrl !== null && raw.customTipDataUrl !== '') {
@@ -223,6 +256,30 @@ export function parseCustomBrushDefinition(raw: unknown): ParseCustomBrushResult
   }
   if (isFiniteNumber(raw.clusterPuffs)) {
     brush.clusterPuffs = Math.round(clamp(raw.clusterPuffs, 2, 8, 4));
+  }
+  if (typeof raw.hullStyle === 'string') {
+    brush.hullStyle = raw.hullStyle as HullStyle;
+  }
+  if (isFiniteNumber(raw.braidStrands)) {
+    brush.braidStrands = Math.round(clamp(raw.braidStrands, 2, 4, 3));
+  }
+  if (isFiniteNumber(raw.braidTwistRate)) {
+    brush.braidTwistRate = round4(clamp(raw.braidTwistRate, 0.5, 6.0, 2.2));
+  }
+  if (isFiniteNumber(raw.webDensity)) {
+    brush.webDensity = round4(clamp(raw.webDensity, 0.1, 1.0, 0.55));
+  }
+  if (isFiniteNumber(raw.webReach)) {
+    brush.webReach = round4(clamp(raw.webReach, 0.1, 1.2, 0.65));
+  }
+  if (typeof raw.moldingProfile === 'string') {
+    brush.moldingProfile = raw.moldingProfile as MoldingProfile;
+  }
+  if (typeof raw.shaderFx === 'string') {
+    brush.shaderFx = raw.shaderFx as BrushShaderFx;
+  }
+  if (isFiniteNumber(raw.shaderSpeed)) {
+    brush.shaderSpeed = round4(clamp(raw.shaderSpeed, 0.2, 4.0, 1.0));
   }
   if (isFiniteNumber(raw.hueJitter)) {
     brush.hueJitter = round4(clamp(raw.hueJitter, 0, 0.5, 0));

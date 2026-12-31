@@ -97,9 +97,9 @@ describe('Pro Studio 640+ BrushLibraryPopover & CustomBrushModal v2', () => {
     vi.restoreAllMocks();
   });
 
-  it('displays 640+ presets count, all 20 Studio Packs, and paginates All with Load more', () => {
-    expect(BRUSH_PRESETS.length).toBeGreaterThanOrEqual(640);
-    expect(BRUSH_PACKS.length).toBe(20);
+  it('displays 1280+ presets count, all 32 Studio Packs, and paginates All with Load more', () => {
+    expect(BRUSH_PRESETS.length).toBeGreaterThanOrEqual(1280);
+    expect(BRUSH_PACKS.length).toBe(32);
 
     const { engine } = createMockEngine();
     detach = useGuratStore.getState().attachEngine(engine);
@@ -114,10 +114,10 @@ describe('Pro Studio 640+ BrushLibraryPopover & CustomBrushModal v2', () => {
     expect(library.textContent).toContain(`${BRUSH_PRESETS.length}+`);
     expect(library.textContent).toContain(`${BRUSH_PRESETS.length} presets (0 custom)`);
 
-    // All 20 Studio Pack pills plus "All Packs" are present
+    // All 32 Studio Pack pills plus "All Packs" are present
     const packsGroup = screen.getByRole('group', { name: 'Brush packs' });
     const packButtons = within(packsGroup).getAllByRole('button');
-    expect(packButtons.length).toBe(21);
+    expect(packButtons.length).toBe(33);
     for (const pack of BRUSH_PACKS) {
       expect(within(packsGroup).getByRole('button', { name: new RegExp(pack.name, 'i') })).toBeTruthy();
     }
@@ -250,17 +250,17 @@ describe('Pro Studio 640+ BrushLibraryPopover & CustomBrushModal v2', () => {
       expect(within(profileGroup).getByRole('button', { name: label })).toBeTruthy();
     }
 
-    // All 40 procedural grains render by default and filter cleanly
+    // All 60 procedural grains render by default and filter cleanly
     const grainGroup = screen.getByRole('group', { name: 'Grain texture' });
-    expect(within(grainGroup).getAllByRole('button').length).toBe(40);
-    expect(GRAIN_TEXTURE_IDS.length).toBe(40);
+    expect(within(grainGroup).getAllByRole('button').length).toBe(60);
+    expect(GRAIN_TEXTURE_IDS.length).toBe(60);
 
     const grainFilterInput = screen.getByLabelText('Filter grain textures');
     fireEvent.change(grainFilterInput, { target: { value: 'glitch' } });
     expect(within(grainGroup).getAllByRole('button').length).toBe(1);
     expect(within(grainGroup).getByRole('button', { name: 'Glitch' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Clear grain filter' }));
-    expect(within(grainGroup).getAllByRole('button').length).toBe(40);
+    expect(within(grainGroup).getAllByRole('button').length).toBe(60);
 
     // Contextual sliders for Bevel Ribbon, Chain Stamp, Volumetric Cluster
     fireEvent.click(within(profileGroup).getByRole('button', { name: 'Bevel Ribbon' }));

@@ -53,6 +53,26 @@ export const GRAIN_TEXTURE_IDS = [
   'foam',
   'smoke',
   'glitch',
+  'fire-wisps',
+  'lightning-arc',
+  'plasma-veil',
+  'caustics',
+  'terrazzo',
+  'herringbone',
+  'woodgrain',
+  'marble-vein',
+  'concrete',
+  'metal-brush',
+  'knitted-wool',
+  'denim-weave',
+  'carbon-fiber',
+  'mosaic-tile',
+  'circuit-trace',
+  'constellation',
+  'snowflake',
+  'feather-barb',
+  'sumi-dry',
+  'mypaint-charcoal',
 ] as const;
 
 export type GrainTextureId = (typeof GRAIN_TEXTURE_IDS)[number];
@@ -91,6 +111,18 @@ export const BRUSH_PACK_IDS = [
   'chains-fabrics',
   'neon-scifi-fx',
   'halftone-retro',
+  'animated-fire-plasma',
+  'animated-electric-comet',
+  'animated-water-shimmer',
+  'hull-lowpoly-sculpt',
+  'braids-ropes-cables',
+  'architecture-molding',
+  'harmony-web-sketch',
+  'mypaint-natural-media',
+  'textiles-knits-weaves',
+  'stone-wood-materials',
+  'scifi-circuit-tech',
+  'cosmic-weather-particles',
 ] as const;
 
 export type BrushPackId = (typeof BRUSH_PACK_IDS)[number];
@@ -111,9 +143,42 @@ export const BRUSH_GEOMETRY_KINDS = [
   'chain-stamp',
   'bevel-ribbon',
   'volumetric-cluster',
+  'hull-sculpt',
+  'twisted-braid',
+  'harmony-web',
+  'architectural-extrude',
 ] as const;
 
 export type BrushGeometryKind = (typeof BRUSH_GEOMETRY_KINDS)[number];
+
+export const HULL_STYLES = ['faceted', 'diamond', 'smooth', 'ribbon-hull'] as const;
+
+export type HullStyle = (typeof HULL_STYLES)[number];
+
+export const MOLDING_PROFILES = [
+  'cornice',
+  'i-beam',
+  'arch',
+  'pipe-flange',
+  'stair-step',
+  'chevron',
+] as const;
+
+export type MoldingProfile = (typeof MOLDING_PROFILES)[number];
+
+export const BRUSH_SHADER_FX_IDS = [
+  'none',
+  'fire',
+  'electricity',
+  'plasma',
+  'comet',
+  'rainbow-wave',
+  'shimmer',
+  'pulse-glow',
+  'water-flow',
+] as const;
+
+export type BrushShaderFx = (typeof BRUSH_SHADER_FX_IDS)[number];
 
 export const TUBE_PROFILES = [
   'round',
@@ -156,6 +221,14 @@ export interface BrushPreset {
   bevelDepth?: number;
   chainRepeat?: number;
   clusterPuffs?: number;
+  hullStyle?: HullStyle;
+  braidStrands?: number;
+  braidTwistRate?: number;
+  webDensity?: number;
+  webReach?: number;
+  moldingProfile?: MoldingProfile;
+  shaderFx?: BrushShaderFx;
+  shaderSpeed?: number;
   hueJitter?: number;
   saturationJitter?: number;
   lightnessJitter?: number;

@@ -168,6 +168,26 @@ const GRAIN_LABELS: Readonly<Record<GrainTextureId, string>> = {
   foam: 'Foam',
   smoke: 'Smoke',
   glitch: 'Glitch',
+  'fire-wisps': 'Fire Wisps',
+  'lightning-arc': 'Lightning Arc',
+  'plasma-veil': 'Plasma Veil',
+  caustics: 'Caustics',
+  terrazzo: 'Terrazzo',
+  herringbone: 'Herringbone',
+  woodgrain: 'Woodgrain',
+  'marble-vein': 'Marble Vein',
+  concrete: 'Concrete',
+  'metal-brush': 'Metal Brush',
+  'knitted-wool': 'Knitted Wool',
+  'denim-weave': 'Denim Weave',
+  'carbon-fiber': 'Carbon Fiber',
+  'mosaic-tile': 'Mosaic Tile',
+  'circuit-trace': 'Circuit Trace',
+  constellation: 'Constellation',
+  snowflake: 'Snowflake',
+  'feather-barb': 'Feather Barb',
+  'sumi-dry': 'Sumi Dry',
+  'mypaint-charcoal': 'MyPaint Charcoal',
 };
 
 const MAX_TIP_DIMENSION = 256;
@@ -343,6 +363,11 @@ function resolveProfileId(brush: Pick<BrushPreset, 'builder' | 'tubeProfile'>): 
       return 'chain-stamp';
     case 'volumetric-cluster':
       return 'volumetric-cluster';
+    case 'hull-sculpt':
+    case 'twisted-braid':
+    case 'harmony-web':
+    case 'architectural-extrude':
+      return 'flat-ribbon';
     case 'tube':
       switch (brush.tubeProfile) {
         case 'oval':

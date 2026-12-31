@@ -169,7 +169,7 @@ export class BrushRegistry {
       pool = this.getAllBrushes();
     }
 
-    return pool.filter((brush) => {
+    const filtered = pool.filter((brush) => {
       if (options.onlyCustom && brush.isBuiltIn !== false) return false;
       if (options.onlyFavorites && !this.favorites.has(brush.id)) return false;
       if (options.packId && brush.packId !== options.packId) return false;
@@ -191,6 +191,24 @@ export class BrushRegistry {
         .toLowerCase();
       return tokens.every((tok) => haystack.includes(tok));
     });
+
+    if (tokens.length === 0) {
+      return filtered;
+    }
+
+    // Rank direct name matches ahead of description/tag matches so custom & exact hits never hide on page 2.
+    const scored = filtered.map((brush, index) => {
+      const lowerName = brush.name.toLowerCase();
+      let score = 0;
+      if (lowerName === rawQuery) score += 100;
+      else if (lowerName.includes(rawQuery)) score += 60;
+      if (tokens.every((tok) => lowerName.includes(tok))) score += 30;
+      else if (tokens.some((tok) => lowerName.includes(tok))) score += 10;
+      if (brush.isBuiltIn === false) score += 5;
+      return { brush, score, index };
+    });
+    scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index));
+    return scored.map((entry) => entry.brush);
   }
 
   hasBuiltIn(id: string): boolean {

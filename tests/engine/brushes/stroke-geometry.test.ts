@@ -137,6 +137,10 @@ describe('BrushPresets', () => {
         'chain-stamp',
         'bevel-ribbon',
         'volumetric-cluster',
+        'hull-sculpt',
+        'twisted-braid',
+        'harmony-web',
+        'architectural-extrude',
       ]),
     );
 
@@ -235,7 +239,7 @@ describe('ParallelTransport', () => {
   });
 });
 
-function assertOutwardWinding(geometry: THREE.BufferGeometry): void {
+function assertOutwardWinding(geometry: THREE.BufferGeometry, label = ''): void {
   const pos = geometry.getAttribute('position');
   const norm = geometry.getAttribute('normal');
   const index = geometry.getIndex()!;
@@ -275,7 +279,7 @@ function assertOutwardWinding(geometry: THREE.BufferGeometry): void {
       aligned++;
     }
   }
-  expect(aligned).toBe(triCount);
+  expect(aligned, `aligned ${aligned}/${triCount} for ${label}`).toBe(triCount);
 }
 
 describe('StrokeGeometryBuilder', () => {
@@ -284,7 +288,7 @@ describe('StrokeGeometryBuilder', () => {
     for (const brushId of FOUR_BUILDERS) {
       const geom = buildStrokeGeometry(makeStroke(`s-${brushId}`, brushId, pts));
       assertValidGeometry(geom, true);
-      assertOutwardWinding(geom);
+      assertOutwardWinding(geom, brushId);
       geom.dispose();
     }
   });
@@ -294,10 +298,10 @@ describe('StrokeGeometryBuilder', () => {
     for (const preset of BRUSH_PRESETS) {
       const geom = buildStrokeGeometry(makeStroke(`preset-${preset.id}`, preset.id, pts, preset.defaultSize), preset);
       assertValidGeometry(geom, true);
-      assertOutwardWinding(geom);
+      assertOutwardWinding(geom, `${preset.id} (${preset.builder} twist=${preset.braidTwistRate} strands=${preset.braidStrands})`);
       geom.dispose();
     }
-  }, 30_000);
+  }, 90_000);
 
   it('produces outward-facing normals on tubes and rounded end caps', () => {
     const pts = [

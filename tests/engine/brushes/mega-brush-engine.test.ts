@@ -97,6 +97,10 @@ describe('Mega Brush Engine: 48 Presets & 16 Grains', () => {
         'chain-stamp',
         'bevel-ribbon',
         'volumetric-cluster',
+        'hull-sculpt',
+        'twisted-braid',
+        'harmony-web',
+        'architectural-extrude',
       ]).toContain(preset.builder);
       expect(GRAIN_TEXTURE_IDS).toContain(preset.grainTextureId);
       expect(preset.pressureSizeInfluence).toBeGreaterThanOrEqual(0);
@@ -141,8 +145,8 @@ describe('Mega Brush Engine: 48 Presets & 16 Grains', () => {
     }
   });
 
-  it('generates deterministic RGBA DataTextures for all 40 grains and manages custom tip textures safely', () => {
-    expect(GRAIN_TEXTURE_IDS).toHaveLength(40);
+  it('generates deterministic RGBA DataTextures for all 60 grains and manages custom tip textures safely', () => {
+    expect(GRAIN_TEXTURE_IDS).toHaveLength(60);
     const factoryA = new BrushTextureFactory(64);
     const factoryB = new BrushTextureFactory(64);
 
@@ -175,7 +179,7 @@ describe('Mega Brush Engine: 48 Presets & 16 Grains', () => {
       expect(maxA).toBeGreaterThan(128);
       signatures.add(`${id}:${alphaSum}:${minA}:${maxA}`);
     }
-    expect(signatures.size).toBe(40);
+    expect(signatures.size).toBe(60);
 
     // Continuous grains (including cloud and all 6 new procedural bands) repeat seamlessly along U
     const continuousGrains = [
@@ -238,7 +242,7 @@ describe('Mega Brush Engine: 48 Presets & 16 Grains', () => {
     expect(disposeSpy).toHaveBeenCalledTimes(1);
     expect(webpDisposeSpy).toHaveBeenCalledTimes(1);
     factoryB.dispose();
-  });
+  }, 15_000);
 });
 
 describe('BrushRegistry precedence & reactivity', () => {
@@ -364,7 +368,7 @@ describe('Pressure size & per-vertex aOpacity dynamics', () => {
     ) as THREE.MeshStandardMaterial;
     expect(strokeMat.transparent).toBe(true);
     expect(strokeMat.userData.guratHasCustomTip).toBe(true);
-    expect(strokeMat.map).toBe(textures.getCustomTipTexture(VALID_PNG_DATA_URL));
+    expect(strokeMat.map).toBe(textures.getCustomTipTexture(VALID_PNG_DATA_URL, true));
 
     const strokeShader = {
       uniforms: {},

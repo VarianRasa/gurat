@@ -4,10 +4,14 @@ import type {
   BrushPackId,
   BrushPackMeta,
   BrushPreset,
+  BrushShaderFx,
   GrainTextureId,
+  HullStyle,
   MaterialMode,
+  MoldingProfile,
   TubeProfile,
 } from '../core/types';
+import { isStampGrainTexture } from './BrushTextureFactory';
 
 export const BRUSH_PACKS: readonly BrushPackMeta[] = Object.freeze([
   Object.freeze({
@@ -130,6 +134,78 @@ export const BRUSH_PACKS: readonly BrushPackMeta[] = Object.freeze([
     category: 'pattern',
     description: 'Comic halftones, stipple dots, newsprint grains, risograph layers, and retro dither bands.',
   }),
+  Object.freeze({
+    id: 'animated-fire-plasma',
+    name: 'Animated Fire & Plasma',
+    category: 'pattern',
+    description: 'Live flickering flame tongues, ember ribbons, and iridescent plasma waves powered by uTime.',
+  }),
+  Object.freeze({
+    id: 'animated-electric-comet',
+    name: 'Lightning, Comet & Magic',
+    category: 'pattern',
+    description: 'High-voltage animated lightning arcs, travelling comet tails, rainbow waves, and pulse halos.',
+  }),
+  Object.freeze({
+    id: 'animated-water-shimmer',
+    name: 'Flowing Water & Shimmer',
+    category: 'nature',
+    description: 'Scrolling liquid caustics, sparkling metallic glints, bioluminescent ripples, and mist currents.',
+  }),
+  Object.freeze({
+    id: 'hull-lowpoly-sculpt',
+    name: 'Low-Poly & Diamond Hull',
+    category: 'sculpt',
+    description: 'Faceted hexagonal hulls, diamond crystals, smooth sculpted volumes, and folded architectural shells.',
+  }),
+  Object.freeze({
+    id: 'braids-ropes-cables',
+    name: 'Braids, Ropes & Cables',
+    category: 'sculpt',
+    description: 'Helically intertwined multi-strand braids, twisted mooring ropes, yarn cords, and armored cables.',
+  }),
+  Object.freeze({
+    id: 'architecture-molding',
+    name: 'Architecture & Moldings',
+    category: 'sculpt',
+    description: 'Extruded crown cornices, structural I-beams, vaulted arches, pipe flanges, stairs, and chevrons.',
+  }),
+  Object.freeze({
+    id: 'harmony-web-sketch',
+    name: 'Harmony & Web Sketch',
+    category: 'sketch',
+    description: 'Expressive chordal webbing brushes linking curve spans with organic gestural sketch filaments.',
+  }),
+  Object.freeze({
+    id: 'mypaint-natural-media',
+    name: 'MyPaint Classic Media',
+    category: 'paint',
+    description: 'Natural-media recipes inspired by classic charcoal, dry sumi, feathered ink, and bristle blending.',
+  }),
+  Object.freeze({
+    id: 'textiles-knits-weaves',
+    name: 'Textiles, Knits & Weaves',
+    category: 'sculpt',
+    description: 'Knitted wool cables, denim twill bands, herringbone tailoring, lace trims, and stitched seams.',
+  }),
+  Object.freeze({
+    id: 'stone-wood-materials',
+    name: 'Wood, Stone & Metal',
+    category: 'paint',
+    description: 'Terrazzo chips, marble veins, woodgrain planks, architectural concrete, mosaic tile, and brushed metal.',
+  }),
+  Object.freeze({
+    id: 'scifi-circuit-tech',
+    name: 'Sci-Fi Panels & Circuits',
+    category: 'pattern',
+    description: 'Carbon-fiber armor bands, PCB circuit traces, cyber conduits, and energized metallic trim.',
+  }),
+  Object.freeze({
+    id: 'cosmic-weather-particles',
+    name: 'Cosmic, Snow & Embers',
+    category: 'nature',
+    description: 'Constellation maps, crystalline snowflakes, stardust trails, drifting feathers, and nebula plumes.',
+  }),
 ]);
 
 export const LEGACY_PACK_MAP: Readonly<Record<string, BrushPackId>> = Object.freeze({
@@ -203,6 +279,14 @@ interface PackRecipe {
   bevelDepthRange?: readonly [number, number];
   chainRepeatRange?: readonly [number, number];
   clusterPuffsRange?: readonly [number, number];
+  hullStyles?: readonly HullStyle[];
+  braidStrandsRange?: readonly [number, number];
+  braidTwistRange?: readonly [number, number];
+  webDensityRange?: readonly [number, number];
+  webReachRange?: readonly [number, number];
+  moldingProfiles?: readonly MoldingProfile[];
+  shaderFxList?: readonly BrushShaderFx[];
+  shaderSpeedRange?: readonly [number, number];
   hueJitter?: number;
   saturationJitter?: number;
   lightnessJitter?: number;
@@ -620,16 +704,273 @@ const PACK_RECIPES: readonly PackRecipe[] = [
     tags: ['halftone', 'retro', 'print', 'stipple', 'risograph'],
     descTemplate: 'Tactile screenprint and halftone pattern brush built for bold graphic work.',
   },
+  {
+    packId: 'animated-fire-plasma',
+    category: 'pattern',
+    targetCount: 52,
+    cores: ['Solar Flare', 'Campfire Tongue', 'Inferno Lash', 'Phoenix Plume', 'Magma Ribbon', 'Ember Whip', 'Brazier Flame', 'Plasma Arc', 'Ion Ribbon', 'Nebula Surge', 'Arcane Flame', 'Torch Trail', 'Reactor Core', 'Thermal Wisp'],
+    variants: ['Live', 'Blaze', 'Surge', 'Pulse'],
+    builders: ['textured-ribbon', 'ribbon', 'tube', 'volumetric-cluster', 'multi-bristle'],
+    grains: ['fire-wisps', 'plasma-veil', 'smoke', 'airbrush'],
+    modes: ['glow', 'glow', 'shadeless'],
+    profiles: ['round', 'oval', 'star'],
+    sizeRange: [0.055, 0.2],
+    opacityRange: [0.76, 1],
+    taperRange: [0.08, 0.28],
+    pressureSizeRange: [0.35, 0.85],
+    pressureOpacityRange: [0.1, 0.45],
+    bristleCountRange: [3, 7],
+    clusterPuffsRange: [3, 6],
+    shaderFxList: ['fire', 'plasma', 'fire', 'pulse-glow'],
+    shaderSpeedRange: [0.7, 2.4],
+    hueJitter: 0.04,
+    gradients: ['#fb923c', '#f43f5e', '#a855f7'],
+    tags: ['animated', 'fire', 'plasma', 'shader', 'glow'],
+    descTemplate: 'Live animated shader brush driven by uTime for flickering flames and plasma energy.',
+  },
+  {
+    packId: 'animated-electric-comet',
+    category: 'pattern',
+    targetCount: 52,
+    cores: ['Tesla Bolt', 'Storm Arc', 'Spark Whip', 'Railgun Trace', 'Comet Tail', 'Meteor Streak', 'Nova Trail', 'Prism Stream', 'Aurora Ribbon', 'Hyper Pulse', 'Chroma Wave', 'Mana Conduit', 'Starlight Comet', 'Static Lash'],
+    variants: ['Bolt', 'Trail', 'Volt', 'Prism'],
+    builders: ['ribbon', 'tube', 'harmony-web', 'textured-ribbon', 'bevel-ribbon'],
+    grains: ['lightning-arc', 'glitch', 'solid', 'plasma-veil'],
+    modes: ['glow', 'glow', 'shadeless'],
+    profiles: ['round', 'triangle', 'star'],
+    sizeRange: [0.032, 0.145],
+    opacityRange: [0.78, 1],
+    taperRange: [0.06, 0.3],
+    pressureSizeRange: [0.25, 0.8],
+    pressureOpacityRange: [0.05, 0.35],
+    bevelDepthRange: [0.14, 0.36],
+    webDensityRange: [0.25, 0.72],
+    webReachRange: [0.3, 0.85],
+    shaderFxList: ['electricity', 'comet', 'rainbow-wave', 'pulse-glow'],
+    shaderSpeedRange: [0.8, 3.0],
+    hueJitter: 0.08,
+    gradients: ['#38bdf8', '#c084fc', '#fde047'],
+    tags: ['animated', 'electricity', 'comet', 'rainbow', 'magic'],
+    descTemplate: 'Animated high-voltage lightning, comet trails, and shifting spectral energy arcs.',
+  },
+  {
+    packId: 'animated-water-shimmer',
+    category: 'nature',
+    targetCount: 52,
+    cores: ['Lagoon Caustic', 'Tidal Ribbon', 'Cascade Stream', 'River Current', 'Dew Shimmer', 'Pearl Glint', 'Opal Ripple', 'Abyss Flow', 'Sunlit Wake', 'Brook Crest', 'Crystal Surf', 'Reef Gleam', 'Monsoon Drift', 'Glacier Melt'],
+    variants: ['Flow', 'Glint', 'Ripple', 'Tide'],
+    builders: ['textured-ribbon', 'volumetric-cluster', 'ribbon', 'tube', 'scatter'],
+    grains: ['caustics', 'foam', 'watercolor', 'bubble', 'sparkle'],
+    modes: ['shaded', 'glow', 'shadeless'],
+    profiles: ['oval', 'round', 'flat-extrude'],
+    sizeRange: [0.065, 0.22],
+    opacityRange: [0.56, 0.96],
+    taperRange: [0.08, 0.26],
+    pressureSizeRange: [0.35, 0.82],
+    pressureOpacityRange: [0.15, 0.55],
+    clusterPuffsRange: [3, 6],
+    shaderFxList: ['water-flow', 'shimmer', 'pulse-glow', 'water-flow'],
+    shaderSpeedRange: [0.5, 1.9],
+    hueJitter: 0.04,
+    gradients: ['#22d3ee', '#bae6fd', '#67e8f9'],
+    tags: ['animated', 'water', 'caustics', 'shimmer', 'nature'],
+    descTemplate: 'Scrolling liquid caustic ripples and sparkling water glints animated in real time.',
+  },
+  {
+    packId: 'hull-lowpoly-sculpt',
+    category: 'sculpt',
+    targetCount: 54,
+    cores: ['Facet Prism', 'Crystal Shard', 'Diamond Core', 'Origami Hull', 'Loft Shell', 'Ridge Carve', 'Chiseled Spire', 'V-Channel Hull', 'Basalt Slab', 'Gemstone Rib', 'Polygon Spine', 'Armor Shell', 'Sculpt Wedge', 'Monolith Fold'],
+    variants: ['Crisp', 'Carved', 'Bold', 'Smooth'],
+    builders: ['hull-sculpt'],
+    hullStyles: ['faceted', 'diamond', 'smooth', 'ribbon-hull'],
+    grains: ['solid', 'concrete', 'metal-brush', 'marble-vein', 'terrazzo'],
+    modes: ['shaded'],
+    sizeRange: [0.055, 0.195],
+    opacityRange: [0.94, 1],
+    taperRange: [0.02, 0.2],
+    pressureSizeRange: [0.15, 0.85],
+    pressureOpacityRange: [0, 0.08],
+    lightnessJitter: 0.06,
+    tags: ['hull', 'lowpoly', 'diamond', 'sculpt', '3d'],
+    descTemplate: 'Closed 3D sculpted hull with flat-shaded or smooth facets for crisp volumetric sketching.',
+  },
+  {
+    packId: 'braids-ropes-cables',
+    category: 'sculpt',
+    targetCount: 54,
+    cores: ['Hemp Rope', 'Twin Cable', 'Tri Braid', 'Crown Plait', 'Rigging Cord', 'Steel Hawser', 'Silk Twine', 'Wool Yarn', 'Coiled Wire', 'Sailor Knot', 'Bungee Braid', 'Vine Twist', 'Armor Conduit', 'Jewelry Twist'],
+    variants: ['Tight', 'Loosely', 'Heavy', 'Fine'],
+    builders: ['twisted-braid'],
+    braidStrandsRange: [2, 4],
+    braidTwistRange: [1.0, 5.2],
+    grains: ['linen', 'knitted-wool', 'chain', 'metal-brush', 'solid'],
+    modes: ['shaded'],
+    sizeRange: [0.045, 0.165],
+    opacityRange: [0.94, 1],
+    taperRange: [0, 0.12],
+    pressureSizeRange: [0.08, 0.58],
+    pressureOpacityRange: [0, 0.05],
+    lightnessJitter: 0.05,
+    tags: ['braid', 'rope', 'cable', 'twist', '3d'],
+    descTemplate: 'Helically intertwined multi-strand 3D braid built for ropes, cables, hair, and cords.',
+  },
+  {
+    packId: 'architecture-molding',
+    category: 'sculpt',
+    targetCount: 54,
+    cores: ['Crown Cornice', 'Steel I-Beam', 'Vault Arch', 'Pipe Flange', 'Stair Flight', 'Chevron Trim', 'Fascia Bar', 'Girder Rail', 'Column Rib', 'Gable Coping', 'Truss Flange', 'Balustrade', 'Parapet Cap', 'Bridge Deck'],
+    variants: ['Civic', 'Gothic', 'Industrial', 'Sleek'],
+    builders: ['architectural-extrude'],
+    moldingProfiles: ['cornice', 'i-beam', 'arch', 'pipe-flange', 'stair-step', 'chevron'],
+    grains: ['concrete', 'marble-vein', 'woodgrain', 'metal-brush', 'brick'],
+    modes: ['shaded'],
+    sizeRange: [0.06, 0.21],
+    opacityRange: [0.95, 1],
+    taperRange: [0, 0.04],
+    pressureSizeRange: [0, 0.35],
+    pressureOpacityRange: [0, 0.04],
+    lightnessJitter: 0.05,
+    tags: ['architecture', 'molding', 'cornice', 'extrude', '3d'],
+    descTemplate: 'Architectural molding extrusion swept along a parallel-transport frame with closed caps.',
+  },
+  {
+    packId: 'harmony-web-sketch',
+    category: 'sketch',
+    targetCount: 52,
+    cores: ['Web Graphite', 'Chordal Pen', 'Gesture Mesh', 'Krita Sketch', 'Silky Lattice', 'Thread Ink', 'Cross Web', 'Nest Charcoal', 'Aura String', 'Scribble Net', 'Contour Web', 'Loose Loom', 'Whisper Thread', 'Tangle Wire'],
+    variants: ['Delicate', 'Dense', 'Wild', 'Airy'],
+    builders: ['harmony-web'],
+    webDensityRange: [0.25, 0.95],
+    webReachRange: [0.25, 1.15],
+    grains: ['pencil', 'sumi-dry', 'mypaint-charcoal', 'hatch', 'crosshatch'],
+    modes: ['shadeless', 'shaded'],
+    sizeRange: [0.028, 0.12],
+    opacityRange: [0.58, 0.94],
+    taperRange: [0.06, 0.2],
+    pressureSizeRange: [0.35, 0.85],
+    pressureOpacityRange: [0.2, 0.62],
+    lightnessJitter: 0.07,
+    tags: ['harmony', 'web', 'sketch', 'chord', 'gesture'],
+    descTemplate: 'Harmony-inspired sketch brush tying curve spans together with delicate organic cross-chords.',
+  },
+  {
+    packId: 'mypaint-natural-media',
+    category: 'paint',
+    targetCount: 56,
+    cores: ['Classic Dry', 'Knife Blend', 'Sumi Feibai', 'Charcoal Tooth', 'Feather Ink', 'Calligra Soft', 'Pigment Wash', 'Sable Drag', 'Bristle Smear', 'Gouache Scrub', 'Pastel Rub', 'Reed Stipple', 'Rigger Dry', 'Crayon Shade'],
+    variants: ['Soft', 'Textured', 'Rich', 'Bold'],
+    builders: ['textured-ribbon', 'multi-bristle', 'bevel-ribbon', 'harmony-web'],
+    grains: ['mypaint-charcoal', 'sumi-dry', 'feather-barb', 'oil-bristle', 'watercolor', 'pastel'],
+    modes: ['shaded', 'shadeless'],
+    sizeRange: [0.048, 0.175],
+    opacityRange: [0.55, 0.98],
+    taperRange: [0.08, 0.28],
+    pressureSizeRange: [0.45, 0.92],
+    pressureOpacityRange: [0.22, 0.68],
+    bristleCountRange: [4, 9],
+    bevelDepthRange: [0.16, 0.42],
+    webDensityRange: [0.2, 0.55],
+    webReachRange: [0.25, 0.72],
+    hueJitter: 0.03,
+    lightnessJitter: 0.08,
+    tags: ['mypaint', 'natural', 'charcoal', 'sumi', 'media'],
+    descTemplate: 'Natural-media recipe honoring classic open-source charcoal, sumi, and bristle dynamics.',
+  },
+  {
+    packId: 'textiles-knits-weaves',
+    category: 'sculpt',
+    targetCount: 52,
+    cores: ['Cable Knit', 'Denim Seam', 'Tweed Herringbone', 'Wool Rib', 'Linen Hem', 'Canvas Binding', 'Quilt Stitch', 'Lace Scallop', 'Felt Trim', 'Selvedge Edge', 'Brocade Band', 'Corduroy Track', 'Jersey Loop', 'Flannel Weave'],
+    variants: ['Chunky', 'Tailored', 'Soft', 'Trim'],
+    builders: ['bevel-ribbon', 'twisted-braid', 'textured-ribbon', 'chain-stamp'],
+    braidStrandsRange: [2, 3],
+    braidTwistRange: [1.4, 3.6],
+    grains: ['knitted-wool', 'denim-weave', 'herringbone', 'linen', 'lace', 'stitch'],
+    modes: ['shaded', 'cutout'],
+    sizeRange: [0.052, 0.165],
+    opacityRange: [0.88, 1],
+    taperRange: [0, 0.1],
+    pressureSizeRange: [0.12, 0.58],
+    pressureOpacityRange: [0, 0.12],
+    bevelDepthRange: [0.18, 0.48],
+    chainRepeatRange: [0.58, 1.15],
+    lightnessJitter: 0.06,
+    tags: ['textile', 'knit', 'denim', 'weave', 'fabric'],
+    descTemplate: 'Tactile woven wool, denim twill, herringbone, and stitched trim for apparel and props.',
+  },
+  {
+    packId: 'stone-wood-materials',
+    category: 'paint',
+    targetCount: 54,
+    cores: ['Venetian Terrazzo', 'Carrara Marble', 'Oak Woodgrain', 'Board Concrete', 'Brushed Steel', 'Mosaic Tessera', 'Herring Parquet', 'Slate Course', 'Cedar Plank', 'Granite Chip', 'Travertine Band', 'Quarry Block', 'Brass Brush', 'Cobble Strip'],
+    variants: ['Raw', 'Honed', 'Aged', 'Polished'],
+    builders: ['bevel-ribbon', 'hull-sculpt', 'architectural-extrude', 'textured-ribbon'],
+    hullStyles: ['faceted', 'ribbon-hull', 'smooth'],
+    moldingProfiles: ['cornice', 'stair-step', 'chevron'],
+    grains: ['terrazzo', 'woodgrain', 'marble-vein', 'concrete', 'metal-brush', 'mosaic-tile', 'herringbone', 'brick'],
+    modes: ['shaded'],
+    sizeRange: [0.068, 0.21],
+    opacityRange: [0.92, 1],
+    taperRange: [0, 0.1],
+    pressureSizeRange: [0.08, 0.48],
+    pressureOpacityRange: [0, 0.12],
+    bevelDepthRange: [0.22, 0.56],
+    lightnessJitter: 0.07,
+    tags: ['stone', 'wood', 'metal', 'terrazzo', 'marble'],
+    descTemplate: 'Architectural surface material brush pairing natural grains with beveled and extruded forms.',
+  },
+  {
+    packId: 'scifi-circuit-tech',
+    category: 'pattern',
+    targetCount: 52,
+    cores: ['Carbon Armor', 'PCB Bus', 'Motherboard Line', 'Cyber Conduit', 'Data Harness', 'Mech Trim', 'Reactor Rib', 'Hull Plate', 'Optic Braid', 'Logic Trace', 'Drone Fin', 'Titanium Seam', 'Servo Cable', 'Nanotube Grid'],
+    variants: ['Mk1', 'Prime', 'Vector', 'Core'],
+    builders: ['architectural-extrude', 'bevel-ribbon', 'twisted-braid', 'tube'],
+    moldingProfiles: ['i-beam', 'pipe-flange', 'chevron'],
+    braidStrandsRange: [2, 4],
+    braidTwistRange: [1.8, 4.8],
+    grains: ['carbon-fiber', 'circuit-trace', 'metal-brush', 'glitch', 'solid'],
+    modes: ['shaded', 'glow', 'shadeless'],
+    profiles: ['square-bevel', 'triangle', 'flat-extrude'],
+    sizeRange: [0.036, 0.155],
+    opacityRange: [0.84, 1],
+    taperRange: [0, 0.08],
+    pressureSizeRange: [0.05, 0.42],
+    pressureOpacityRange: [0, 0.1],
+    bevelDepthRange: [0.2, 0.5],
+    shaderFxList: ['none', 'none', 'electricity', 'pulse-glow'],
+    shaderSpeedRange: [0.8, 2.2],
+    gradients: ['#38bdf8', '#22c55e'],
+    tags: ['scifi', 'circuit', 'carbon', 'tech', 'mech'],
+    descTemplate: 'Hard-surface sci-fi panel, PCB trace, and armored conduit brush with optional live pulses.',
+  },
+  {
+    packId: 'cosmic-weather-particles',
+    category: 'nature',
+    targetCount: 56,
+    cores: ['Star Chart', 'Frost Flake', 'Drift Feather', 'Nebula Cloud', 'Orbit Dust', 'Solstice Snow', 'Meteor Mist', 'Zodiac Web', 'Cirrus Veil', 'Aurora Flake', 'Astral Trail', 'Blizzard Gust', 'Quill Wisp', 'Stardust Drift'],
+    variants: ['Scatter', 'Billow', 'Veil', 'Halo'],
+    builders: ['scatter', 'volumetric-cluster', 'harmony-web', 'textured-ribbon'],
+    grains: ['constellation', 'snowflake', 'sparkle', 'feather-barb', 'cloud', 'smoke', 'caustics'],
+    modes: ['glow', 'cutout', 'shaded', 'shadeless'],
+    sizeRange: [0.075, 0.24],
+    opacityRange: [0.58, 1],
+    taperRange: [0.06, 0.26],
+    pressureSizeRange: [0.35, 0.85],
+    pressureOpacityRange: [0.15, 0.52],
+    clusterPuffsRange: [3, 6],
+    webDensityRange: [0.3, 0.78],
+    webReachRange: [0.4, 1.05],
+    shaderFxList: ['none', 'shimmer', 'comet', 'rainbow-wave'],
+    shaderSpeedRange: [0.4, 1.8],
+    hueJitter: 0.08,
+    lightnessJitter: 0.1,
+    gradients: ['#818cf8', '#f0abfc', '#7dd3fc'],
+    tags: ['cosmic', 'constellation', 'snowflake', 'particles', 'weather'],
+    descTemplate: 'Celestial constellation stamps, crystalline snow, feathers, and drifting particle clusters.',
+  },
 ];
-
-const STAMP_ONLY_GRAINS: ReadonlySet<GrainTextureId> = new Set<GrainTextureId>([
-  'leaf',
-  'spray',
-  'dot',
-  'petal',
-  'bubble',
-  'sparkle',
-]);
 
 function isContinuousBuilder(builder: BrushGeometryKind): boolean {
   return (
@@ -637,7 +978,11 @@ function isContinuousBuilder(builder: BrushGeometryKind): boolean {
     builder === 'textured-ribbon' ||
     builder === 'tube' ||
     builder === 'multi-bristle' ||
-    builder === 'bevel-ribbon'
+    builder === 'bevel-ribbon' ||
+    builder === 'hull-sculpt' ||
+    builder === 'twisted-braid' ||
+    builder === 'harmony-web' ||
+    builder === 'architectural-extrude'
   );
 }
 
@@ -657,11 +1002,11 @@ function pickContinuousGrain(
   fallbackGrain: GrainTextureId,
   index: number,
 ): GrainTextureId {
-  const continuous = grains.filter((g) => !STAMP_ONLY_GRAINS.has(g));
+  const continuous = grains.filter((g) => !isStampGrainTexture(g));
   if (continuous.length > 0) {
     return continuous[index % continuous.length];
   }
-  return STAMP_ONLY_GRAINS.has(fallbackGrain) ? 'solid' : fallbackGrain;
+  return isStampGrainTexture(fallbackGrain) ? 'solid' : fallbackGrain;
 }
 
 export function buildPackBrushes(
@@ -769,6 +1114,39 @@ export function buildPackBrushes(
         preset.jitterScale = lerp(0.18, 0.52, frac);
         preset.jitterRotation = Math.PI;
         preset.jitterOffset = lerp(0.25, 0.85, frac);
+      }
+
+      if (builder === 'hull-sculpt') {
+        const styles = recipe.hullStyles ?? (['faceted', 'diamond', 'smooth', 'ribbon-hull'] as const);
+        preset.hullStyle = styles[created % styles.length];
+      }
+
+      if (builder === 'twisted-braid') {
+        const [sMin, sMax] = recipe.braidStrandsRange ?? [2, 4];
+        const [tMin, tMax] = recipe.braidTwistRange ?? [1.0, 5.0];
+        preset.braidStrands = Math.round(sMin + (sMax - sMin) * ((created % 3) / 2));
+        preset.braidTwistRate = lerp(tMin, tMax, frac);
+      }
+
+      if (builder === 'harmony-web') {
+        const [dMin, dMax] = recipe.webDensityRange ?? [0.25, 0.95];
+        const [rMin, rMax] = recipe.webReachRange ?? [0.25, 1.15];
+        preset.webDensity = lerp(dMin, dMax, frac);
+        preset.webReach = lerp(rMin, rMax, (1 - frac * 0.7) % 1);
+      }
+
+      if (builder === 'architectural-extrude') {
+        const profiles = recipe.moldingProfiles ?? (['cornice', 'i-beam', 'arch', 'pipe-flange', 'stair-step', 'chevron'] as const);
+        preset.moldingProfile = profiles[created % profiles.length];
+      }
+
+      if (recipe.shaderFxList && recipe.shaderFxList.length > 0) {
+        const fx = recipe.shaderFxList[created % recipe.shaderFxList.length];
+        if (fx !== 'none') {
+          preset.shaderFx = fx;
+          const [spMin, spMax] = recipe.shaderSpeedRange ?? [0.6, 2.2];
+          preset.shaderSpeed = lerp(spMin, spMax, frac);
+        }
       }
 
       if (recipe.hueJitter && created % 3 === 0) {

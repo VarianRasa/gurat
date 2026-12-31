@@ -95,8 +95,8 @@ describe('Monochrome Brush Pack Tool Icons & Dynamic Brush Cursor', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders 21 distinct monochrome SVG tool icons covering All Packs and every Studio Pack', () => {
-    expect(BRUSH_PACK_ICON_IDS.length).toBe(21);
+  it('renders 33 distinct monochrome SVG tool icons covering All Packs and every Studio Pack', () => {
+    expect(BRUSH_PACK_ICON_IDS.length).toBe(33);
     for (const pack of BRUSH_PACKS) {
       expect(BRUSH_PACK_ICON_IDS).toContain(pack.id);
     }
@@ -112,7 +112,7 @@ describe('Monochrome Brush Pack Tool Icons & Dynamic Brush Cursor', () => {
       unmount();
     }
     // Every single pack icon must have a unique bespoke tool silhouette
-    expect(markups.size).toBe(21);
+    expect(markups.size).toBe(33);
   });
 
   it('renders monochrome tool icons inside BrushLibraryPopover sidebar and active header', () => {
@@ -127,7 +127,7 @@ describe('Monochrome Brush Pack Tool Icons & Dynamic Brush Cursor', () => {
 
     const packsGroup = screen.getByRole('group', { name: 'Brush packs' });
     const icons = packsGroup.querySelectorAll('svg[data-pack-icon]');
-    expect(icons.length).toBe(21);
+    expect(icons.length).toBe(33);
 
     // Selecting Pencils & Graphite renders its tool icon beside the right pane header too
     const pencilsBtn = within(packsGroup).getByRole('button', { name: /Pencils & Graphite/i });

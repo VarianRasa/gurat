@@ -8,7 +8,7 @@ import {
   computePopulatedFrames,
   evaluateFrameVisibility,
 } from '../animation/TimelineManager';
-import { getBrushPreset } from '../brushes/BrushPresets';
+import { getBrushPreset, type BrushPreset } from '../brushes/BrushPresets';
 import { brushRegistry } from '../brushes/BrushRegistry';
 import { BrushTextureFactory } from '../brushes/BrushTextureFactory';
 import {
@@ -558,6 +558,7 @@ export class GuratEngine {
   private hadTransientBookmarkEnv = false;
   private hadTransientBookmarkHinges = false;
   private videoRecordingActive = false;
+  private shaderClockSec = 0;
   private transformMode: TransformMode = 'move';
   private showGizmo = false;
   private stylusDetected = false;
@@ -755,14 +756,29 @@ export class GuratEngine {
     this.primaryPreviewMat = this.materialFactory.createMaterial(
       this.material,
       defaultBrush.grainTextureId,
+      defaultBrush.customTipDataUrl,
+      true,
+      undefined,
+      defaultBrush.shaderFx,
+      defaultBrush.shaderSpeed,
     );
     this.mirrorPreviewMat = this.materialFactory.createMaterial(
       this.material,
       defaultBrush.grainTextureId,
+      defaultBrush.customTipDataUrl,
+      true,
+      undefined,
+      defaultBrush.shaderFx,
+      defaultBrush.shaderSpeed,
     );
     this.radialPreviewMat = this.materialFactory.createMaterial(
       this.material,
       defaultBrush.grainTextureId,
+      defaultBrush.customTipDataUrl,
+      true,
+      undefined,
+      defaultBrush.shaderFx,
+      defaultBrush.shaderSpeed,
     );
     this.radialOverlayGroup.name = 'gurat-radial-symmetry-overlay';
     this.radialOverlayGroup.visible = false;
@@ -3851,6 +3867,8 @@ export class GuratEngine {
     let animExportFrame = 0;
     let animLastFrame = 0;
     let animExportFps = 12;
+    let savedShaderTime = this.materialFactory?.getTime?.() ?? this.shaderClockSec ?? 0;
+    let videoShaderElapsedSec = 0;
     let prevVisibilities: Array<{ obj: THREE.Object3D; visible: boolean }> = [];
     let savedItemVisibilities: Array<{ mesh: THREE.Mesh; visible: boolean }> = [];
     let timelapseEntries: Array<{ mesh: THREE.Mesh; outlineMesh?: THREE.Mesh }> = [];
@@ -3901,6 +3919,7 @@ export class GuratEngine {
       }
       this.syncArtworkRenderStates(false);
       this.syncGroupModifiers(false);
+      this.materialFactory?.updateTime?.(savedShaderTime);
       this.updateSelectionOverlay();
       this.emitSnapshot();
       this.postProcessing.render(this.scene, this.cameraRig.camera);
@@ -3945,6 +3964,8 @@ export class GuratEngine {
               prevTransientHinges = this.bookmarks.getTransientHingeAngles();
               prevAnimConfig = this.timeline ? this.timeline.serialize() : null;
               wasPlayingAnimation = this.timeline ? this.timeline.isPlaying() : false;
+              savedShaderTime = this.materialFactory?.getTime?.() ?? this.shaderClockSec ?? 0;
+              videoShaderElapsedSec = 0;
               preparedState = true;
               const prevHinges = this.canvases.getHingeAnglesSnapshot();
               savedBookmarks = this.bookmarks.serialize();
@@ -4031,13 +4052,17 @@ export class GuratEngine {
           stepFrame: (mode, dtSec, progress) => {
             if (!prevCamera) return false;
             if (mode === 'animation') {
+              const frameTimeSec = animExportFrame / animExportFps;
+              this.materialFactory?.updateTime?.(frameTimeSec);
               this.timeline.setCurrentFrame(animExportFrame);
               this.syncArtworkRenderStates(true);
-              this.syncGroupModifiers(false, animExportFrame / animExportFps, true);
+              this.syncGroupModifiers(false, frameTimeSec, true);
               const hasMore = animExportFrame < animLastFrame;
               animExportFrame += 1;
               return hasMore;
             }
+            videoShaderElapsedSec += Math.max(0, dtSec);
+            this.materialFactory?.updateTime?.(videoShaderElapsedSec);
             if (mode === 'turntable') {
               this.cameraRig.setState({
                 ...prevCamera,
@@ -5777,6 +5802,8 @@ export class GuratEngine {
       preset.grainTextureId,
       preset.customTipDataUrl,
       previewHasPointColor,
+      preset.shaderFx,
+      preset.shaderSpeed,
     );
     this.primaryPreviewMesh.material = this.primaryPreviewMat;
     this.primaryPreviewBuffer.update(previewStroke, preset);
@@ -5791,6 +5818,8 @@ export class GuratEngine {
         preset.grainTextureId,
         preset.customTipDataUrl,
         hasBrushColorDynamics(mirrored.material, preset),
+        preset.shaderFx,
+        preset.shaderSpeed,
       );
       this.mirrorPreviewMesh.material = this.mirrorPreviewMat;
       this.mirrorPreviewBuffer.update(mirrored, preset);
@@ -5809,6 +5838,8 @@ export class GuratEngine {
         preset.grainTextureId,
         preset.customTipDataUrl,
         previewHasPointColor,
+        preset.shaderFx,
+        preset.shaderSpeed,
       );
       this.ensureRadialPreviewPool(copies.length);
       for (let i = 0; i < this.radialPreviewMeshes.length; i++) {
@@ -6420,6 +6451,8 @@ export class GuratEngine {
       preset.customTipDataUrl,
       true,
       Boolean(geometry.userData.guratHasPointColor),
+      preset.shaderFx,
+      preset.shaderSpeed,
     );
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = cloned.id;
@@ -6493,6 +6526,8 @@ export class GuratEngine {
       preset.grainTextureId,
       preset.customTipDataUrl,
       Boolean(nextGeo.userData.guratHasPointColor),
+      preset.shaderFx,
+      preset.shaderSpeed,
     );
 
     const targetParent =
@@ -6959,6 +6994,8 @@ export class GuratEngine {
     grainId: GrainTextureId,
     customTipDataUrl?: string,
     hasPointColor?: boolean,
+    shaderFx?: BrushPreset['shaderFx'],
+    shaderSpeed?: number,
   ): THREE.Material {
     if (
       current.userData.guratMode !== config.mode ||
@@ -6971,12 +7008,37 @@ export class GuratEngine {
         customTipDataUrl,
         true,
         hasPointColor,
+        shaderFx,
+        shaderSpeed,
       );
       this.materialFactory.releaseMaterial(current);
       return next;
     }
-    this.materialFactory.updateMaterial(current, config, hasPointColor);
+    this.materialFactory.updateMaterial(
+      current,
+      config,
+      hasPointColor,
+      shaderFx ?? 'none',
+      shaderSpeed ?? 1.0,
+    );
     return current;
+  }
+
+  private hasAnimatedShaderStrokes(): boolean {
+    const activePreset = getBrushPreset(this.brushId);
+    if (activePreset.shaderFx && activePreset.shaderFx !== 'none') {
+      return true;
+    }
+    if (!this.strokes) return false;
+    for (const stroke of this.strokes.values()) {
+      const preset = getBrushPreset(stroke.brushId);
+      if (!preset.shaderFx || preset.shaderFx === 'none') continue;
+      const mesh = this.strokeMeshes?.get(stroke.id);
+      if (!mesh || mesh.visible) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private syncStrokeVisibility(): void {
@@ -7831,6 +7893,10 @@ export class GuratEngine {
           this.emitSnapshot();
         }
         this.updateLineBoil(dtSec);
+        if (this.hasAnimatedShaderStrokes()) {
+          this.shaderClockSec = (this.shaderClockSec ?? 0) + dtSec;
+          this.materialFactory?.updateTime?.(this.shaderClockSec);
+        }
         this.updateAxisPlaneOverlay();
         this.postProcessing.render(this.scene, this.cameraRig.camera);
       }

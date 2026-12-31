@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { StrokeData, StrokePoint } from '../core/types';
+import type { HullStyle, MoldingProfile, StrokeData, StrokePoint } from '../core/types';
 import { getBrushPreset, type BrushPreset, type TubeProfile } from './BrushPresets';
 import {
   computeParallelTransportFrames,
@@ -9,6 +9,9 @@ import {
 
 const SURFACE_BIAS = 0.002;
 const MAX_SCATTER_STAMPS = 4000;
+const MAX_BRAID_SAMPLES_PREVIEW = 180;
+const MAX_BRAID_SAMPLES_COMMITTED = 320;
+const MAX_HARMONY_CHORDS = 280;
 const DISC_SEGMENTS = 12;
 const CAP_RINGS = 3;
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
@@ -1596,7 +1599,992 @@ function buildVolumetricCluster(
   }
 }
 
-function populateSink(sink: GeometrySink, stroke: StrokeData, preset?: BrushPreset): boolean {
+function getHullProfile(style: HullStyle): { pts: Array<[number, number]>; smooth: boolean } {
+  switch (style) {
+    case 'diamond':
+      return {
+        pts: [
+          [0, 1.15],
+          [1.0, 0],
+          [0, -1.15],
+          [-1.0, 0],
+        ],
+        smooth: false,
+      };
+    case 'smooth': {
+      const pts: Array<[number, number]> = [];
+      const sides = 8;
+      for (let i = 0; i < sides; i++) {
+        // CW in (side, n) space so (dP x tangent) points strictly outward
+        const theta = (Math.PI / 2) - (i / sides) * Math.PI * 2;
+        pts.push([Math.cos(theta), Math.sin(theta) * 0.88]);
+      }
+      return { pts, smooth: true };
+    }
+    case 'ribbon-hull':
+      return {
+        pts: [
+          [-1.0, 0.56],
+          [0.0, -0.14],
+          [1.0, 0.56],
+          [1.0, 0.14],
+          [0.0, -0.68],
+          [-1.0, 0.14],
+        ],
+        smooth: false,
+      };
+    case 'faceted':
+    default:
+      return {
+        pts: [
+          [-0.52, 0.92],
+          [0.52, 0.92],
+          [1.0, 0.0],
+          [0.52, -0.92],
+          [-0.52, -0.92],
+          [-1.0, 0.0],
+        ],
+        smooth: false,
+      };
+  }
+}
+
+function getMoldingProfile(profile: MoldingProfile): Array<[number, number]> {
+  switch (profile) {
+    case 'i-beam':
+      return [
+        [-0.95, 1.0],
+        [0.95, 1.0],
+        [0.95, 0.62],
+        [0.28, 0.62],
+        [0.28, -0.62],
+        [0.95, -0.62],
+        [0.95, -1.0],
+        [-0.95, -1.0],
+        [-0.95, -0.62],
+        [-0.28, -0.62],
+        [-0.28, 0.62],
+        [-0.95, 0.62],
+      ];
+    case 'arch':
+      return [
+        [-1.0, 0.1],
+        [-0.82, 0.68],
+        [-0.4, 0.98],
+        [0.0, 1.08],
+        [0.4, 0.98],
+        [0.82, 0.68],
+        [1.0, 0.1],
+        [1.0, -0.6],
+        [0.58, -0.6],
+        [0.44, 0.1],
+        [0.0, 0.35],
+        [-0.44, 0.1],
+        [-0.58, -0.6],
+        [-1.0, -0.6],
+      ];
+    case 'pipe-flange':
+      return [
+        [-0.45, 0.85],
+        [0.45, 0.85],
+        [0.72, 0.42],
+        [1.05, 0.42],
+        [1.05, -0.42],
+        [0.72, -0.42],
+        [0.45, -0.85],
+        [-0.45, -0.85],
+        [-0.72, -0.42],
+        [-1.05, -0.42],
+        [-1.05, 0.42],
+        [-0.72, 0.42],
+      ];
+    case 'stair-step':
+      return [
+        [-1.0, 1.0],
+        [-0.3, 1.0],
+        [-0.3, 0.35],
+        [0.35, 0.35],
+        [0.35, -0.3],
+        [1.0, -0.3],
+        [1.0, -1.0],
+        [-1.0, -1.0],
+      ];
+    case 'chevron':
+      return [
+        [-1.0, 0.4],
+        [0.0, 1.0],
+        [1.0, 0.4],
+        [1.0, -0.22],
+        [0.0, 0.38],
+        [-1.0, -0.22],
+      ];
+    case 'cornice':
+    default:
+      return [
+        [-1.0, 1.0],
+        [1.0, 1.0],
+        [1.0, 0.56],
+        [0.58, 0.48],
+        [0.38, 0.1],
+        [0.0, -0.18],
+        [-0.18, -0.58],
+        [-0.55, -0.64],
+        [-0.55, -1.0],
+        [-1.0, -1.0],
+      ];
+  }
+}
+
+function emitProfileCap(
+  sink: GeometrySink,
+  frame: TransportFrame,
+  side: THREE.Vector3,
+  up: THREE.Vector3,
+  w: number,
+  h: number,
+  profilePts: Array<[number, number]>,
+  capTris: number[][],
+  sign: -1 | 1,
+  u: number,
+  op: number,
+  rgb: readonly [number, number, number],
+): void {
+  const cnX = frame.tangent.x * sign;
+  const cnY = frame.tangent.y * sign;
+  const cnZ = frame.tangent.z * sign;
+  const baseIdx = sink.vertexCount;
+  const count = profilePts.length;
+  for (let p = 0; p < count; p++) {
+    const [px, py] = profilePts[p];
+    sink.pushVertex(
+      frame.position.x + side.x * (px * w) + up.x * (py * h),
+      frame.position.y + side.y * (px * w) + up.y * (py * h),
+      frame.position.z + side.z * (px * w) + up.z * (py * h),
+      cnX,
+      cnY,
+      cnZ,
+      u,
+      p / count,
+      op,
+      rgb[0],
+      rgb[1],
+      rgb[2],
+    );
+  }
+
+  for (const tri of capTris) {
+    const [i0, i1, i2] = tri;
+    const [ax, ay] = profilePts[i0];
+    const [bx, by] = profilePts[i1];
+    const [cx, cy] = profilePts[i2];
+    // (side x up) = -tangent in left-handed (side, up, tangent) frame
+    const area2 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    const wantsPositiveArea = sign < 0;
+    if ((area2 >= 0) === wantsPositiveArea) {
+      sink.pushTriangle(baseIdx + i0, baseIdx + i1, baseIdx + i2);
+    } else {
+      sink.pushTriangle(baseIdx + i0, baseIdx + i2, baseIdx + i1);
+    }
+  }
+}
+
+const MOLDING_CAP_CACHE = new Map<string, number[][]>();
+
+function getCapTriangles(profileKey: string, profilePts: Array<[number, number]>): number[][] {
+  const cached = MOLDING_CAP_CACHE.get(profileKey);
+  if (cached) return cached;
+  const contour2D = profilePts.map(([x, y]) => new THREE.Vector2(x, y));
+  const tris = THREE.ShapeUtils.triangulateShape(contour2D, []);
+  MOLDING_CAP_CACHE.set(profileKey, tris);
+  return tris;
+}
+
+function emitClosedProfileHull(
+  sink: GeometrySink,
+  frames: TransportFrame[],
+  sides: THREE.Vector3[],
+  ups: THREE.Vector3[],
+  widths: number[],
+  depthScale: number,
+  profilePts: Array<[number, number]>,
+  profileKey: string,
+  uvScale: number,
+  opacityInfluence: number,
+  colorSampler: ColorSampler,
+  smoothNormals: boolean,
+): void {
+  const panelCount = profilePts.length;
+  if (panelCount < 3 || frames.length < 2) return;
+
+  if (smoothNormals) {
+    const rowStride = panelCount + 1;
+    const startV = sink.vertexCount;
+    for (let i = 0; i < frames.length; i++) {
+      const f = frames[i];
+      const up = ups[i];
+      const side = sides[i];
+      const w = widths[i];
+      const h = Math.max(1e-4, w * depthScale);
+      const u = f.arcLength / uvScale;
+      const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+      const rgb = colorSampler.sample(f.t, i);
+      for (let p = 0; p <= panelCount; p++) {
+        const [ax, ay] = profilePts[p % panelCount];
+        const [prevX, prevY] = profilePts[(p - 1 + panelCount) % panelCount];
+        const [nextX, nextY] = profilePts[(p + 1) % panelCount];
+        const dpx = side.x * ((nextX - prevX) * w) + up.x * ((nextY - prevY) * h);
+        const dpy = side.y * ((nextX - prevX) * w) + up.y * ((nextY - prevY) * h);
+        const dpz = side.z * ((nextX - prevX) * w) + up.z * ((nextY - prevY) * h);
+        let nx = dpy * f.tangent.z - dpz * f.tangent.y;
+        let ny = dpz * f.tangent.x - dpx * f.tangent.z;
+        let nz = dpx * f.tangent.y - dpy * f.tangent.x;
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+        nx /= nLen;
+        ny /= nLen;
+        nz /= nLen;
+        sink.pushVertex(
+          f.position.x + side.x * (ax * w) + up.x * (ay * h),
+          f.position.y + side.y * (ax * w) + up.y * (ay * h),
+          f.position.z + side.z * (ax * w) + up.z * (ay * h),
+          nx,
+          ny,
+          nz,
+          u,
+          p / panelCount,
+          op,
+          rgb[0],
+          rgb[1],
+          rgb[2],
+        );
+      }
+    }
+    for (let i = 0; i < frames.length - 1; i++) {
+      const r0 = startV + i * rowStride;
+      const r1 = r0 + rowStride;
+      for (let p = 0; p < panelCount; p++) {
+        const a = r0 + p;
+        const b = a + 1;
+        const c = r1 + p;
+        const d = c + 1;
+        sink.pushTriangle(a, b, c);
+        sink.pushTriangle(b, d, c);
+      }
+    }
+  } else {
+    for (let p = 0; p < panelCount; p++) {
+      const [ax, ay] = profilePts[p];
+      const [bx, by] = profilePts[(p + 1) % panelCount];
+      const startV = sink.vertexCount;
+      const v0 = p / panelCount;
+      const v1 = (p + 1) / panelCount;
+
+      for (let i = 0; i < frames.length; i++) {
+        const f = frames[i];
+        const up = ups[i];
+        const side = sides[i];
+        const w = widths[i];
+        const h = Math.max(1e-4, w * depthScale);
+        const u = f.arcLength / uvScale;
+        const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+        const rgb = colorSampler.sample(f.t, i);
+
+        const dpx = side.x * ((bx - ax) * w) + up.x * ((by - ay) * h);
+        const dpy = side.y * ((bx - ax) * w) + up.y * ((by - ay) * h);
+        const dpz = side.z * ((bx - ax) * w) + up.z * ((by - ay) * h);
+        let nx = dpy * f.tangent.z - dpz * f.tangent.y;
+        let ny = dpz * f.tangent.x - dpx * f.tangent.z;
+        let nz = dpx * f.tangent.y - dpy * f.tangent.x;
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+        nx /= nLen;
+        ny /= nLen;
+        nz /= nLen;
+
+        sink.pushVertex(
+          f.position.x + side.x * (ax * w) + up.x * (ay * h),
+          f.position.y + side.y * (ax * w) + up.y * (ay * h),
+          f.position.z + side.z * (ax * w) + up.z * (ay * h),
+          nx,
+          ny,
+          nz,
+          u,
+          v0,
+          op,
+          rgb[0],
+          rgb[1],
+          rgb[2],
+        );
+        sink.pushVertex(
+          f.position.x + side.x * (bx * w) + up.x * (by * h),
+          f.position.y + side.y * (bx * w) + up.y * (by * h),
+          f.position.z + side.z * (bx * w) + up.z * (by * h),
+          nx,
+          ny,
+          nz,
+          u,
+          v1,
+          op,
+          rgb[0],
+          rgb[1],
+          rgb[2],
+        );
+      }
+
+      for (let i = 0; i < frames.length - 1; i++) {
+        const r0 = startV + i * 2;
+        const r1 = r0 + 2;
+        sink.pushTriangle(r0, r0 + 1, r1);
+        sink.pushTriangle(r0 + 1, r1 + 1, r1);
+      }
+    }
+  }
+
+  const capTris = getCapTriangles(profileKey, profilePts);
+
+  const first = frames[0];
+  const firstOp = computePointOpacity(first.pressure, first.t, opacityInfluence, true);
+  const firstRgb = colorSampler.sample(first.t, 0);
+  emitProfileCap(
+    sink,
+    first,
+    sides[0],
+    ups[0],
+    widths[0],
+    Math.max(1e-4, widths[0] * depthScale),
+    profilePts,
+    capTris,
+    -1,
+    first.arcLength / uvScale,
+    firstOp,
+    firstRgb,
+  );
+
+  const lastIdx = frames.length - 1;
+  const last = frames[lastIdx];
+  const lastOp = computePointOpacity(last.pressure, last.t, opacityInfluence, true);
+  const lastRgb = colorSampler.sample(last.t, lastIdx);
+  emitProfileCap(
+    sink,
+    last,
+    sides[lastIdx],
+    ups[lastIdx],
+    widths[lastIdx],
+    Math.max(1e-4, widths[lastIdx] * depthScale),
+    profilePts,
+    capTris,
+    1,
+    last.arcLength / uvScale,
+    lastOp,
+    lastRgb,
+  );
+}
+
+function buildHullSculpt(
+  sink: GeometrySink,
+  frames: TransportFrame[],
+  guideNormals: THREE.Vector3[],
+  preset: BrushPreset,
+  baseRadius: number,
+  colorSampler: ColorSampler,
+): void {
+  const style: HullStyle = preset.hullStyle ?? 'faceted';
+  const { pts: profilePts, smooth } = getHullProfile(style);
+  const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
+  const uvScale = Math.max(baseRadius * 3.0, 1e-4);
+  const depthScale = style === 'ribbon-hull' ? 0.65 : 1.0;
+
+  let activeFrames = frames;
+  let sides: THREE.Vector3[];
+  let ups: THREE.Vector3[];
+  let widths: number[];
+
+  if (frames.length === 1) {
+    const f = frames[0];
+    const up = guideNormals[0];
+    const side = new THREE.Vector3().crossVectors(f.tangent, up);
+    if (side.lengthSq() < 1e-8) side.copy(f.binormal);
+    side.normalize();
+    const halfLen = Math.max(1e-4, f.radius * 0.85);
+    activeFrames = [
+      { ...f, position: f.position.clone().addScaledVector(f.tangent, -halfLen), arcLength: 0, t: 0 },
+      { ...f, position: f.position.clone().addScaledVector(f.tangent, halfLen), arcLength: halfLen * 2, t: 1 },
+    ];
+    sides = [side, side];
+    ups = [up, up];
+    widths = [f.radius, f.radius];
+  } else {
+    sides = new Array(frames.length);
+    ups = new Array(frames.length);
+    widths = new Array(frames.length);
+    const prevSide = new THREE.Vector3();
+    for (let i = 0; i < frames.length; i++) {
+      const f = frames[i];
+      const up = guideNormals[i];
+      const side = new THREE.Vector3().crossVectors(f.tangent, up);
+      if (side.lengthSq() < 1e-8) {
+        if (i > 0) side.copy(prevSide).addScaledVector(f.tangent, -prevSide.dot(f.tangent));
+        if (side.lengthSq() < 1e-8) side.copy(f.binormal);
+      }
+      side.normalize();
+      sides[i] = side;
+      ups[i] = up;
+      prevSide.copy(side);
+      widths[i] = Math.max(1e-4, baseRadius * 0.14, f.radius);
+    }
+  }
+
+  emitClosedProfileHull(
+    sink,
+    activeFrames,
+    sides,
+    ups,
+    widths,
+    depthScale,
+    profilePts,
+    `hull:${style}`,
+    uvScale,
+    opacityInfluence,
+    colorSampler,
+    smooth,
+  );
+}
+
+function buildArchitecturalExtrude(
+  sink: GeometrySink,
+  frames: TransportFrame[],
+  preset: BrushPreset,
+  baseRadius: number,
+  colorSampler: ColorSampler,
+): void {
+  const profile: MoldingProfile = preset.moldingProfile ?? 'cornice';
+  const profilePts = getMoldingProfile(profile);
+  const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
+  const uvScale = Math.max(baseRadius * 3.0, 1e-4);
+
+  let activeFrames = frames;
+  if (frames.length === 1) {
+    const f = frames[0];
+    const halfLen = Math.max(1e-4, f.radius * 1.1);
+    activeFrames = [
+      { ...f, position: f.position.clone().addScaledVector(f.tangent, -halfLen), arcLength: 0, t: 0 },
+      { ...f, position: f.position.clone().addScaledVector(f.tangent, halfLen), arcLength: halfLen * 2, t: 1 },
+    ];
+  }
+
+  // Use Bishop frame (binormal as side, normal as up) so moldings never twist awkwardly
+  const sides = activeFrames.map((f) => new THREE.Vector3().crossVectors(f.tangent, f.normal).normalize());
+  const ups = activeFrames.map((f) => f.normal.clone().normalize());
+  const widths = activeFrames.map((f) => Math.max(1e-4, baseRadius * 0.16, f.radius * 1.05));
+
+  emitClosedProfileHull(
+    sink,
+    activeFrames,
+    sides,
+    ups,
+    widths,
+    1.0,
+    profilePts,
+    `molding:${profile}`,
+    uvScale,
+    opacityInfluence,
+    colorSampler,
+    false,
+  );
+}
+
+function downsampleFrames(frames: TransportFrame[], maxCount: number): TransportFrame[] {
+  if (frames.length <= maxCount) return frames;
+  const out: TransportFrame[] = new Array(maxCount);
+  for (let i = 0; i < maxCount; i++) {
+    const idx = Math.round((i / (maxCount - 1)) * (frames.length - 1));
+    out[i] = frames[idx];
+  }
+  return out;
+}
+
+function resampleBraidFrames(
+  frames: TransportFrame[],
+  twistRate: number,
+  maxSamples: number,
+): TransportFrame[] {
+  if (frames.length < 2) return frames;
+  const totalLength = frames[frames.length - 1].arcLength;
+  const desiredCount = Math.ceil(Math.max(frames.length, totalLength * twistRate * 12));
+  const targetCount = Math.min(maxSamples, Math.max(frames.length, desiredCount));
+  if (targetCount <= frames.length) {
+    return downsampleFrames(frames, maxSamples);
+  }
+
+  const out: TransportFrame[] = new Array(targetCount);
+  let cursor = 0;
+  for (let i = 0; i < targetCount; i++) {
+    const targetDist = (i / (targetCount - 1)) * totalLength;
+    while (cursor < frames.length - 2 && frames[cursor + 1].arcLength < targetDist) {
+      cursor++;
+    }
+    const f0 = frames[cursor];
+    const f1 = frames[cursor + 1];
+    const span = f1.arcLength - f0.arcLength;
+    const u = span > 1e-8 ? Math.max(0, Math.min(1, (targetDist - f0.arcLength) / span)) : 0;
+
+    const position = new THREE.Vector3().lerpVectors(f0.position, f1.position, u);
+    const tangent = new THREE.Vector3().lerpVectors(f0.tangent, f1.tangent, u);
+    if (tangent.lengthSq() < 1e-10) tangent.copy(f0.tangent);
+    else tangent.normalize();
+    const normal = new THREE.Vector3().lerpVectors(f0.normal, f1.normal, u);
+    normal.addScaledVector(tangent, -normal.dot(tangent));
+    if (normal.lengthSq() < 1e-10) normal.copy(f0.normal);
+    else normal.normalize();
+    const binormal = new THREE.Vector3().crossVectors(tangent, normal).normalize();
+
+    out[i] = {
+      position,
+      tangent,
+      normal,
+      binormal,
+      radius: f0.radius + (f1.radius - f0.radius) * u,
+      pressure: f0.pressure + (f1.pressure - f0.pressure) * u,
+      arcLength: targetDist,
+      t: f0.t + (f1.t - f0.t) * u,
+    };
+  }
+  return out;
+}
+
+function buildTwistedBraid(
+  sink: GeometrySink,
+  frames: TransportFrame[],
+  preset: BrushPreset,
+  baseRadius: number,
+  colorSampler: ColorSampler,
+  isPreview: boolean,
+): void {
+  const strands = Math.round(clampRange(preset.braidStrands ?? 3, 2, 4));
+  const rawTwist = clampRange(preset.braidTwistRate ?? 2.2, 0.5, 6.0);
+  // Keep thick ropes from self-pinching on tight helical bends (thin ropes run at full twistRate)
+  const twistRate = Math.min(rawTwist, 0.42 / Math.max(baseRadius, 0.05));
+  const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
+
+  if (frames.length === 1) {
+    const f = frames[0];
+    const op = computePointOpacity(f.pressure, 0.5, opacityInfluence, false);
+    const orbit = f.radius * 0.48;
+    const subR = Math.max(1e-4, f.radius * 0.48);
+    for (let s = 0; s < strands; s++) {
+      const ang = (s / strands) * Math.PI * 2;
+      const offset = f.normal
+        .clone()
+        .multiplyScalar(Math.cos(ang) * orbit)
+        .addScaledVector(f.binormal, Math.sin(ang) * orbit);
+      emitUvSphereDab(
+        sink,
+        { ...f, position: f.position.clone().add(offset), radius: subR },
+        6,
+        op,
+        colorSampler.sample(0.5, s),
+      );
+    }
+    return;
+  }
+
+  const maxSamples = isPreview ? MAX_BRAID_SAMPLES_PREVIEW : MAX_BRAID_SAMPLES_COMMITTED;
+  const sampled = resampleBraidFrames(frames, twistRate, maxSamples);
+  const strandSides = 6;
+  const subRadiusFactor = strands === 2 ? 0.52 : strands === 3 ? 0.44 : 0.38;
+  const orbitFactor = strands === 2 ? 0.48 : 0.56;
+  const uvScale = Math.max(baseRadius * Math.PI * 2, 1e-4);
+
+  const localPositions: THREE.Vector3[] = new Array(sampled.length);
+  const localNormals: THREE.Vector3[] = new Array(sampled.length);
+  const localBinormals: THREE.Vector3[] = new Array(sampled.length);
+  const localTangents: THREE.Vector3[] = new Array(sampled.length);
+
+  for (let s = 0; s < strands; s++) {
+    const sPhase = (s / strands) * Math.PI * 2;
+    for (let i = 0; i < sampled.length; i++) {
+      const f = sampled[i];
+      const angle = sPhase + f.arcLength * twistRate * Math.PI * 2;
+      const orbitR = Math.max(1e-4, f.radius * orbitFactor);
+      localPositions[i] = f.position
+        .clone()
+        .addScaledVector(f.normal, Math.cos(angle) * orbitR)
+        .addScaledVector(f.binormal, Math.sin(angle) * orbitR);
+    }
+
+    for (let i = 0; i < sampled.length; i++) {
+      const f = sampled[i];
+      const prevP = localPositions[Math.max(0, i - 1)];
+      const nextP = localPositions[Math.min(sampled.length - 1, i + 1)];
+      const tan = nextP.clone().sub(prevP);
+      if (tan.lengthSq() < 1e-10) tan.copy(f.tangent);
+      else tan.normalize();
+      localTangents[i] = tan;
+
+      // Parallel-transport sub-strand normal to eliminate helical frame flips
+      const seedN = i === 0 ? f.normal : localNormals[i - 1];
+      const n = seedN.clone().addScaledVector(tan, -seedN.dot(tan));
+      if (n.lengthSq() < 1e-8) {
+        const ref = Math.abs(tan.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+        n.crossVectors(ref, tan);
+      }
+      n.normalize();
+      localNormals[i] = n;
+      localBinormals[i] = new THREE.Vector3().crossVectors(tan, n).normalize();
+    }
+
+    let prevRing = -1;
+    for (let i = 0; i < sampled.length; i++) {
+      const f = sampled[i];
+      const subFrame: TransportFrame = {
+        ...f,
+        position: localPositions[i],
+        tangent: localTangents[i],
+        normal: localNormals[i],
+        binormal: localBinormals[i],
+        radius: Math.max(1e-4, f.radius * subRadiusFactor),
+      };
+      const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+      const rgb = colorSampler.sample(f.t, s * 197 + i);
+      const u = f.arcLength / uvScale;
+      const ring = emitTubeRing(sink, subFrame, 'round', strandSides, 1, 0, 0, u, op, rgb);
+      if (i > 0) {
+        stitchTubeRings(sink, prevRing, ring, strandSides);
+      }
+      prevRing = ring;
+    }
+
+    // Close start and end caps for each sub-tube strand with dedicated axial normals
+    const first = sampled[0];
+    const firstOp = computePointOpacity(first.pressure, first.t, opacityInfluence, true);
+    const firstRgb = colorSampler.sample(first.t, s * 197);
+    const firstRadius = Math.max(1e-4, first.radius * subRadiusFactor);
+    const startTan = localTangents[0];
+    const startNorm = localNormals[0];
+    const startBinorm = localBinormals[0];
+    const startPos = localPositions[0];
+    const startPole = sink.pushVertex(
+      startPos.x,
+      startPos.y,
+      startPos.z,
+      -startTan.x,
+      -startTan.y,
+      -startTan.z,
+      0,
+      0.5,
+      firstOp,
+      firstRgb[0],
+      firstRgb[1],
+      firstRgb[2],
+    );
+    const startCapRing = sink.vertexCount;
+    for (let k = 0; k <= strandSides; k++) {
+      const v = k / strandSides;
+      const theta = v * Math.PI * 2;
+      const ct = Math.cos(theta);
+      const st = Math.sin(theta);
+      sink.pushVertex(
+        startPos.x + (startNorm.x * ct + startBinorm.x * st) * firstRadius,
+        startPos.y + (startNorm.y * ct + startBinorm.y * st) * firstRadius,
+        startPos.z + (startNorm.z * ct + startBinorm.z * st) * firstRadius,
+        -startTan.x,
+        -startTan.y,
+        -startTan.z,
+        0,
+        v,
+        firstOp,
+        firstRgb[0],
+        firstRgb[1],
+        firstRgb[2],
+      );
+    }
+    for (let k = 0; k < strandSides; k++) {
+      sink.pushTriangle(startPole, startCapRing + k + 1, startCapRing + k);
+    }
+
+    const lastIdx = sampled.length - 1;
+    const last = sampled[lastIdx];
+    const lastOp = computePointOpacity(last.pressure, last.t, opacityInfluence, true);
+    const lastRgb = colorSampler.sample(last.t, s * 197 + lastIdx);
+    const lastRadius = Math.max(1e-4, last.radius * subRadiusFactor);
+    const endTan = localTangents[lastIdx];
+    const endNorm = localNormals[lastIdx];
+    const endBinorm = localBinormals[lastIdx];
+    const endPos = localPositions[lastIdx];
+    const endU = last.arcLength / uvScale;
+    const endPole = sink.pushVertex(
+      endPos.x,
+      endPos.y,
+      endPos.z,
+      endTan.x,
+      endTan.y,
+      endTan.z,
+      endU,
+      0.5,
+      lastOp,
+      lastRgb[0],
+      lastRgb[1],
+      lastRgb[2],
+    );
+    const endCapRing = sink.vertexCount;
+    for (let k = 0; k <= strandSides; k++) {
+      const v = k / strandSides;
+      const theta = v * Math.PI * 2;
+      const ct = Math.cos(theta);
+      const st = Math.sin(theta);
+      sink.pushVertex(
+        endPos.x + (endNorm.x * ct + endBinorm.x * st) * lastRadius,
+        endPos.y + (endNorm.y * ct + endBinorm.y * st) * lastRadius,
+        endPos.z + (endNorm.z * ct + endBinorm.z * st) * lastRadius,
+        endTan.x,
+        endTan.y,
+        endTan.z,
+        endU,
+        v,
+        lastOp,
+        lastRgb[0],
+        lastRgb[1],
+        lastRgb[2],
+      );
+    }
+    for (let k = 0; k < strandSides; k++) {
+      sink.pushTriangle(endCapRing + k, endCapRing + k + 1, endPole);
+    }
+  }
+}
+
+function emitChordFilament(
+  sink: GeometrySink,
+  p0: THREE.Vector3,
+  p1: THREE.Vector3,
+  guideN: THREE.Vector3,
+  halfWidth: number,
+  opacity: number,
+  rgb0: readonly [number, number, number],
+  rgb1: readonly [number, number, number],
+  uSpan: number,
+): void {
+  const dir = p1.clone().sub(p0);
+  const len = dir.length();
+  if (len < 1e-5) return;
+  dir.divideScalar(len);
+  const n = guideN.clone().normalize();
+  const side = new THREE.Vector3().crossVectors(dir, n);
+  if (side.lengthSq() < 1e-8) {
+    const ref = Math.abs(n.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+    side.crossVectors(ref, n);
+  }
+  side.normalize();
+  const lift = SURFACE_BIAS * 1.25;
+
+  const i0 = sink.pushVertex(
+    p0.x - side.x * halfWidth + n.x * lift,
+    p0.y - side.y * halfWidth + n.y * lift,
+    p0.z - side.z * halfWidth + n.z * lift,
+    n.x,
+    n.y,
+    n.z,
+    0,
+    0,
+    opacity,
+    rgb0[0],
+    rgb0[1],
+    rgb0[2],
+  );
+  const i1 = sink.pushVertex(
+    p0.x + side.x * halfWidth + n.x * lift,
+    p0.y + side.y * halfWidth + n.y * lift,
+    p0.z + side.z * halfWidth + n.z * lift,
+    n.x,
+    n.y,
+    n.z,
+    0,
+    1,
+    opacity,
+    rgb0[0],
+    rgb0[1],
+    rgb0[2],
+  );
+  const i2 = sink.pushVertex(
+    p1.x - side.x * halfWidth + n.x * lift,
+    p1.y - side.y * halfWidth + n.y * lift,
+    p1.z - side.z * halfWidth + n.z * lift,
+    n.x,
+    n.y,
+    n.z,
+    uSpan,
+    0,
+    opacity,
+    rgb1[0],
+    rgb1[1],
+    rgb1[2],
+  );
+  const i3 = sink.pushVertex(
+    p1.x + side.x * halfWidth + n.x * lift,
+    p1.y + side.y * halfWidth + n.y * lift,
+    p1.z + side.z * halfWidth + n.z * lift,
+    n.x,
+    n.y,
+    n.z,
+    uSpan,
+    1,
+    opacity,
+    rgb1[0],
+    rgb1[1],
+    rgb1[2],
+  );
+
+  sink.pushTriangle(i0, i1, i2);
+  sink.pushTriangle(i1, i3, i2);
+}
+
+function buildHarmonyWeb(
+  sink: GeometrySink,
+  strokeId: string,
+  frames: TransportFrame[],
+  guideNormals: THREE.Vector3[],
+  preset: BrushPreset,
+  baseRadius: number,
+  colorSampler: ColorSampler,
+): void {
+  const rng = createMulberry32(hashStringFNV1a(strokeId || 'gurat-harmony-web'));
+  const webDensity = clampRange(preset.webDensity ?? 0.55, 0.1, 1.0);
+  const webReach = clampRange(preset.webReach ?? 0.65, 0.1, 1.2);
+  const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
+
+  // 1. Sleek core stroke ribbon so the primary drawn curve always reads clearly
+  buildRibbon(sink, frames, guideNormals, preset, baseRadius * 0.62, 2, 3.5, colorSampler);
+
+  if (frames.length === 1) {
+    const f = frames[0];
+    const n = guideNormals[0];
+    const op = computePointOpacity(f.pressure, 0.5, opacityInfluence, false);
+    const spokeCount = Math.max(4, Math.round(4 + webDensity * 8));
+    const reach = Math.max(baseRadius * 1.4, f.radius * (1.2 + webReach));
+    const side = new THREE.Vector3().crossVectors(f.tangent, n);
+    if (side.lengthSq() < 1e-8) side.copy(f.binormal);
+    side.normalize();
+    const ortho = new THREE.Vector3().crossVectors(n, side).normalize();
+    for (let s = 0; s < spokeCount; s++) {
+      const a0 = (s / spokeCount) * Math.PI * 2;
+      const a1 = a0 + 0.55 + rng() * 0.9;
+      const p0 = f.position
+        .clone()
+        .addScaledVector(side, Math.cos(a0) * reach * 0.65)
+        .addScaledVector(ortho, Math.sin(a0) * reach * 0.65);
+      const p1 = f.position
+        .clone()
+        .addScaledVector(side, Math.cos(a1) * reach)
+        .addScaledVector(ortho, Math.sin(a1) * reach);
+      emitChordFilament(
+        sink,
+        p0,
+        p1,
+        n,
+        Math.max(1e-4, baseRadius * 0.06),
+        op * 0.55,
+        colorSampler.sample(0.3, s),
+        colorSampler.sample(0.7, s + 1),
+        1,
+      );
+    }
+    return;
+  }
+
+  // 2. Organic chordal cross-web filaments linking non-adjacent curve points within reach
+  const reachDist = Math.max(baseRadius * 3.5, baseRadius * 14 * webReach);
+  const reachSq = reachDist * reachDist;
+  const maxChords = Math.max(16, Math.round(MAX_HARMONY_CHORDS * webDensity));
+  const uvScale = Math.max(baseRadius * 3.0, 1e-4);
+  let emitted = 0;
+
+  // First pass: true cross-proximity chords between distant non-adjacent samples (loops, S-curves)
+  const sampleStride = Math.max(1, Math.floor(frames.length / 44));
+  for (let i = 0; i < frames.length && emitted < maxChords; i += sampleStride) {
+    const fi = frames[i];
+    for (let j = i + 3; j < frames.length && emitted < maxChords; j += sampleStride) {
+      const fj = frames[j];
+      const dx = fj.position.x - fi.position.x;
+      const dy = fj.position.y - fi.position.y;
+      const dz = fj.position.z - fi.position.z;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq > reachSq || dSq < 1e-6) continue;
+      if (rng() > webDensity * 0.85) continue;
+
+      const dist = Math.sqrt(dSq);
+      const proximity = 1 - dist / reachDist;
+      const avgN = guideNormals[i].clone().add(guideNormals[j]);
+      if (avgN.lengthSq() < 1e-8) avgN.copy(guideNormals[i]);
+      else avgN.normalize();
+      const baseOp = computePointOpacity(
+        (fi.pressure + fj.pressure) * 0.5,
+        (fi.t + fj.t) * 0.5,
+        opacityInfluence,
+        true,
+      );
+      const halfW = Math.max(1e-4, baseRadius * (0.04 + 0.05 * rng()));
+      emitChordFilament(
+        sink,
+        fi.position,
+        fj.position,
+        avgN,
+        halfW,
+        baseOp * (0.28 + 0.42 * proximity),
+        colorSampler.sample(fi.t, i),
+        colorSampler.sample(fj.t, j),
+        Math.max(0.5, dist / uvScale),
+      );
+      emitted++;
+    }
+  }
+
+  // Second pass: subtle organic Harmony shortcut chords so even straight strokes show rich sketch webbing
+  const shortcutTarget = Math.min(maxChords, emitted + Math.max(12, Math.round(36 * webDensity)));
+  for (let k = 0; k < shortcutTarget * 2 && emitted < shortcutTarget; k++) {
+    const i = Math.floor(rng() * Math.max(1, frames.length - 3));
+    const maxSkip = Math.min(frames.length - 1 - i, Math.max(4, Math.round(6 + webReach * 12)));
+    const skip = Math.max(2, Math.min(maxSkip, 2 + Math.floor(rng() * maxSkip)));
+    const j = Math.min(frames.length - 1, i + skip);
+    const fi = frames[i];
+    const fj = frames[j];
+    const sideI = new THREE.Vector3().crossVectors(fi.tangent, guideNormals[i]);
+    if (sideI.lengthSq() < 1e-8) sideI.copy(fi.binormal);
+    else sideI.normalize();
+    const sideJ = new THREE.Vector3().crossVectors(fj.tangent, guideNormals[j]);
+    if (sideJ.lengthSq() < 1e-8) sideJ.copy(fj.binormal);
+    else sideJ.normalize();
+    const offsetScale = baseRadius * (0.55 + webReach * 1.15);
+    const p0 = fi.position.clone().addScaledVector(sideI, (rng() * 2 - 1) * offsetScale);
+    const p1 = fj.position.clone().addScaledVector(sideJ, (rng() * 2 - 1) * offsetScale);
+    const dist = p0.distanceTo(p1);
+    const avgN = guideNormals[i].clone().add(guideNormals[j]);
+    if (avgN.lengthSq() < 1e-8) avgN.copy(guideNormals[i]);
+    else avgN.normalize();
+    const baseOp = computePointOpacity(
+      (fi.pressure + fj.pressure) * 0.5,
+      (fi.t + fj.t) * 0.5,
+      opacityInfluence,
+      true,
+    );
+    emitChordFilament(
+      sink,
+      p0,
+      p1,
+      avgN,
+      Math.max(1e-4, baseRadius * (0.04 + 0.045 * rng())),
+      baseOp * (0.3 + 0.35 * rng()),
+      colorSampler.sample(fi.t, i + k),
+      colorSampler.sample(fj.t, j + k),
+      Math.max(0.5, dist / uvScale),
+    );
+    emitted++;
+  }
+}
+
+function populateSink(
+  sink: GeometrySink,
+  stroke: StrokeData,
+  preset?: BrushPreset,
+  isPreview = false,
+): boolean {
   if (stroke.points.length === 0) {
     return false;
   }
@@ -1607,7 +2595,13 @@ function populateSink(sink: GeometrySink, stroke: StrokeData, preset?: BrushPres
     Number.isFinite(stroke.size) ? Math.abs(stroke.size) : resolvedPreset.defaultSize,
   );
   const subdivisions =
-    resolvedPreset.builder === 'tube' || resolvedPreset.builder === 'bevel-ribbon' ? 4 : 3;
+    resolvedPreset.builder === 'tube' ||
+    resolvedPreset.builder === 'bevel-ribbon' ||
+    resolvedPreset.builder === 'hull-sculpt' ||
+    resolvedPreset.builder === 'architectural-extrude' ||
+    resolvedPreset.builder === 'twisted-braid'
+      ? 4
+      : 3;
   const resampled = resampleStrokePoints(stroke.points, subdivisions);
   const frames = computeParallelTransportFrames(
     resampled,
@@ -1656,6 +2650,18 @@ function populateSink(sink: GeometrySink, stroke: StrokeData, preset?: BrushPres
       break;
     case 'volumetric-cluster':
       buildVolumetricCluster(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
+      break;
+    case 'hull-sculpt':
+      buildHullSculpt(sink, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
+      break;
+    case 'twisted-braid':
+      buildTwistedBraid(sink, frames, resolvedPreset, baseRadius, colorSampler, isPreview);
+      break;
+    case 'harmony-web':
+      buildHarmonyWeb(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
+      break;
+    case 'architectural-extrude':
+      buildArchitecturalExtrude(sink, frames, resolvedPreset, baseRadius, colorSampler);
       break;
   }
 
@@ -1778,7 +2784,7 @@ export class DynamicStrokeBuffer {
 
   update(stroke: StrokeData, preset?: BrushPreset): void {
     this.sink.reset();
-    const hasColorDynamics = populateSink(this.sink, stroke, preset);
+    const hasColorDynamics = populateSink(this.sink, stroke, preset, true);
     this.geometry.userData.guratHasPointColor = hasColorDynamics;
 
     const vCount = this.sink.vertexCount;

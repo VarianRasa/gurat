@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import type {
+  BrushShaderFx,
   GrainTextureId,
   MaterialMode,
   PatternType,
   StrokeMaterialConfig,
 } from '../core/types';
-import { BrushTextureFactory } from './BrushTextureFactory';
+import { BrushTextureFactory, isStampGrainTexture } from './BrushTextureFactory';
 
 export const PATTERN_INDEX: Record<PatternType, number> = {
   none: 0,
@@ -16,6 +17,31 @@ export const PATTERN_INDEX: Record<PatternType, number> = {
   stippled: 5,
 };
 
+export const SHADER_FX_INDEX: Record<BrushShaderFx, number> = {
+  none: 0,
+  fire: 1,
+  electricity: 2,
+  plasma: 3,
+  comet: 4,
+  'rainbow-wave': 5,
+  shimmer: 6,
+  'pulse-glow': 7,
+  'water-flow': 8,
+};
+
+const MIN_SHADER_SPEED = 0.2;
+const MAX_SHADER_SPEED = 4.0;
+
+function resolveShaderFxIndex(fx?: BrushShaderFx): number {
+  if (!fx) return 0;
+  return SHADER_FX_INDEX[fx] ?? 0;
+}
+
+function clampShaderSpeed(speed?: number): number {
+  if (speed === undefined || !Number.isFinite(speed)) return 1.0;
+  return Math.max(MIN_SHADER_SPEED, Math.min(MAX_SHADER_SPEED, speed));
+}
+
 export interface GuratMaterialUniforms {
   uPatternType: { value: number };
   uPatternIntensity: { value: number };
@@ -25,6 +51,9 @@ export interface GuratMaterialUniforms {
   uPointColorReplace: { value: number };
   uRefTintMix: { value: number };
   uRefTintColor: { value: THREE.Color };
+  uTime: { value: number };
+  uShaderFx: { value: number };
+  uShaderSpeed: { value: number };
   uToonEnabled?: { value: number };
 }
 
@@ -69,11 +98,25 @@ uniform float uPatternIntensity;
 uniform float uPatternAngle;
 uniform float uPatternContrast;
 uniform float uPatternScale;
+uniform float uTime;
+uniform float uShaderFx;
+uniform float uShaderSpeed;
 
 vec2 guratHash22( vec2 p ) {
 	vec3 p3 = fract( vec3( p.xyx ) * vec3( 0.1031, 0.1030, 0.0973 ) );
 	p3 += dot( p3, p3.yzx + 33.33 );
 	return fract( ( p3.xx + p3.yz ) * p3.zy );
+}
+
+float guratFxNoise( vec2 p ) {
+	vec2 i = floor( p );
+	vec2 f = fract( p );
+	vec2 u = f * f * ( 3.0 - 2.0 * f );
+	float a = guratHash22( i ).x;
+	float b = guratHash22( i + vec2( 1.0, 0.0 ) ).x;
+	float c = guratHash22( i + vec2( 0.0, 1.0 ) ).x;
+	float d = guratHash22( i + vec2( 1.0, 1.0 ) ).x;
+	return mix( mix( a, b, u.x ), mix( c, d, u.x ), u.y );
 }
 
 float guratPatternMask( vec2 p, float pAa, float pType, float contrast ) {
@@ -164,6 +207,82 @@ const PATTERN_APPLY_GLSL = /* glsl */ `
 	}
 `;
 
+const SHADER_FX_APPLY_GLSL = /* glsl */ `
+	float guratFxBoost = 1.0;
+	if ( uShaderFx >= 0.5 ) {
+		float guratFxT = uTime * max( uShaderSpeed, 0.2 );
+		vec2 guratFxUv = vGuratUv;
+		if ( uShaderFx < 1.5 ) {
+			// 1: fire (animated flame flicker + warm heat gradient)
+			float n1 = guratFxNoise( vec2( guratFxUv.x * 3.5 - guratFxT * 2.8, guratFxUv.y * 4.5 + guratFxT * 0.9 ) );
+			float n2 = guratFxNoise( vec2( guratFxUv.x * 7.2 - guratFxT * 5.2, guratFxUv.y * 9.0 ) );
+			float edge = 1.0 - abs( guratFxUv.y * 2.0 - 1.0 );
+			float heat = clamp( ( n1 * 0.62 + n2 * 0.38 ) * ( 0.45 + 0.85 * edge ), 0.0, 1.0 );
+			vec3 fireCol = mix( vec3( 0.72, 0.08, 0.02 ), vec3( 1.0, 0.48, 0.06 ), smoothstep( 0.18, 0.55, heat ) );
+			fireCol = mix( fireCol, vec3( 1.0, 0.95, 0.58 ), smoothstep( 0.58, 0.92, heat ) );
+			diffuseColor.rgb = mix( diffuseColor.rgb * 0.45, fireCol, 0.85 );
+			diffuseColor.a *= 0.42 + 0.58 * smoothstep( 0.08, 0.42, heat );
+			guratFxBoost = 1.08 + 0.55 * heat;
+		} else if ( uShaderFx < 2.5 ) {
+			// 2: electricity (high-frequency electric bolt flicker along u)
+			float boltWave = sin( guratFxUv.x * 16.0 - guratFxT * 18.0 + guratFxNoise( vec2( guratFxUv.x * 8.0, floor( guratFxT * 14.0 ) ) ) * 6.28318 );
+			float arcDist = abs( ( guratFxUv.y - 0.5 ) - boltWave * 0.19 );
+			float bolt = 1.0 - smoothstep( 0.03, 0.18, arcDist );
+			float strobe = 0.72 + 0.28 * sin( guratFxT * 31.0 + guratFxUv.x * 5.0 );
+			vec3 elecCol = mix( vec3( 0.15, 0.58, 1.0 ), vec3( 0.92, 0.98, 1.0 ), bolt );
+			diffuseColor.rgb = mix( diffuseColor.rgb * 0.45, elecCol, 0.82 );
+			diffuseColor.a *= 0.35 + 0.65 * clamp( bolt + 0.25, 0.0, 1.0 );
+			guratFxBoost = ( 1.0 + 0.85 * bolt ) * strobe;
+		} else if ( uShaderFx < 3.5 ) {
+			// 3: plasma (dual-frequency iridescent energy waves)
+			float wA = sin( guratFxUv.x * 4.5 - guratFxT * 2.2 + guratFxUv.y * 5.0 );
+			float wB = cos( guratFxUv.x * 7.0 + guratFxT * 1.7 - guratFxUv.y * 6.28318 );
+			float plasma = 0.5 + 0.5 * sin( ( wA + wB ) * 2.1 + guratFxT );
+			vec3 pCol = 0.55 + 0.45 * cos( 6.28318 * ( plasma * 0.72 + vec3( 0.02, 0.36, 0.68 ) ) );
+			diffuseColor.rgb = mix( diffuseColor.rgb * 0.35, pCol, 0.86 );
+			guratFxBoost = 1.05 + 0.45 * plasma;
+		} else if ( uShaderFx < 4.5 ) {
+			// 4: comet (travelling luminous comet tail pulse along u)
+			float cycle = fract( guratFxUv.x * 0.26 - guratFxT * 0.75 );
+			float tail = pow( max( cycle, 0.001 ), 4.0 );
+			float head = smoothstep( 0.90, 0.995, cycle );
+			float core = clamp( tail * 0.85 + head, 0.0, 1.0 );
+			vec3 cometCol = mix( diffuseColor.rgb, vec3( 1.0, 0.97, 0.85 ), core * 0.82 );
+			diffuseColor.rgb = cometCol;
+			diffuseColor.a *= 0.28 + 0.72 * core;
+			guratFxBoost = 0.85 + 1.05 * core;
+		} else if ( uShaderFx < 5.5 ) {
+			// 5: rainbow-wave (continuous spectral hue shift travelling along stroke)
+			float huePhase = guratFxUv.x * 0.32 - guratFxT * 0.65 + guratFxUv.y * 0.2;
+			vec3 rainbow = 0.5 + 0.5 * cos( 6.28318 * ( huePhase + vec3( 0.0, 0.3333, 0.6667 ) ) );
+			diffuseColor.rgb = mix( diffuseColor.rgb, rainbow, 0.88 );
+			guratFxBoost = 1.12;
+		} else if ( uShaderFx < 6.5 ) {
+			// 6: shimmer (animated sparkling metallic/disco glints)
+			vec2 cell = floor( guratFxUv * vec2( 12.0, 8.0 ) );
+			vec2 h = guratHash22( cell );
+			float spark = pow( max( 0.5 + 0.5 * sin( guratFxT * ( 4.0 + h.y * 6.0 ) + h.x * 6.28318 ), 0.0001 ), 8.0 );
+			vec3 glint = mix( diffuseColor.rgb, vec3( 1.0, 0.99, 0.95 ), spark * 0.92 );
+			diffuseColor.rgb = glint;
+			guratFxBoost = 1.0 + 0.75 * spark;
+		} else if ( uShaderFx < 7.5 ) {
+			// 7: pulse-glow (smooth rhythmic luminous breathing)
+			float wave = 0.5 + 0.5 * sin( guratFxT * 3.14159 - guratFxUv.x * 0.8 );
+			diffuseColor.rgb = mix( diffuseColor.rgb * 0.78, min( diffuseColor.rgb * 1.35 + vec3( 0.08 ), vec3( 1.0 ) ), wave );
+			guratFxBoost = 0.78 + 0.72 * wave;
+		} else {
+			// 8: water-flow (scrolling liquid caustic shimmer along u)
+			vec2 cUv = vec2( guratFxUv.x * 2.4 - guratFxT * 1.15, guratFxUv.y * 3.6 + sin( guratFxT * 0.9 ) * 0.25 );
+			float w1 = sin( cUv.x * 4.2 + guratFxNoise( cUv * 2.0 ) * 3.8 );
+			float w2 = sin( cUv.y * 5.0 - guratFxT * 1.4 + guratFxNoise( cUv * 2.8 + vec2( 3.1, 1.7 ) ) * 3.6 );
+			float caustic = pow( max( clamp( 1.0 - abs( w1 * 0.5 + w2 * 0.5 ), 0.0, 1.0 ), 0.0001 ), 3.0 );
+			vec3 waterCol = mix( diffuseColor.rgb * 0.72 + vec3( 0.0, 0.14, 0.26 ), vec3( 0.78, 0.97, 1.0 ), caustic * 0.86 );
+			diffuseColor.rgb = waterCol;
+			guratFxBoost = 0.95 + 0.45 * caustic;
+		}
+	}
+`;
+
 const GLOW_BOOST_GLSL = /* glsl */ `
 	float guratNLen = length( vGuratViewNormal );
 	float guratVLen = length( vGuratViewPos );
@@ -249,6 +368,7 @@ export class StrokeMaterialFactory {
   private readonly textures: BrushTextureFactory;
   private readonly materials = new Set<THREE.Material>();
   private readonly toonEnabledUniform = { value: 0 };
+  private readonly sharedTimeUniform = { value: 0 };
 
   constructor(textures: BrushTextureFactory) {
     this.textures = textures;
@@ -262,20 +382,33 @@ export class StrokeMaterialFactory {
     return this.toonEnabledUniform.value >= 0.5;
   }
 
+  updateTime(timeSec: number): void {
+    this.sharedTimeUniform.value = Number.isFinite(timeSec) ? timeSec : 0;
+  }
+
+  getTime(): number {
+    return this.sharedTimeUniform.value;
+  }
+
   createMaterial(
     config: StrokeMaterialConfig,
     grainId: GrainTextureId,
     customTipDataUrl?: string,
     usePointOpacity = true,
     hasPointColor?: boolean,
+    shaderFx?: BrushShaderFx,
+    shaderSpeed?: number,
   ): THREE.Material {
     const mode = config.mode;
     const isLit = mode === 'shaded' || mode === 'cutout';
     const isGlow = mode === 'glow';
+    const resolvedFx: BrushShaderFx = shaderFx ?? 'none';
+    const resolvedSpeed = clampShaderSpeed(shaderSpeed);
     const pointColorReplace =
       usePointOpacity && (hasPointColor ?? Boolean(config.gradientEndColor)) ? 1 : 0;
+    const repeatWrap = !isStampGrainTexture(grainId);
     const customTexture = customTipDataUrl
-      ? this.textures.getCustomTipTexture(customTipDataUrl)
+      ? this.textures.getCustomTipTexture(customTipDataUrl, repeatWrap)
       : null;
     const hasCustomTip = customTexture !== null;
     const texture = customTexture ?? this.textures.getTexture(grainId);
@@ -289,6 +422,9 @@ export class StrokeMaterialFactory {
       uPointColorReplace: { value: pointColorReplace },
       uRefTintMix: { value: 0 },
       uRefTintColor: { value: REF_TINT_COLOR.clone() },
+      uTime: this.sharedTimeUniform,
+      uShaderFx: { value: resolveShaderFxIndex(resolvedFx) },
+      uShaderSpeed: { value: resolvedSpeed },
       ...(isLit ? { uToonEnabled: this.toonEnabledUniform } : {}),
     };
 
@@ -317,6 +453,8 @@ export class StrokeMaterialFactory {
     material.userData.guratCustomTipDataUrl = hasCustomTip ? customTipDataUrl : undefined;
     material.userData.guratHasCustomTip = hasCustomTip;
     material.userData.guratHasPointColor = pointColorReplace > 0.5;
+    material.userData.guratShaderFx = resolvedFx;
+    material.userData.guratShaderSpeed = resolvedSpeed;
     material.userData.guratUniforms = uniforms;
     material.userData.guratBaseColor = new THREE.Color(config.color);
     material.customProgramCacheKey = () =>
@@ -328,6 +466,9 @@ export class StrokeMaterialFactory {
       shader.uniforms.uPatternAngle = uniforms.uPatternAngle;
       shader.uniforms.uPatternContrast = uniforms.uPatternContrast;
       shader.uniforms.uPatternScale = uniforms.uPatternScale;
+      shader.uniforms.uTime = this.sharedTimeUniform;
+      shader.uniforms.uShaderFx = uniforms.uShaderFx;
+      shader.uniforms.uShaderSpeed = uniforms.uShaderSpeed;
       if (usePointOpacity) {
         shader.uniforms.uPointColorReplace = uniforms.uPointColorReplace;
         shader.uniforms.uRefTintMix = uniforms.uRefTintMix;
@@ -374,7 +515,7 @@ ${pointVertAssign}`;
         .replace('#include <common>', `#include <common>\n${fragHeader}`)
         .replace(
           '#include <color_fragment>',
-          `#include <color_fragment>\n${pointFragApply}${PATTERN_APPLY_GLSL}`,
+          `#include <color_fragment>\n${pointFragApply}${PATTERN_APPLY_GLSL}${SHADER_FX_APPLY_GLSL}`,
         );
 
       if (isLit) {
@@ -389,7 +530,12 @@ ${pointVertAssign}`;
       if (isGlow) {
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <opaque_fragment>',
-          `${GLOW_BOOST_GLSL}\n#include <opaque_fragment>`,
+          `${GLOW_BOOST_GLSL}\n\toutgoingLight *= guratFxBoost;\n#include <opaque_fragment>`,
+        );
+      } else {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <opaque_fragment>',
+          '\toutgoingLight *= guratFxBoost;\n#include <opaque_fragment>',
         );
       }
     };
@@ -406,7 +552,13 @@ ${pointVertAssign}`;
     return material;
   }
 
-  updateMaterial(material: THREE.Material, config: StrokeMaterialConfig, hasPointColor?: boolean): void {
+  updateMaterial(
+    material: THREE.Material,
+    config: StrokeMaterialConfig,
+    hasPointColor?: boolean,
+    shaderFx?: BrushShaderFx,
+    shaderSpeed?: number,
+  ): void {
     const stdOrBasic = material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
     if ('color' in stdOrBasic && stdOrBasic.color instanceof THREE.Color) {
       stdOrBasic.color.set(config.color);
@@ -429,6 +581,15 @@ ${pointVertAssign}`;
       uniforms.uPatternAngle.value = finiteOr(config.patternAngle, 0);
       uniforms.uPatternContrast.value = clamp01(config.patternContrast);
       uniforms.uPatternScale.value = clampPatternScale(config.patternScale);
+      if (shaderFx !== undefined) {
+        uniforms.uShaderFx.value = resolveShaderFxIndex(shaderFx);
+        material.userData.guratShaderFx = shaderFx;
+      }
+      if (shaderSpeed !== undefined) {
+        const clamped = clampShaderSpeed(shaderSpeed);
+        uniforms.uShaderSpeed.value = clamped;
+        material.userData.guratShaderSpeed = clamped;
+      }
       if (hasPointColor !== undefined) {
         uniforms.uPointColorReplace.value = hasPointColor ? 1 : 0;
         material.userData.guratHasPointColor = hasPointColor;

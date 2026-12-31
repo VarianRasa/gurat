@@ -24,6 +24,18 @@ export const BRUSH_PACK_ICON_IDS: readonly BrushPackIconId[] = Object.freeze([
   'hatching-etching',
   'neon-scifi-fx',
   'halftone-retro',
+  'animated-fire-plasma',
+  'animated-electric-comet',
+  'animated-water-shimmer',
+  'hull-lowpoly-sculpt',
+  'braids-ropes-cables',
+  'architecture-molding',
+  'harmony-web-sketch',
+  'mypaint-natural-media',
+  'textiles-knits-weaves',
+  'stone-wood-materials',
+  'scifi-circuit-tech',
+  'cosmic-weather-particles',
 ]);
 
 export interface BrushPackIconProps {
@@ -315,6 +327,135 @@ function renderPackGlyph(id: BrushPackIconId) {
           <circle cx="4.8" cy="15" r="1.1" fill="currentColor" stroke="none" />
           <circle cx="10" cy="15" r="0.85" fill="currentColor" stroke="none" />
           <circle cx="15.2" cy="15" r="0.6" fill="currentColor" stroke="none" />
+        </>
+      );
+
+    case 'animated-fire-plasma':
+      // Layered rising flame silhouette with inner incandescent core
+      return (
+        <>
+          <path d="M10.2 2.4C11.6 5.2 15.2 7.4 15.2 11.4C15.2 14.8 12.8 17.2 10 17.2C7.2 17.2 4.8 14.8 4.8 11.4C4.8 9.2 5.9 7.6 7.2 6.4C7.3 8.1 8.1 8.9 8.8 9C8.2 6.6 8.8 4.4 10.2 2.4Z" />
+          <path d="M10 17.2C11.4 17.2 12.4 15.8 12.4 14.2C12.4 12.6 11.1 11.6 10.3 10.4C9.1 11.6 7.6 12.7 7.6 14.2C7.6 15.8 8.6 17.2 10 17.2Z" fill="currentColor" fillOpacity={0.28} />
+        </>
+      );
+
+    case 'animated-electric-comet':
+      // Crisp lightning bolt beside trailing spark dot
+      return (
+        <>
+          <path d="M11.6 2.5L5.2 10.6H9.9L8.4 17.5L14.8 9.4H10.1L11.6 2.5Z" fill="currentColor" fillOpacity={0.18} />
+          <circle cx="4.2" cy="4.8" r="1" fill="currentColor" stroke="none" />
+          <circle cx="15.8" cy="15.2" r="0.9" fill="currentColor" stroke="none" />
+        </>
+      );
+
+    case 'animated-water-shimmer':
+      // Triple flowing caustic wave crest with shimmer star
+      return (
+        <>
+          <path d="M2.6 9.2C4.6 7 6.8 7 8.8 9.2C10.8 11.4 13 11.4 15 9.2C16 8.1 16.8 7.8 17.4 8" />
+          <path d="M2.6 13.8C4.6 11.6 6.8 11.6 8.8 13.8C10.8 16 13 16 15 13.8C16 12.7 16.8 12.4 17.4 12.6" />
+          <path d="M10 3.2L10.7 4.9L12.4 5.6L10.7 6.3L10 8L9.3 6.3L7.6 5.6L9.3 4.9L10 3.2Z" fill="currentColor" stroke="none" />
+        </>
+      );
+
+    case 'hull-lowpoly-sculpt':
+      // Faceted hexagonal diamond hull wireframe
+      return (
+        <>
+          <path d="M10 2.6L16.4 6.6L16.4 13.4L10 17.4L3.6 13.4L3.6 6.6L10 2.6Z" />
+          <path d="M10 2.6L10 17.4" strokeOpacity={0.6} />
+          <path d="M3.6 6.6L10 10.6L16.4 6.6" strokeOpacity={0.75} />
+          <path d="M3.6 13.4L10 10.6L16.4 13.4" strokeOpacity={0.5} />
+        </>
+      );
+
+    case 'braids-ropes-cables':
+      // Helically intertwined S-curve braid strands
+      return (
+        <>
+          <path d="M3.6 15.2C6.8 15.2 6.8 4.8 10 4.8C13.2 4.8 13.2 15.2 16.4 15.2" />
+          <path d="M3.6 4.8C6.8 4.8 6.8 15.2 10 15.2C13.2 15.2 13.2 4.8 16.4 4.8" />
+          <path d="M7.2 10H12.8" strokeOpacity={0.45} />
+        </>
+      );
+
+    case 'architecture-molding':
+      // Structural I-beam cross-section silhouette
+      return (
+        <>
+          <path d="M4.2 3.4H15.8V6.2H12V13.8H15.8V16.6H4.2V13.8H8V6.2H4.2V3.4Z" fill="currentColor" fillOpacity={0.14} />
+        </>
+      );
+
+    case 'harmony-web-sketch':
+      // Organic sketch arc bridged with chordal web filaments
+      return (
+        <>
+          <path d="M3.2 14.6C5.6 5.2 14.4 5.2 16.8 14.6" />
+          <path d="M4.4 11.4L15.6 11.4" strokeOpacity={0.65} />
+          <path d="M6.2 8.2L14.2 14.2" strokeOpacity={0.55} />
+          <path d="M13.8 8.2L5.8 14.2" strokeOpacity={0.55} />
+          <path d="M3.6 14.6L16.4 14.6" strokeOpacity={0.45} />
+        </>
+      );
+
+    case 'mypaint-natural-media':
+      // Natural brush ferrule angled above expressive tapered sweep
+      return (
+        <>
+          <path d="M14.2 3.2L16.8 5.8L9.6 13L7 10.4L14.2 3.2Z" />
+          <path d="M7 10.4C4.8 11.2 3.4 13.4 3.2 16.4C6.2 16.2 8.4 14.8 9.6 13" fill="currentColor" fillOpacity={0.2} />
+          <path d="M11.8 16.6H16.6" strokeOpacity={0.6} />
+        </>
+      );
+
+    case 'textiles-knits-weaves':
+      // Interlocking knitted V-stitch chevron rows
+      return (
+        <>
+          <path d="M3.6 5.2L6.8 9.2L10 5.2L13.2 9.2L16.4 5.2" />
+          <path d="M3.6 10.4L6.8 14.4L10 10.4L13.2 14.4L16.4 10.4" />
+          <path d="M6.8 9.2V16.6" strokeOpacity={0.45} />
+          <path d="M13.2 9.2V16.6" strokeOpacity={0.45} />
+        </>
+      );
+
+    case 'stone-wood-materials':
+      // Stepped woodgrain and mineral block slab
+      return (
+        <>
+          <rect x="3.2" y="3.4" width="13.6" height="13.2" rx="1.6" />
+          <path d="M3.2 8.4C6.2 7.2 9.8 9.6 13.2 8.2C14.6 7.7 15.8 7.9 16.8 8.3" strokeOpacity={0.75} />
+          <path d="M3.2 12.6C6.6 13.8 10.4 11.2 16.8 12.4" strokeOpacity={0.6} />
+          <circle cx="8.2" cy="10.5" r="0.9" fill="currentColor" stroke="none" />
+        </>
+      );
+
+    case 'scifi-circuit-tech':
+      // PCB orthogonal circuit trace with round via nodes
+      return (
+        <>
+          <path d="M3.2 5.4H8.4L10.6 7.6V12.4L12.8 14.6H16.8" />
+          <path d="M3.2 14.6H6.8L8.8 12.6" />
+          <path d="M12.2 5.4H16.8" />
+          <circle cx="3.2" cy="5.4" r="1.15" fill="currentColor" stroke="none" />
+          <circle cx="16.8" cy="14.6" r="1.15" fill="currentColor" stroke="none" />
+          <circle cx="12.2" cy="5.4" r="1.15" />
+          <circle cx="3.2" cy="14.6" r="1.15" />
+        </>
+      );
+
+    case 'cosmic-weather-particles':
+      // Connected constellation star network with crisp satellite dots
+      return (
+        <>
+          <path d="M4.2 6.4L9.2 4.4L15 8.8L12.4 15.4L5.6 13.2L4.2 6.4Z" strokeOpacity={0.65} />
+          <circle cx="4.2" cy="6.4" r="1.2" fill="currentColor" stroke="none" />
+          <circle cx="9.2" cy="4.4" r="1.0" fill="currentColor" stroke="none" />
+          <circle cx="15" cy="8.8" r="1.35" fill="currentColor" stroke="none" />
+          <circle cx="12.4" cy="15.4" r="1.0" fill="currentColor" stroke="none" />
+          <circle cx="5.6" cy="13.2" r="1.0" fill="currentColor" stroke="none" />
         </>
       );
 

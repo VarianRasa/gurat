@@ -132,12 +132,14 @@ const DISCRETE_STAMP_GRAINS: ReadonlySet<GrainTextureId> = new Set<GrainTextureI
   'petal',
   'bubble',
   'sparkle',
+  'constellation',
+  'snowflake',
 ]);
 
-describe('Pro Brush Catalog: 640+ Presets, 20 Packs & 40 Grains', () => {
-  it('defines >= 640 unique brushes across 20 packs (>= 30 each), preserves all 48 legacy IDs, and has zero em dashes', () => {
-    expect(BRUSH_PACKS).toHaveLength(20);
-    expect(BRUSH_PRESETS.length).toBeGreaterThanOrEqual(640);
+describe('Pro Brush Catalog: 1,280+ Presets, 32 Packs & 60 Grains', () => {
+  it('defines >= 1280 unique brushes across 32 packs (>= 30 each), preserves all 48 legacy IDs, and has zero em dashes', () => {
+    expect(BRUSH_PACKS).toHaveLength(32);
+    expect(BRUSH_PRESETS.length).toBeGreaterThanOrEqual(1280);
     expect(LEGACY_BRUSH_PRESETS).toHaveLength(48);
 
     const seenIds = new Set<string>();
@@ -197,8 +199,8 @@ describe('Pro Brush Catalog: 640+ Presets, 20 Packs & 40 Grains', () => {
     }
   });
 
-  it('generates 40 distinct deterministic RGBA DataTextures with RepeatWrapping for all continuous grains', () => {
-    expect(GRAIN_TEXTURE_IDS).toHaveLength(40);
+  it('generates 60 distinct deterministic RGBA DataTextures with RepeatWrapping for all continuous grains', () => {
+    expect(GRAIN_TEXTURE_IDS).toHaveLength(60);
     const factory = new BrushTextureFactory(64);
     const signatures = new Set<string>();
 
@@ -235,7 +237,7 @@ describe('Pro Brush Catalog: 640+ Presets, 20 Packs & 40 Grains', () => {
       }
     }
 
-    expect(signatures.size).toBe(40);
+    expect(signatures.size).toBe(60);
     factory.dispose();
   });
 });
@@ -398,7 +400,7 @@ describe('BrushRegistry packs/search/favorites/recent & Serializer round-trips',
 
   it('supports pack listing, multi-criteria search, Favorites toggle, and Recent persistence in localStorage', () => {
     const reg = new BrushRegistry(BRUSH_PRESETS);
-    expect(reg.getPacks()).toHaveLength(20);
+    expect(reg.getPacks()).toHaveLength(32);
     expect(reg.getBrushesByPack('clay-sculpt').length).toBeGreaterThanOrEqual(36);
 
     const chainMatches = reg.searchBrushes({ builder: 'chain-stamp' });
