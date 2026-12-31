@@ -18,6 +18,7 @@ export function ViewportCanvas({ onEngineReady, className = '' }: ViewportCanvas
   const onEngineReadyRef = useRef(onEngineReady);
   const [marquee, setMarquee] = useState<SelectionMarqueeOverlay | null>(null);
   const [hideNativeCursor, setHideNativeCursor] = useState(false);
+  const activeTool = useGuratStore((s) => s.snapshot.activeTool);
 
   useEffect(() => {
     onEngineReadyRef.current = onEngineReady;
@@ -54,7 +55,7 @@ export function ViewportCanvas({ onEngineReady, className = '' }: ViewportCanvas
       ref={viewportRef}
       data-testid="gurat-viewport"
       className={`absolute inset-0 h-full w-full touch-none select-none overflow-hidden bg-[var(--studio-canvas)] ${
-        hideNativeCursor ? 'cursor-none' : ''
+        hideNativeCursor ? 'cursor-none' : activeTool === 'fill' ? 'cursor-crosshair' : ''
       } ${className}`}
     >
       <div ref={containerRef} className="h-full w-full" />

@@ -28,6 +28,7 @@ import {
   Settings,
   Shapes,
   Sparkles,
+  Square,
   Sun,
   Undo2,
   UploadCloud,
@@ -55,6 +56,7 @@ function EllipseGlyph() {
 
 const SHAPE_OPTIONS: Array<{ kind: ShapeKind; label: string; icon: React.ReactNode }> = [
   { kind: 'line', label: 'Line', icon: <Minus className="h-4 w-4" strokeWidth={1.75} /> },
+  { kind: 'rectangle', label: 'Rectangle', icon: <Square className="h-4 w-4" strokeWidth={1.75} /> },
   { kind: 'circle', label: 'Circle', icon: <Circle className="h-4 w-4" strokeWidth={1.75} /> },
   { kind: 'ellipse', label: 'Ellipse', icon: <EllipseGlyph /> },
 ];
@@ -408,7 +410,7 @@ export function TopBar({
                 onClick={() => engine?.setTool('fill')}
                 aria-label="Fill"
                 aria-pressed={snapshot.activeTool === 'fill'}
-                title="Fill (F)"
+                title="Fill (F): Click inside a closed shape to fill, or drag to draw a filled area"
                 className={`studio-btn ${snapshot.activeTool === 'fill' ? 'studio-btn-active' : ''}`}
               >
                 <PaintBucket className="h-4 w-4" strokeWidth={1.7} />

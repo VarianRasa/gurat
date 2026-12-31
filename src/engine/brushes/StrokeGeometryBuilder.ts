@@ -3,6 +3,7 @@ import type { HullStyle, MoldingProfile, StrokeData, StrokePoint } from '../core
 import { getBrushPreset, type BrushPreset, type TubeProfile } from './BrushPresets';
 import {
   computeParallelTransportFrames,
+  isClosedStrokeLoop,
   resampleStrokePoints,
   type TransportFrame,
 } from './ParallelTransport';
@@ -459,6 +460,7 @@ function buildRibbon(
   widthColumns: 2 | 3,
   uvTileMultiplier: number,
   colorSampler: ColorSampler,
+  isClosed = false,
 ): void {
   const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
   if (frames.length === 1) {
@@ -493,6 +495,13 @@ function buildRibbon(
     widths[i] = Math.max(1e-4, baseRadius * 0.08, f.radius * nibScale);
   }
 
+  if (isClosed && frames.length >= 2) {
+    const lastIdx = frames.length - 1;
+    sides[lastIdx].copy(sides[0]);
+    widths[lastIdx] = widths[0];
+    guideNormals[lastIdx].copy(guideNormals[0]);
+  }
+
   const rowStride = widthColumns;
   const startVertex = sink.vertexCount;
 
@@ -502,7 +511,7 @@ function buildRibbon(
     const side = sides[i];
     const w = widths[i];
     const u = f.arcLength / uvScale;
-    const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+    const op = computePointOpacity(f.pressure, f.t, opacityInfluence, !isClosed);
     const rgb = colorSampler.sample(f.t, i);
     const bx = f.position.x + n.x * SURFACE_BIAS;
     const by = f.position.y + n.y * SURFACE_BIAS;
@@ -542,25 +551,27 @@ function buildRibbon(
     }
   }
 
-  // Add subtle rounded caps to prevent harsh rectangular stroke ends
-  const startOp = computePointOpacity(frames[0].pressure, frames[0].t, opacityInfluence, true);
-  const startRgb = colorSampler.sample(frames[0].t, 0);
-  emitRibbonHalfCap(sink, frames[0], guideNormals[0], sides[0], widths[0], 0, uvScale, -1, startOp, startRgb);
-  const last = frames.length - 1;
-  const endOp = computePointOpacity(frames[last].pressure, frames[last].t, opacityInfluence, true);
-  const endRgb = colorSampler.sample(frames[last].t, last);
-  emitRibbonHalfCap(
-    sink,
-    frames[last],
-    guideNormals[last],
-    sides[last],
-    widths[last],
-    frames[last].arcLength / uvScale,
-    uvScale,
-    1,
-    endOp,
-    endRgb,
-  );
+  // Add subtle rounded caps to prevent harsh rectangular stroke ends on open strokes
+  if (!isClosed) {
+    const startOp = computePointOpacity(frames[0].pressure, frames[0].t, opacityInfluence, true);
+    const startRgb = colorSampler.sample(frames[0].t, 0);
+    emitRibbonHalfCap(sink, frames[0], guideNormals[0], sides[0], widths[0], 0, uvScale, -1, startOp, startRgb);
+    const last = frames.length - 1;
+    const endOp = computePointOpacity(frames[last].pressure, frames[last].t, opacityInfluence, true);
+    const endRgb = colorSampler.sample(frames[last].t, last);
+    emitRibbonHalfCap(
+      sink,
+      frames[last],
+      guideNormals[last],
+      sides[last],
+      widths[last],
+      frames[last].arcLength / uvScale,
+      uvScale,
+      1,
+      endOp,
+      endRgb,
+    );
+  }
 }
 
 function evalTubeProfilePoint(profile: TubeProfile, theta: number): [number, number] {
@@ -710,6 +721,7 @@ function buildTube(
   preset: BrushPreset,
   baseRadius: number,
   colorSampler: ColorSampler,
+  isClosed = false,
 ): void {
   const sides = Math.max(4, Math.round(preset.tubeSides ?? 10));
   const profile: TubeProfile = preset.tubeProfile ?? 'round';
@@ -725,114 +737,125 @@ function buildTube(
   const totalLength = frames[frames.length - 1].arcLength;
   const uvScale = Math.max(baseRadius * Math.PI * 2, 1e-4);
 
-  // Start hemisphere dome cap (pole -> ring0)
-  const first = frames[0];
-  const firstOp = computePointOpacity(first.pressure, first.t, opacityInfluence, true);
-  const firstRgb = colorSampler.sample(first.t, 0);
-  const startCapLen = Math.min(first.radius * 0.85, totalLength * 0.25);
-  const startPoleIdx = sink.pushVertex(
-    first.position.x - first.tangent.x * startCapLen,
-    first.position.y - first.tangent.y * startCapLen,
-    first.position.z - first.tangent.z * startCapLen,
-    -first.tangent.x,
-    -first.tangent.y,
-    -first.tangent.z,
-    0,
-    0.5,
-    firstOp,
-    firstRgb[0],
-    firstRgb[1],
-    firstRgb[2],
-  );
-
   let prevRing = -1;
-  for (let k = 1; k < CAP_RINGS; k++) {
-    const alpha = (k / CAP_RINGS) * (Math.PI * 0.5);
-    const ring = emitTubeRing(
-      sink,
-      first,
-      profile,
-      sides,
-      Math.sin(alpha),
-      -Math.cos(alpha) * startCapLen,
-      -Math.cos(alpha),
+  if (!isClosed) {
+    // Start hemisphere dome cap (pole -> ring0)
+    const first = frames[0];
+    const firstOp = computePointOpacity(first.pressure, first.t, opacityInfluence, true);
+    const firstRgb = colorSampler.sample(first.t, 0);
+    const startCapLen = Math.min(first.radius * 0.85, totalLength * 0.25);
+    const startPoleIdx = sink.pushVertex(
+      first.position.x - first.tangent.x * startCapLen,
+      first.position.y - first.tangent.y * startCapLen,
+      first.position.z - first.tangent.z * startCapLen,
+      -first.tangent.x,
+      -first.tangent.y,
+      -first.tangent.z,
       0,
+      0.5,
       firstOp,
-      firstRgb,
+      firstRgb[0],
+      firstRgb[1],
+      firstRgb[2],
     );
-    if (k === 1) {
-      for (let s = 0; s < sides; s++) {
-        sink.pushTriangle(startPoleIdx, ring + s + 1, ring + s);
+
+    for (let k = 1; k < CAP_RINGS; k++) {
+      const alpha = (k / CAP_RINGS) * (Math.PI * 0.5);
+      const ring = emitTubeRing(
+        sink,
+        first,
+        profile,
+        sides,
+        Math.sin(alpha),
+        -Math.cos(alpha) * startCapLen,
+        -Math.cos(alpha),
+        0,
+        firstOp,
+        firstRgb,
+      );
+      if (k === 1) {
+        for (let s = 0; s < sides; s++) {
+          sink.pushTriangle(startPoleIdx, ring + s + 1, ring + s);
+        }
+      } else {
+        stitchTubeRings(sink, prevRing, ring, sides);
       }
-    } else {
-      stitchTubeRings(sink, prevRing, ring, sides);
+      prevRing = ring;
     }
-    prevRing = ring;
   }
 
   // Body rings along parallel-transport frames (include taper slope dR/ds in outward normals)
+  const lastIdx = frames.length - 1;
   for (let i = 0; i < frames.length; i++) {
     const f = frames[i];
     const u = f.arcLength / uvScale;
-    const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+    const op = computePointOpacity(f.pressure, f.t, opacityInfluence, !isClosed);
     const rgb = colorSampler.sample(f.t, i);
-    const prevF = frames[Math.max(0, i - 1)];
-    const nextF = frames[Math.min(frames.length - 1, i + 1)];
-    const ds = nextF.arcLength - prevF.arcLength;
-    const slope = ds > 1e-8 ? (nextF.radius - prevF.radius) / ds : 0;
+    let ds: number;
+    let dR: number;
+    if (isClosed && frames.length >= 3 && (i === 0 || i === lastIdx)) {
+      const prevF = frames[lastIdx - 1];
+      const nextF = frames[1];
+      ds = (frames[lastIdx].arcLength - prevF.arcLength) + nextF.arcLength;
+      dR = nextF.radius - prevF.radius;
+    } else {
+      const prevF = frames[Math.max(0, i - 1)];
+      const nextF = frames[Math.min(lastIdx, i + 1)];
+      ds = nextF.arcLength - prevF.arcLength;
+      dR = nextF.radius - prevF.radius;
+    }
+    const slope = ds > 1e-8 ? dR / ds : 0;
     const bodyAxialWeight = -slope / Math.hypot(1, slope);
 
     const ring = emitTubeRing(sink, f, profile, sides, 1, 0, bodyAxialWeight, u, op, rgb);
-    if (i === 0) {
-      if (prevRing >= 0) {
-        stitchTubeRings(sink, prevRing, ring, sides);
-      }
-    } else {
+    if (prevRing >= 0) {
       stitchTubeRings(sink, prevRing, ring, sides);
     }
     prevRing = ring;
   }
 
-  // End hemisphere dome cap (lastRing -> pole)
-  const last = frames[frames.length - 1];
-  const lastOp = computePointOpacity(last.pressure, last.t, opacityInfluence, true);
-  const lastRgb = colorSampler.sample(last.t, frames.length - 1);
-  const endU = last.arcLength / uvScale;
-  const endCapLen = Math.min(last.radius * 0.85, totalLength * 0.25);
-  for (let k = CAP_RINGS - 1; k >= 1; k--) {
-    const alpha = (k / CAP_RINGS) * (Math.PI * 0.5);
-    const ring = emitTubeRing(
-      sink,
-      last,
-      profile,
-      sides,
-      Math.sin(alpha),
-      Math.cos(alpha) * endCapLen,
-      Math.cos(alpha),
-      endU,
-      lastOp,
-      lastRgb,
-    );
-    stitchTubeRings(sink, prevRing, ring, sides);
-    prevRing = ring;
-  }
+  if (!isClosed) {
+    // End hemisphere dome cap (lastRing -> pole)
+    const last = frames[lastIdx];
+    const lastOp = computePointOpacity(last.pressure, last.t, opacityInfluence, true);
+    const lastRgb = colorSampler.sample(last.t, lastIdx);
+    const endU = last.arcLength / uvScale;
+    const endCapLen = Math.min(last.radius * 0.85, totalLength * 0.25);
+    for (let k = CAP_RINGS - 1; k >= 1; k--) {
+      const alpha = (k / CAP_RINGS) * (Math.PI * 0.5);
+      const ring = emitTubeRing(
+        sink,
+        last,
+        profile,
+        sides,
+        Math.sin(alpha),
+        Math.cos(alpha) * endCapLen,
+        Math.cos(alpha),
+        endU,
+        lastOp,
+        lastRgb,
+      );
+      stitchTubeRings(sink, prevRing, ring, sides);
+      prevRing = ring;
+    }
 
-  const endPoleIdx = sink.pushVertex(
-    last.position.x + last.tangent.x * endCapLen,
-    last.position.y + last.tangent.y * endCapLen,
-    last.position.z + last.tangent.z * endCapLen,
-    last.tangent.x,
-    last.tangent.y,
-    last.tangent.z,
-    endU,
-    0.5,
-    lastOp,
-    lastRgb[0],
-    lastRgb[1],
-    lastRgb[2],
-  );
-  for (let s = 0; s < sides; s++) {
-    sink.pushTriangle(prevRing + s, prevRing + s + 1, endPoleIdx);
+    const endPoleIdx = sink.pushVertex(
+      last.position.x + last.tangent.x * endCapLen,
+      last.position.y + last.tangent.y * endCapLen,
+      last.position.z + last.tangent.z * endCapLen,
+      last.tangent.x,
+      last.tangent.y,
+      last.tangent.z,
+      endU,
+      0.5,
+      lastOp,
+      lastRgb[0],
+      lastRgb[1],
+      lastRgb[2],
+    );
+    for (let s = 0; s < sides; s++) {
+      sink.pushTriangle(prevRing + s, prevRing + s + 1, endPoleIdx);
+    }
   }
 }
 
@@ -1198,6 +1221,7 @@ function emitBevelSlab(
   uvScale: number,
   opacityInfluence: number,
   colorSampler: ColorSampler,
+  isClosed = false,
 ): void {
   // 8-segment chamfered cross-section with flat-panel normals for sharp 3D beveled reflections.
   const panelCount = 8;
@@ -1227,7 +1251,7 @@ function emitBevelSlab(
       const w = widths[i];
       const h = Math.max(1e-4, w * bevelDepth * 0.55);
       const u = f.arcLength / uvScale;
-      const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+      const op = computePointOpacity(f.pressure, f.t, opacityInfluence, !isClosed);
       const rgb = colorSampler.sample(f.t, i);
 
       const dpx = side.x * ((bx - ax) * w) + n.x * ((by - ay) * h);
@@ -1338,8 +1362,10 @@ function emitBevelSlab(
     }
   };
 
-  emitCap(0, -1);
-  emitCap(frames.length - 1, 1);
+  if (!isClosed) {
+    emitCap(0, -1);
+    emitCap(frames.length - 1, 1);
+  }
 }
 
 function buildBevelRibbon(
@@ -1349,6 +1375,7 @@ function buildBevelRibbon(
   preset: BrushPreset,
   baseRadius: number,
   colorSampler: ColorSampler,
+  isClosed = false,
 ): void {
   const bevelDepth = clampRange(preset.bevelDepth ?? 0.34, 0.08, 0.8);
   const opacityInfluence = preset.pressureOpacityInfluence ?? 0;
@@ -1395,7 +1422,14 @@ function buildBevelRibbon(
     widths[i] = Math.max(1e-4, baseRadius * 0.12, f.radius * nibScale);
   }
 
-  emitBevelSlab(sink, frames, guideNormals, sides, widths, bevelDepth, uvScale, opacityInfluence, colorSampler);
+  if (isClosed && frames.length >= 2) {
+    const lastIdx = frames.length - 1;
+    sides[lastIdx].copy(sides[0]);
+    widths[lastIdx] = widths[0];
+    guideNormals[lastIdx].copy(guideNormals[0]);
+  }
+
+  emitBevelSlab(sink, frames, guideNormals, sides, widths, bevelDepth, uvScale, opacityInfluence, colorSampler, isClosed);
 }
 
 function buildChainStamp(
@@ -1812,6 +1846,7 @@ function emitClosedProfileHull(
   opacityInfluence: number,
   colorSampler: ColorSampler,
   smoothNormals: boolean,
+  isClosed = false,
 ): void {
   const panelCount = profilePts.length;
   if (panelCount < 3 || frames.length < 2) return;
@@ -1826,7 +1861,7 @@ function emitClosedProfileHull(
       const w = widths[i];
       const h = Math.max(1e-4, w * depthScale);
       const u = f.arcLength / uvScale;
-      const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+      const op = computePointOpacity(f.pressure, f.t, opacityInfluence, !isClosed);
       const rgb = colorSampler.sample(f.t, i);
       for (let p = 0; p <= panelCount; p++) {
         const [ax, ay] = profilePts[p % panelCount];
@@ -1885,7 +1920,7 @@ function emitClosedProfileHull(
         const w = widths[i];
         const h = Math.max(1e-4, w * depthScale);
         const u = f.arcLength / uvScale;
-        const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+        const op = computePointOpacity(f.pressure, f.t, opacityInfluence, !isClosed);
         const rgb = colorSampler.sample(f.t, i);
 
         const dpx = side.x * ((bx - ax) * w) + up.x * ((by - ay) * h);
@@ -1938,44 +1973,46 @@ function emitClosedProfileHull(
     }
   }
 
-  const capTris = getCapTriangles(profileKey, profilePts);
+  if (!isClosed) {
+    const capTris = getCapTriangles(profileKey, profilePts);
 
-  const first = frames[0];
-  const firstOp = computePointOpacity(first.pressure, first.t, opacityInfluence, true);
-  const firstRgb = colorSampler.sample(first.t, 0);
-  emitProfileCap(
-    sink,
-    first,
-    sides[0],
-    ups[0],
-    widths[0],
-    Math.max(1e-4, widths[0] * depthScale),
-    profilePts,
-    capTris,
-    -1,
-    first.arcLength / uvScale,
-    firstOp,
-    firstRgb,
-  );
+    const first = frames[0];
+    const firstOp = computePointOpacity(first.pressure, first.t, opacityInfluence, true);
+    const firstRgb = colorSampler.sample(first.t, 0);
+    emitProfileCap(
+      sink,
+      first,
+      sides[0],
+      ups[0],
+      widths[0],
+      Math.max(1e-4, widths[0] * depthScale),
+      profilePts,
+      capTris,
+      -1,
+      first.arcLength / uvScale,
+      firstOp,
+      firstRgb,
+    );
 
-  const lastIdx = frames.length - 1;
-  const last = frames[lastIdx];
-  const lastOp = computePointOpacity(last.pressure, last.t, opacityInfluence, true);
-  const lastRgb = colorSampler.sample(last.t, lastIdx);
-  emitProfileCap(
-    sink,
-    last,
-    sides[lastIdx],
-    ups[lastIdx],
-    widths[lastIdx],
-    Math.max(1e-4, widths[lastIdx] * depthScale),
-    profilePts,
-    capTris,
-    1,
-    last.arcLength / uvScale,
-    lastOp,
-    lastRgb,
-  );
+    const lastIdx = frames.length - 1;
+    const last = frames[lastIdx];
+    const lastOp = computePointOpacity(last.pressure, last.t, opacityInfluence, true);
+    const lastRgb = colorSampler.sample(last.t, lastIdx);
+    emitProfileCap(
+      sink,
+      last,
+      sides[lastIdx],
+      ups[lastIdx],
+      widths[lastIdx],
+      Math.max(1e-4, widths[lastIdx] * depthScale),
+      profilePts,
+      capTris,
+      1,
+      last.arcLength / uvScale,
+      lastOp,
+      lastRgb,
+    );
+  }
 }
 
 function buildHullSculpt(
@@ -1985,6 +2022,7 @@ function buildHullSculpt(
   preset: BrushPreset,
   baseRadius: number,
   colorSampler: ColorSampler,
+  isClosed = false,
 ): void {
   const style: HullStyle = preset.hullStyle ?? 'faceted';
   const { pts: profilePts, smooth } = getHullProfile(style);
@@ -2032,6 +2070,13 @@ function buildHullSculpt(
     }
   }
 
+  if (isClosed && activeFrames.length >= 2) {
+    const lastIdx = activeFrames.length - 1;
+    sides[lastIdx].copy(sides[0]);
+    ups[lastIdx].copy(ups[0]);
+    widths[lastIdx] = widths[0];
+  }
+
   emitClosedProfileHull(
     sink,
     activeFrames,
@@ -2045,6 +2090,7 @@ function buildHullSculpt(
     opacityInfluence,
     colorSampler,
     smooth,
+    isClosed && frames.length > 1,
   );
 }
 
@@ -2054,6 +2100,7 @@ function buildArchitecturalExtrude(
   preset: BrushPreset,
   baseRadius: number,
   colorSampler: ColorSampler,
+  isClosed = false,
 ): void {
   const profile: MoldingProfile = preset.moldingProfile ?? 'cornice';
   const profilePts = getMoldingProfile(profile);
@@ -2075,6 +2122,13 @@ function buildArchitecturalExtrude(
   const ups = activeFrames.map((f) => f.normal.clone().normalize());
   const widths = activeFrames.map((f) => Math.max(1e-4, baseRadius * 0.16, f.radius * 1.05));
 
+  if (isClosed && activeFrames.length >= 2) {
+    const lastIdx = activeFrames.length - 1;
+    sides[lastIdx].copy(sides[0]);
+    ups[lastIdx].copy(ups[0]);
+    widths[lastIdx] = widths[0];
+  }
+
   emitClosedProfileHull(
     sink,
     activeFrames,
@@ -2088,6 +2142,7 @@ function buildArchitecturalExtrude(
     opacityInfluence,
     colorSampler,
     false,
+    isClosed && frames.length > 1,
   );
 }
 
@@ -2157,6 +2212,7 @@ function buildTwistedBraid(
   baseRadius: number,
   colorSampler: ColorSampler,
   isPreview: boolean,
+  isClosed = false,
 ): void {
   const strands = Math.round(clampRange(preset.braidStrands ?? 3, 2, 4));
   const rawTwist = clampRange(preset.braidTwistRate ?? 2.2, 0.5, 6.0);
@@ -2188,6 +2244,11 @@ function buildTwistedBraid(
 
   const maxSamples = isPreview ? MAX_BRAID_SAMPLES_PREVIEW : MAX_BRAID_SAMPLES_COMMITTED;
   const sampled = resampleBraidFrames(frames, twistRate, maxSamples);
+  const totalLen = sampled[sampled.length - 1].arcLength;
+  const effectiveTwistRate =
+    isClosed && totalLen > 1e-4
+      ? Math.max(1, Math.round(totalLen * twistRate * strands)) / (strands * totalLen)
+      : twistRate;
   const strandSides = 6;
   const subRadiusFactor = strands === 2 ? 0.52 : strands === 3 ? 0.44 : 0.38;
   const orbitFactor = strands === 2 ? 0.48 : 0.56;
@@ -2202,7 +2263,7 @@ function buildTwistedBraid(
     const sPhase = (s / strands) * Math.PI * 2;
     for (let i = 0; i < sampled.length; i++) {
       const f = sampled[i];
-      const angle = sPhase + f.arcLength * twistRate * Math.PI * 2;
+      const angle = sPhase + f.arcLength * effectiveTwistRate * Math.PI * 2;
       const orbitR = Math.max(1e-4, f.radius * orbitFactor);
       localPositions[i] = f.position
         .clone()
@@ -2242,7 +2303,7 @@ function buildTwistedBraid(
         binormal: localBinormals[i],
         radius: Math.max(1e-4, f.radius * subRadiusFactor),
       };
-      const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+      const op = computePointOpacity(f.pressure, f.t, opacityInfluence, !isClosed);
       const rgb = colorSampler.sample(f.t, s * 197 + i);
       const u = f.arcLength / uvScale;
       const ring = emitTubeRing(sink, subFrame, 'round', strandSides, 1, 0, 0, u, op, rgb);
@@ -2250,6 +2311,10 @@ function buildTwistedBraid(
         stitchTubeRings(sink, prevRing, ring, strandSides);
       }
       prevRing = ring;
+    }
+
+    if (isClosed) {
+      continue;
     }
 
     // Close start and end caps for each sub-tube strand with dedicated axial normals
@@ -2616,10 +2681,11 @@ function populateSink(
 
   const guideNormals = resolveGuideNormals(resampled, frames);
   const colorSampler = createColorSampler(stroke, resolvedPreset);
+  const closed = isClosedStrokeLoop(resampled);
 
   switch (resolvedPreset.builder) {
     case 'ribbon':
-      buildRibbon(sink, frames, guideNormals, resolvedPreset, baseRadius, 2, 4, colorSampler);
+      buildRibbon(sink, frames, guideNormals, resolvedPreset, baseRadius, 2, 4, colorSampler, closed);
       break;
     case 'textured-ribbon':
       buildRibbon(
@@ -2631,10 +2697,11 @@ function populateSink(
         3,
         3.5,
         colorSampler,
+        closed,
       );
       break;
     case 'tube':
-      buildTube(sink, frames, resolvedPreset, baseRadius, colorSampler);
+      buildTube(sink, frames, resolvedPreset, baseRadius, colorSampler, closed);
       break;
     case 'scatter':
       buildScatter(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
@@ -2643,7 +2710,7 @@ function populateSink(
       buildMultiBristle(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
       break;
     case 'bevel-ribbon':
-      buildBevelRibbon(sink, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
+      buildBevelRibbon(sink, frames, guideNormals, resolvedPreset, baseRadius, colorSampler, closed);
       break;
     case 'chain-stamp':
       buildChainStamp(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
@@ -2652,16 +2719,16 @@ function populateSink(
       buildVolumetricCluster(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
       break;
     case 'hull-sculpt':
-      buildHullSculpt(sink, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
+      buildHullSculpt(sink, frames, guideNormals, resolvedPreset, baseRadius, colorSampler, closed);
       break;
     case 'twisted-braid':
-      buildTwistedBraid(sink, frames, resolvedPreset, baseRadius, colorSampler, isPreview);
+      buildTwistedBraid(sink, frames, resolvedPreset, baseRadius, colorSampler, isPreview, closed);
       break;
     case 'harmony-web':
       buildHarmonyWeb(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
       break;
     case 'architectural-extrude':
-      buildArchitecturalExtrude(sink, frames, resolvedPreset, baseRadius, colorSampler);
+      buildArchitecturalExtrude(sink, frames, resolvedPreset, baseRadius, colorSampler, closed);
       break;
   }
 

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { ShapeKind, StrokePoint, Vec3 } from '../core/types';
 
 const LINE_SEGMENTS = 16;
+const RECT_EDGE_SEGMENTS = 8;
 const LOOP_SEGMENTS = 32;
 const MIN_VEC_LEN_SQ = 1e-12;
 
@@ -108,6 +109,53 @@ export function generateShapeStrokePoints(
         t: s,
       });
     }
+    return assignArcLengthT(points);
+  }
+
+  if (kind === 'rectangle') {
+    const startVec = new THREE.Vector3(start[0], start[1], start[2]);
+    const endVec = new THREE.Vector3(end[0], end[1], end[2]);
+    const delta = new THREE.Vector3().subVectors(endVec, startVec);
+    const du = delta.dot(u);
+    const dv = delta.dot(v);
+
+    const c0 = startVec.clone();
+    const c1 = startVec.clone().addScaledVector(u, du);
+    const c2 = c1.clone().addScaledVector(v, dv);
+    const c3 = startVec.clone().addScaledVector(v, dv);
+    const corners = [c0, c1, c2, c3];
+    const sample = new THREE.Vector3();
+
+    for (let edge = 0; edge < 4; edge++) {
+      const a = corners[edge];
+      const b = corners[(edge + 1) % 4];
+      for (let seg = 0; seg < RECT_EDGE_SEGMENTS; seg++) {
+        const s = seg / RECT_EDGE_SEGMENTS;
+        sample.lerpVectors(a, b, s);
+        const projected = projectRawPoint(
+          [sample.x, sample.y, sample.z],
+          fallbackNormal,
+          projectPoint,
+        );
+        points.push({
+          position: projected.position,
+          normal: projected.normal,
+          pressure: 1,
+          tilt: [0, 0],
+          t: (edge * RECT_EDGE_SEGMENTS + seg) / (4 * RECT_EDGE_SEGMENTS),
+        });
+      }
+    }
+
+    const first = points[0];
+    points.push({
+      position: [first.position[0], first.position[1], first.position[2]],
+      normal: [first.normal[0], first.normal[1], first.normal[2]],
+      pressure: first.pressure,
+      tilt: [first.tilt[0], first.tilt[1]],
+      t: 1,
+    });
+
     return assignArcLengthT(points);
   }
 

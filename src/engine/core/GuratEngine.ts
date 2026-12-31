@@ -33,6 +33,15 @@ import {
   projectWorldPointsToPlane2D,
   raycastFillPolygon,
 } from '../fills/FillGeometryBuilder';
+import {
+  extractCandidatePlanesFromStrokes,
+  fitPlaneFromStroke,
+  isEquivalentFillRegion,
+  projectStrokesToPlanar2D,
+  solvePlanarRegionFill,
+  type CandidateFillPlane,
+  type RegionFillFailureReason,
+} from '../fills/RegionFillSolver';
 import { GuideManager, type GuideHit } from '../guides/GuideManager';
 import {
   loadReferenceImageFile,
@@ -595,6 +604,9 @@ export class GuratEngine {
 
   private fillStartSurface: FillDrawSurface | null = null;
   private fillWorldPoints: Vec3[] = [];
+  private fillStartClient: [number, number] | null = null;
+  private fillIsDragging = false;
+  private fillStartRay: THREE.Ray | null = null;
 
   private activeGuideCurve: Vec3[] = [];
   private activeGuideViewDir: Vec3 = [0, 0, -1];
@@ -4965,12 +4977,25 @@ export class GuratEngine {
     this.updatePreviewStroke(previewStroke);
   }
 
+  fillRegionAtClientPoint(clientX: number, clientY: number): boolean {
+    if (this.disposed) return false;
+    const ray = this.sampleToRay(clientX, clientY);
+    return this.performBucketFill(ray);
+  }
+
   private beginFillDraw(sample: DrawPointerSample): void {
     const activeGroupId = this.stage.getActiveGroupId();
     const activeCanvasId = this.canvases.getActiveCanvasId();
     this.stabilizer.reset();
     const filtered = this.stabilizer.filter2D(sample.clientX, sample.clientY, sample.timestamp);
     const ray = this.sampleToRay(filtered.x, filtered.y);
+
+    this.fillStartClient = [sample.clientX, sample.clientY];
+    this.fillIsDragging = false;
+    this.fillStartRay = ray.clone();
+    this.fillStartSurface = null;
+    this.fillWorldPoints = [];
+    this.hideFillPreview();
 
     if (activeCanvasId !== null) {
       const canvasHit = this.canvases.raycastActiveCanvas(ray);
@@ -4993,7 +5018,6 @@ export class GuratEngine {
         tangent: [1, 0, 0],
       };
       this.fillWorldPoints = [cloneVec3(canvasHit.worldPos)];
-      this.updateFillPreview();
       return;
     }
 
@@ -5019,12 +5043,21 @@ export class GuratEngine {
       tangent: [basis.tangent.x, basis.tangent.y, basis.tangent.z],
     };
     this.fillWorldPoints = [cloneVec3(hit.position)];
-    this.updateFillPreview();
   }
 
   private moveFillDraw(sample: DrawPointerSample): void {
     const surface = this.fillStartSurface;
     if (!surface || this.fillWorldPoints.length === 0) return;
+
+    if (!this.fillIsDragging && this.fillStartClient) {
+      const dragPx = Math.hypot(
+        sample.clientX - this.fillStartClient[0],
+        sample.clientY - this.fillStartClient[1],
+      );
+      if (dragPx < 6) return;
+      this.fillIsDragging = true;
+    }
+
     const filtered = this.stabilizer.filter2D(sample.clientX, sample.clientY, sample.timestamp);
     const ray = this.sampleToRay(filtered.x, filtered.y);
 
@@ -5060,11 +5093,27 @@ export class GuratEngine {
   private endFillDraw(): void {
     const surface = this.fillStartSurface;
     const worldPts = this.fillWorldPoints;
+    const wasDragging = this.fillIsDragging;
+    const startRay = this.fillStartRay;
     this.fillStartSurface = null;
     this.fillWorldPoints = [];
+    this.fillStartClient = null;
+    this.fillIsDragging = false;
+    this.fillStartRay = null;
     this.hideFillPreview();
 
-    if (!surface || worldPts.length < 3) return;
+    // Single click (or tap) runs true 3D paint-bucket region fill on enclosed strokes.
+    if (!wasDragging) {
+      if (startRay) {
+        this.performBucketFill(startRay);
+      }
+      return;
+    }
+
+    if (!surface || worldPts.length < 3) {
+      this.emitToast('Drag a larger loop to draw a fill, or click inside a closed outline.');
+      return;
+    }
 
     const fillAnim = this.timeline.getConfig();
     if (surface.kind === 'canvas' && surface.canvasId && surface.canvasLayerId) {
@@ -5122,6 +5171,401 @@ export class GuratEngine {
 
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
+  }
+
+  private recolorExistingFill(fillId: string): boolean {
+    const existing = this.fills.get(fillId);
+    if (!existing) return false;
+    const nextMaterial = { ...this.material, opacity: this.brushOpacity };
+    if (
+      existing.material.color === nextMaterial.color &&
+      existing.material.mode === nextMaterial.mode &&
+      Math.abs(existing.material.opacity - nextMaterial.opacity) < 1e-4 &&
+      existing.material.pattern === nextMaterial.pattern &&
+      Math.abs(existing.material.patternIntensity - nextMaterial.patternIntensity) < 1e-4 &&
+      Math.abs(existing.material.patternScale - nextMaterial.patternScale) < 1e-4
+    ) {
+      this.emitToast('Region already uses the selected color');
+      return true;
+    }
+    const before = cloneFill(existing);
+    const after: FillPolygonData = {
+      ...cloneFill(existing),
+      material: nextMaterial,
+    };
+    this.history.execute({
+      label: 'Recolor Fill',
+      execute: () => {
+        this.replaceFillInternal(after);
+      },
+      undo: () => {
+        this.replaceFillInternal(before);
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  private collectVisibleStrokesForBucketFill(canvasId: string | null): StrokeData[] {
+    const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
+    const result: StrokeData[] = [];
+    for (const stroke of this.strokes.values()) {
+      if ((stroke.canvasId ?? null) !== canvasId) continue;
+      if (stroke.points.length < 2) continue;
+      const frameVis = evaluateFrameVisibility(stroke.frameIndex, animConfig, false);
+      // Never use onion-skin ghost strokes as fill boundaries.
+      if (!frameVis.visible || frameVis.onionTint !== null) continue;
+      const eff = this.canvases.evaluateEffectiveRenderState({
+        groupId: stroke.groupId,
+        canvasId: stroke.canvasId ?? null,
+        canvasLayerId: stroke.canvasLayerId ?? null,
+        stage: this.stage,
+        contextFadeEnabled: false,
+      });
+      if (!eff.visible) continue;
+      if (
+        canvasId === null &&
+        this.guides.isIsolateEnabled() &&
+        this.guides.getActiveGuideId() !== null &&
+        !this.guides.isStrokeAccessibleUnderIsolation(stroke)
+      ) {
+        continue;
+      }
+      result.push(stroke);
+    }
+    return result;
+  }
+
+  private emitFillFailureFeedback(
+    reason: RegionFillFailureReason | 'guide-miss',
+    hasStrokes: boolean,
+  ): void {
+    if (reason === 'guide-miss') {
+      this.emitToast('Guide Lock is on: click inside a closed outline on the active guide.');
+      return;
+    }
+    if (!hasStrokes || reason === 'no-strokes') {
+      this.emitToast('Draw a closed outline first, or drag with Fill to draw a filled area.');
+      return;
+    }
+    if (reason === 'open-region') {
+      this.emitToast('Area is not closed. Close the outline gap to fill, or drag to draw a fill.');
+      return;
+    }
+    if (reason === 'outside-closed') {
+      this.emitToast('Click inside a closed outline to fill, or drag to draw a fill.');
+      return;
+    }
+    this.emitToast('No flat closed region found here. Align strokes on a plane or guide, or drag to fill.');
+  }
+
+  private performBucketFill(ray: THREE.Ray): boolean {
+    const activeGroupId = this.stage.getActiveGroupId();
+    const activeCanvasId = this.canvases.getActiveCanvasId();
+    const fillAnim = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
+
+    // 1. Active 2.5D Canvas mode
+    if (activeCanvasId !== null) {
+      const canvasHit = this.canvases.raycastActiveCanvas(ray);
+      if (!canvasHit) {
+        this.emitToast('Click inside the active canvas to fill.');
+        return false;
+      }
+      const eff = this.canvases.evaluateEffectiveRenderState({
+        groupId: activeGroupId,
+        canvasId: canvasHit.canvasId,
+        canvasLayerId: canvasHit.layerId,
+        stage: this.stage,
+        contextFadeEnabled: false,
+      });
+      if (!eff.editable) {
+        this.emitToast('Active layer or group is locked or hidden.');
+        return false;
+      }
+
+      const canvasStrokes = this.collectVisibleStrokesForBucketFill(canvasHit.canvasId);
+      const polylines = projectStrokesToPlanar2D(
+        canvasStrokes,
+        [0, 0, 0],
+        [0, 0, 1],
+        [1, 0, 0],
+        0.5,
+        true,
+      );
+      const solved = solvePlanarRegionFill(
+        polylines,
+        [canvasHit.localPos[0], canvasHit.localPos[1]],
+        { allowBoundaryProbe: true },
+      );
+
+      if (solved.ok) {
+        for (const existing of this.fills.values()) {
+          if (existing.canvasId !== canvasHit.canvasId) continue;
+          if (!evaluateFrameVisibility(existing.frameIndex, fillAnim, false).editable) continue;
+          if (
+            isEquivalentFillRegion(
+              existing,
+              [0, 0, 0],
+              [0, 0, 1],
+              [1, 0, 0],
+              solved.contour,
+              solved.holes.length,
+              solved.area,
+              solved.centroid,
+            )
+          ) {
+            return this.recolorExistingFill(existing.id);
+          }
+        }
+
+        const fill: FillPolygonData = {
+          id: this.allocateFillId('fill'),
+          groupId: activeGroupId,
+          guideId: null,
+          canvasId: canvasHit.canvasId,
+          canvasLayerId: canvasHit.layerId,
+          ...(fillAnim.enabled ? { frameIndex: fillAnim.currentFrame } : {}),
+          planeOrigin: [0, 0, 0],
+          planeNormal: [0, 0, 1],
+          planeTangent: [1, 0, 0],
+          contour: solved.contour,
+          ...(solved.holes.length > 0 ? { holes: solved.holes } : {}),
+          material: { ...this.material, opacity: this.brushOpacity },
+        };
+        this.tools.commitFillPolygon(fill);
+        this.emitSnapshot();
+        this.events.emit('mutated', undefined);
+        return true;
+      }
+
+      const fillHit = this.pickAccessibleFillMesh(ray);
+      if (fillHit) {
+        const hitFillId = fillHit.object.userData.fillId as string | undefined;
+        if (hitFillId) return this.recolorExistingFill(hitFillId);
+      }
+      this.emitFillFailureFeedback(solved.reason, canvasStrokes.length > 0);
+      return false;
+    }
+
+    // 2. 3D World mode
+    if (!this.stage.isGroupEditable(activeGroupId)) {
+      this.emitToast('Active group is locked or hidden.');
+      return false;
+    }
+
+    const worldStrokes = this.collectVisibleStrokesForBucketFill(null);
+    let avgStrokeWidth = this.brushSize;
+    if (worldStrokes.length > 0) {
+      let sum = 0;
+      for (const s of worldStrokes) sum += s.size;
+      avgStrokeWidth = sum / worldStrokes.length;
+    }
+    const planeTol = clamp(Math.max(0.06, avgStrokeWidth * 2.5), 0.06, 0.16);
+
+    const candidates: Array<CandidateFillPlane & { allowBoundaryProbe: boolean }> = [];
+
+    // Candidate A: Direct stroke hit (e.g. clicking directly on a Circle outline)
+    const directStrokeHit = this.pickAccessibleStrokeMesh(ray);
+    if (directStrokeHit) {
+      const hitStrokeId = directStrokeHit.object.userData.strokeId as string | undefined;
+      const hitStroke = hitStrokeId ? this.strokes.get(hitStrokeId) : undefined;
+      if (hitStroke && (hitStroke.canvasId ?? null) === null) {
+        const fitted = fitPlaneFromStroke(hitStroke);
+        if (fitted) {
+          candidates.push({
+            origin: fitted.origin,
+            normal: fitted.normal,
+            tangent: fitted.tangent,
+            guideId: hitStroke.guideId,
+            source: 'stroke-hit',
+            priority: 0,
+            allowBoundaryProbe: true,
+          });
+        }
+      }
+    }
+
+    // Candidate B: Active 3D Guide surface hit (e.g. Cube guide face, Plane, Reference Image)
+    const activeGuideId = this.guides.getActiveGuideId();
+    const guideLockActive = this.guides.isGuideLockEnabled() && activeGuideId !== null;
+    const anchor = this.resolveDrawingAnchor(ray);
+    const guideHit = this.guides.raycastSurface(ray, this.cameraRig.camera, anchor, false, null);
+
+    if (guideHit && guideHit.guideId !== null) {
+      const basis = computePlaneBasis(guideHit.normal);
+      candidates.push({
+        origin: cloneVec3(guideHit.position),
+        normal: [basis.normal.x, basis.normal.y, basis.normal.z],
+        tangent: [basis.tangent.x, basis.tangent.y, basis.tangent.z],
+        guideId: guideHit.guideId,
+        source: 'guide',
+        priority: 0,
+        allowBoundaryProbe: true,
+      });
+    } else if (guideLockActive && !directStrokeHit) {
+      this.emitFillFailureFeedback('guide-miss', worldStrokes.length > 0);
+      return false;
+    }
+
+    // Candidate C: Coplanar planes fitted from visible 3D strokes (works with NO active guide!)
+    if (!guideLockActive || candidates.length === 0) {
+      const strokePlanes = extractCandidatePlanesFromStrokes(worldStrokes);
+      for (const sp of strokePlanes) {
+        candidates.push({
+          ...sp,
+          allowBoundaryProbe: directStrokeHit !== null,
+        });
+      }
+    }
+
+    // Evaluate all candidate planes and pick the closest valid enclosed region to the camera
+    let bestSolution: {
+      distance: number;
+      priority: number;
+      area: number;
+      plane: CandidateFillPlane;
+      contour: Array<[number, number]>;
+      holes: Array<Array<[number, number]>>;
+      centroid: [number, number];
+    } | null = null;
+    let bestFailure: RegionFillFailureReason = worldStrokes.length === 0 ? 'no-strokes' : 'non-planar';
+    let sawOpenRegion = false;
+    let sawOutsideClosed = false;
+
+    for (const cand of candidates) {
+      _fillNormal.set(cand.normal[0], cand.normal[1], cand.normal[2]);
+      const denom = ray.direction.dot(_fillNormal);
+      if (Math.abs(denom) < 0.06) continue;
+
+      _fillAnchor.set(cand.origin[0], cand.origin[1], cand.origin[2]);
+      _fillPlane.setFromNormalAndCoplanarPoint(_fillNormal, _fillAnchor);
+      if (!ray.intersectPlane(_fillPlane, _fillHit)) continue;
+
+      const dist = _fillHit.distanceTo(ray.origin);
+      const forwardDot =
+        (_fillHit.x - ray.origin.x) * ray.direction.x +
+        (_fillHit.y - ray.origin.y) * ray.direction.y +
+        (_fillHit.z - ray.origin.z) * ray.direction.z;
+      if (forwardDot <= 0.01 || !Number.isFinite(dist)) continue;
+
+      // Orient plane normal toward the camera so front lighting & normals face the viewer cleanly
+      const orientedNormal: Vec3 =
+        denom > 0
+          ? [-cand.normal[0], -cand.normal[1], -cand.normal[2]]
+          : [cand.normal[0], cand.normal[1], cand.normal[2]];
+      const basis = computePlaneBasis(orientedNormal, cand.tangent);
+      const basisNormal: Vec3 = [basis.normal.x, basis.normal.y, basis.normal.z];
+      const basisTangent: Vec3 = [basis.tangent.x, basis.tangent.y, basis.tangent.z];
+
+      const polylines = projectStrokesToPlanar2D(
+        worldStrokes,
+        cand.origin,
+        basisNormal,
+        basisTangent,
+        planeTol,
+      );
+      if (polylines.length === 0) continue;
+
+      const dx = _fillHit.x - cand.origin[0];
+      const dy = _fillHit.y - cand.origin[1];
+      const dz = _fillHit.z - cand.origin[2];
+      const clickU = dx * basis.tangent.x + dy * basis.tangent.y + dz * basis.tangent.z;
+      const clickV = dx * basis.bitangent.x + dy * basis.bitangent.y + dz * basis.bitangent.z;
+
+      const solved = solvePlanarRegionFill(polylines, [clickU, clickV], {
+        allowBoundaryProbe: cand.allowBoundaryProbe,
+      });
+
+      if (solved.ok) {
+        const isBetter =
+          !bestSolution ||
+          dist < bestSolution.distance - 0.05 ||
+          (Math.abs(dist - bestSolution.distance) <= 0.05 &&
+            (cand.priority < bestSolution.priority ||
+              (cand.priority === bestSolution.priority && solved.area < bestSolution.area)));
+
+        if (isBetter) {
+          bestSolution = {
+            distance: dist,
+            priority: cand.priority,
+            area: solved.area,
+            plane: {
+              ...cand,
+              normal: basisNormal,
+              tangent: basisTangent,
+            },
+            contour: solved.contour,
+            holes: solved.holes,
+            centroid: solved.centroid,
+          };
+        }
+      } else {
+        if (solved.reason === 'open-region') sawOpenRegion = true;
+        else if (solved.reason === 'outside-closed') sawOutsideClosed = true;
+      }
+    }
+
+    if (bestSolution) {
+      // Recolor existing equivalent fill instead of stacking duplicate z-fighting fills
+      for (const existing of this.fills.values()) {
+        if (existing.canvasId !== null) continue;
+        if (!evaluateFrameVisibility(existing.frameIndex, fillAnim, false).editable) continue;
+        const eff = this.canvases.evaluateEffectiveRenderState({
+          groupId: existing.groupId,
+          canvasId: null,
+          canvasLayerId: null,
+          stage: this.stage,
+          contextFadeEnabled: false,
+        });
+        if (!eff.editable) continue;
+        if (
+          isEquivalentFillRegion(
+            existing,
+            bestSolution.plane.origin,
+            bestSolution.plane.normal,
+            bestSolution.plane.tangent,
+            bestSolution.contour,
+            bestSolution.holes.length,
+            bestSolution.area,
+            bestSolution.centroid,
+          )
+        ) {
+          return this.recolorExistingFill(existing.id);
+        }
+      }
+
+      const fill: FillPolygonData = {
+        id: this.allocateFillId('fill'),
+        groupId: activeGroupId,
+        guideId: bestSolution.plane.guideId,
+        canvasId: null,
+        canvasLayerId: null,
+        ...(fillAnim.enabled ? { frameIndex: fillAnim.currentFrame } : {}),
+        planeOrigin: cloneVec3(bestSolution.plane.origin),
+        planeNormal: cloneVec3(bestSolution.plane.normal),
+        planeTangent: cloneVec3(bestSolution.plane.tangent),
+        contour: bestSolution.contour,
+        ...(bestSolution.holes.length > 0 ? { holes: bestSolution.holes } : {}),
+        material: { ...this.material, opacity: this.brushOpacity },
+      };
+      this.tools.commitFillPolygon(fill);
+      this.emitSnapshot();
+      this.events.emit('mutated', undefined);
+      return true;
+    }
+
+    // Fallback: recolor an existing fill if clicked directly
+    const directFillHit = this.pickAccessibleFillMesh(ray);
+    if (directFillHit) {
+      const hitFillId = directFillHit.object.userData.fillId as string | undefined;
+      if (hitFillId) return this.recolorExistingFill(hitFillId);
+    }
+
+    if (sawOpenRegion) bestFailure = 'open-region';
+    else if (sawOutsideClosed) bestFailure = 'outside-closed';
+    this.emitFillFailureFeedback(bestFailure, worldStrokes.length > 0);
+    return false;
   }
 
   private updateFillPreview(): void {
@@ -6434,6 +6878,9 @@ export class GuratEngine {
     this.shapePlaneAnchor = null;
     this.fillStartSurface = null;
     this.fillWorldPoints = [];
+    this.fillStartClient = null;
+    this.fillIsDragging = false;
+    this.fillStartRay = null;
     this.activeGuideCurve = [];
     this.guidePreviewLine.visible = false;
     this.guidePreviewGeo.setDrawRange(0, 0);
@@ -6521,6 +6968,7 @@ export class GuratEngine {
     const nextGeo = buildStrokeGeometry(cloned, preset);
     existingMesh.geometry.dispose();
     existingMesh.geometry = nextGeo;
+    existingMesh.renderOrder = -1;
 
     const currentMat = existingMesh.material as THREE.Material;
     existingMesh.material = this.syncMaterialInstance(
@@ -6568,6 +7016,7 @@ export class GuratEngine {
     mesh.userData.fillId = cloned.id;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
+    mesh.renderOrder = -1;
 
     const canvasGroup = cloned.canvasId ? this.canvases.getCanvasGroup(cloned.canvasId) : undefined;
     if (canvasGroup && cloned.canvasId) {
@@ -6622,6 +7071,7 @@ export class GuratEngine {
     const nextGeo = buildFillGeometry(cloned);
     existingMesh.geometry.dispose();
     existingMesh.geometry = nextGeo;
+    existingMesh.renderOrder = -1;
 
     const currentMat = existingMesh.material as THREE.Material;
     if (currentMat.userData.guratMode !== cloned.material.mode) {

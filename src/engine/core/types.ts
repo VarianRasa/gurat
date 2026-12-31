@@ -504,7 +504,7 @@ export type ToolId =
   | 'liquify'
   | 'eyedropper';
 
-export type ShapeKind = 'line' | 'circle' | 'ellipse';
+export type ShapeKind = 'line' | 'rectangle' | 'circle' | 'ellipse';
 
 export type NavigationMode = 'mouse' | 'trackpad';
 

@@ -141,6 +141,78 @@ function buildFallbackFrame(
   };
 }
 
+function isClosedDedupedLoop(deduped: StrokePoint[]): boolean {
+  if (deduped.length < 4) {
+    return false;
+  }
+  const first = deduped[0].position;
+  const last = deduped[deduped.length - 1].position;
+  const dx = last[0] - first[0];
+  const dy = last[1] - first[1];
+  const dz = last[2] - first[2];
+  const endDistSq = dx * dx + dy * dy + dz * dz;
+  if (endDistSq > 1e-6) {
+    return false;
+  }
+  // Reject 1D fold-back degeneracy where neighbors around the closure coincide
+  const next = deduped[1].position;
+  const prev = deduped[deduped.length - 2].position;
+  const spanSq =
+    (next[0] - prev[0]) ** 2 + (next[1] - prev[1]) ** 2 + (next[2] - prev[2]) ** 2;
+  if (spanSq <= EPS_SQ) {
+    return false;
+  }
+
+  let totalLength = 0;
+  for (let i = 1; i < deduped.length; i++) {
+    const a = deduped[i - 1].position;
+    const b = deduped[i].position;
+    totalLength += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+  }
+  return totalLength > 1e-3 && Math.sqrt(endDistSq) < totalLength * 0.02;
+}
+
+export function isClosedStrokeLoop(points: StrokePoint[]): boolean {
+  return isClosedDedupedLoop(deduplicateStrokePoints(points));
+}
+
+function hasSharpPolygonCorners(deduped: StrokePoint[], closed: boolean): boolean {
+  const segCount = closed ? deduped.length - 1 : deduped.length - 1;
+  if (segCount < 4) {
+    return false;
+  }
+  const dirs: THREE.Vector3[] = new Array(segCount);
+  for (let i = 0; i < segCount; i++) {
+    const a = deduped[i].position;
+    const b = deduped[i + 1].position;
+    const v = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    if (v.lengthSq() > EPS_SQ) {
+      v.normalize();
+    } else {
+      v.set(1, 0, 0);
+    }
+    dirs[i] = v;
+  }
+
+  const startIdx = closed ? 0 : 1;
+  const endIdx = closed ? segCount : segCount;
+  for (let i = startIdx; i < endIdx; i++) {
+    const prevIdx = (i - 1 + segCount) % segCount;
+    const currIdx = i % segCount;
+    const turnDot = dirs[prevIdx].dot(dirs[currIdx]);
+    if (turnDot < 0.75) {
+      const prevPrevIdx = (prevIdx - 1 + segCount) % segCount;
+      const nextIdx = (currIdx + 1) % segCount;
+      const prevStraight = (closed || prevIdx > 0) && dirs[prevPrevIdx].dot(dirs[prevIdx]) > 0.995;
+      const nextStraight = (closed || currIdx < segCount - 1) && dirs[currIdx].dot(dirs[nextIdx]) > 0.995;
+      if (prevStraight || nextStraight) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function resampleStrokePoints(
   points: StrokePoint[],
   subdivisionsPerSegment = 4,
@@ -185,6 +257,103 @@ export function resampleStrokePoints(
   }
 
   const controlVectors = deduped.map((pt) => sanitizePosition(pt.position));
+  const closed = isClosedDedupedLoop(deduped);
+
+  if (closed && hasSharpPolygonCorners(deduped, true)) {
+    // Keep straight polygon edges crisp and avoid Catmull-Rom corner bowing or tight corner folds.
+    const segCount = deduped.length - 1;
+    const linearSteps = segCount >= 16 ? 1 : Math.min(steps, Math.max(1, Math.floor(MAX_RESAMPLED_POINTS / segCount)));
+    const result: StrokePoint[] = [];
+    for (let s = 0; s < segCount; s++) {
+      const p0 = deduped[s];
+      const p1 = deduped[s + 1];
+      for (let k = 0; k < linearSteps; k++) {
+        const localU = k / linearSteps;
+        const interpNormal = sanitizeNormal([
+          p0.normal[0] + (p1.normal[0] - p0.normal[0]) * localU,
+          p0.normal[1] + (p1.normal[1] - p0.normal[1]) * localU,
+          p0.normal[2] + (p1.normal[2] - p0.normal[2]) * localU,
+        ]);
+        result.push({
+          position: [
+            p0.position[0] + (p1.position[0] - p0.position[0]) * localU,
+            p0.position[1] + (p1.position[1] - p0.position[1]) * localU,
+            p0.position[2] + (p1.position[2] - p0.position[2]) * localU,
+          ],
+          normal: [interpNormal.x, interpNormal.y, interpNormal.z],
+          pressure: clamp(p0.pressure + (p1.pressure - p0.pressure) * localU, 0, 1),
+          tilt: [
+            p0.tilt[0] + (p1.tilt[0] - p0.tilt[0]) * localU,
+            p0.tilt[1] + (p1.tilt[1] - p0.tilt[1]) * localU,
+          ],
+          t: 0,
+        });
+      }
+    }
+    const firstOut = result[0];
+    result.push({
+      position: [firstOut.position[0], firstOut.position[1], firstOut.position[2]],
+      normal: [firstOut.normal[0], firstOut.normal[1], firstOut.normal[2]],
+      pressure: firstOut.pressure,
+      tilt: [firstOut.tilt[0], firstOut.tilt[1]],
+      t: 1,
+    });
+    return recomputeArcLengthT(result);
+  }
+
+  if (closed) {
+    const loopCount = deduped.length - 1;
+    const loopVectors = controlVectors.slice(0, loopCount);
+    const curve = new THREE.CatmullRomCurve3(loopVectors, true, 'centripetal');
+    const rawSamples = loopCount * steps + 1;
+    const sampleCount = Math.min(MAX_RESAMPLED_POINTS, rawSamples);
+    const sampledPositions = curve.getPoints(sampleCount - 1);
+
+    const result: StrokePoint[] = [];
+    for (let i = 0; i < sampledPositions.length - 1; i++) {
+      const u = i / (sampledPositions.length - 1);
+      const scaled = u * loopCount;
+      const idx0 = Math.floor(scaled) % loopCount;
+      const idx1 = (idx0 + 1) % loopCount;
+      const localU = scaled - Math.floor(scaled);
+
+      const p0 = deduped[idx0];
+      const p1 = deduped[idx1];
+      const pos = sampledPositions[i];
+      const interpNormal = sanitizeNormal([
+        p0.normal[0] + (p1.normal[0] - p0.normal[0]) * localU,
+        p0.normal[1] + (p1.normal[1] - p0.normal[1]) * localU,
+        p0.normal[2] + (p1.normal[2] - p0.normal[2]) * localU,
+      ]);
+
+      result.push({
+        position: [
+          finiteOr(pos.x, p0.position[0]),
+          finiteOr(pos.y, p0.position[1]),
+          finiteOr(pos.z, p0.position[2]),
+        ],
+        normal: [interpNormal.x, interpNormal.y, interpNormal.z],
+        pressure: clamp(p0.pressure + (p1.pressure - p0.pressure) * localU, 0, 1),
+        tilt: [
+          p0.tilt[0] + (p1.tilt[0] - p0.tilt[0]) * localU,
+          p0.tilt[1] + (p1.tilt[1] - p0.tilt[1]) * localU,
+        ],
+        t: u,
+      });
+    }
+
+    const firstOut = result[0];
+    result.push({
+      position: [firstOut.position[0], firstOut.position[1], firstOut.position[2]],
+      normal: [firstOut.normal[0], firstOut.normal[1], firstOut.normal[2]],
+      pressure: firstOut.pressure,
+      tilt: [firstOut.tilt[0], firstOut.tilt[1]],
+      t: 1,
+    });
+
+    return recomputeArcLengthT(result);
+  }
+
   const curve = new THREE.CatmullRomCurve3(controlVectors, false, 'centripetal');
   const rawSamples = (deduped.length - 1) * steps + 1;
   const sampleCount = Math.min(MAX_RESAMPLED_POINTS, rawSamples);
@@ -274,9 +443,11 @@ export function computeParallelTransportFrames(
     ];
   }
 
-  // Normalize taper window so start and end tapers never invert
-  let ts = clamp(finiteOr(taperStart, 0), 0, 0.5);
-  let te = clamp(finiteOr(taperEnd, 0), 0, 0.5);
+  const closed = isClosedDedupedLoop(deduped);
+
+  // Normalize taper window so start and end tapers never invert; suppress end taper on closed loops
+  let ts = closed ? 0 : clamp(finiteOr(taperStart, 0), 0, 0.5);
+  let te = closed ? 0 : clamp(finiteOr(taperEnd, 0), 0, 0.5);
   if (ts + te > 0.98) {
     const scale = 0.98 / (ts + te);
     ts *= scale;
@@ -286,7 +457,12 @@ export function computeParallelTransportFrames(
   const tangents: THREE.Vector3[] = new Array(n);
   const diff = new THREE.Vector3();
   for (let i = 0; i < n; i++) {
-    if (i === 0) {
+    if (closed && (i === 0 || i === n - 1)) {
+      diff.subVectors(positions[1], positions[n - 2]);
+      if (diff.lengthSq() <= EPS_SQ) {
+        diff.subVectors(positions[1], positions[0]);
+      }
+    } else if (i === 0) {
       diff.subVectors(positions[1], positions[0]);
     } else if (i === n - 1) {
       diff.subVectors(positions[n - 1], positions[n - 2]);
@@ -379,6 +555,28 @@ export function computeParallelTransportFrames(
     prevT = currT;
     prevN = currN;
     prevB = currB;
+  }
+
+  if (closed && n >= 4) {
+    // Distribute any accumulated parallel-transport holonomy twist around the loop
+    const endN = frames[n - 1].normal;
+    const cosTwist = clamp(endN.dot(n0), -1, 1);
+    const sinTwist = endN.dot(b0);
+    const twistAngle = Math.atan2(sinTwist, cosTwist);
+    if (Math.abs(twistAngle) > 1e-6) {
+      for (let i = 1; i < n - 1; i++) {
+        const corr = -twistAngle * (arcLengths[i] / totalLength);
+        quat.setFromAxisAngle(frames[i].tangent, corr);
+        frames[i].normal.applyQuaternion(quat).normalize();
+        frames[i].binormal.crossVectors(frames[i].tangent, frames[i].normal).normalize();
+      }
+    }
+    frames[n - 1].position.copy(frames[0].position);
+    frames[n - 1].tangent.copy(frames[0].tangent);
+    frames[n - 1].normal.copy(frames[0].normal);
+    frames[n - 1].binormal.copy(frames[0].binormal);
+    frames[n - 1].radius = frames[0].radius;
+    frames[n - 1].pressure = frames[0].pressure;
   }
 
   return frames;
