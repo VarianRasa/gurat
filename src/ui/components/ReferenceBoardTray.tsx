@@ -30,6 +30,13 @@ export function ReferenceBoardTray() {
   const uploadKindRef = useRef<'reference' | 'texture'>('texture');
   const [busy, setBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [abCompare, setAbCompare] = useState<{
+    fillId: string;
+    initialTexture: FillTextureConfig | null;
+    optionA: FillTextureConfig | null;
+    optionB: FillTextureConfig | null;
+    activeSlot: 'A' | 'B';
+  } | null>(null);
 
   if (!open) return null;
 
@@ -99,6 +106,29 @@ export function ReferenceBoardTray() {
       return;
     }
 
+    // If Material A/B comparison is active on this fill, assign swatch to Option B and preview live
+    if (abCompare && editFillId === abCompare.fillId) {
+      const baseCfg = editFillTexture ?? abCompare.optionA ?? {
+        imageDataUrl: swatch.imageDataUrl,
+        name: swatch.name,
+        fit: 'tile' as const,
+        scale: 1,
+        rotation: 0,
+        offset: [0, 0] as [number, number],
+      };
+      const nextB: FillTextureConfig = {
+        ...baseCfg,
+        imageDataUrl: swatch.imageDataUrl,
+        name: swatch.name,
+      };
+      setAbCompare({ ...abCompare, optionB: nextB, activeSlot: 'B' });
+      engine.previewFillTexture?.(abCompare.fillId, nextB);
+      if (typeof window !== 'undefined' && window.innerWidth < 640) {
+        setOpen(false);
+      }
+      return;
+    }
+
     // If a textured fill is selected for editing, allow 1-click swap of its texture
     if (editFillId && editFillTexture) {
       engine.updateFillTexture(editFillId, {
@@ -111,6 +141,9 @@ export function ReferenceBoardTray() {
         imageDataUrl: swatch.imageDataUrl,
         name: swatch.name,
       });
+      if (typeof window !== 'undefined' && window.innerWidth < 640) {
+        setOpen(false);
+      }
       return;
     }
 
@@ -347,8 +380,82 @@ export function ReferenceBoardTray() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11px] font-semibold">
               3D Surface Texture Mapping ({editFillTexture.name || 'Fill'})
+              {snapshot.activeEditFillAreaLabel ? ` · ${snapshot.activeEditFillAreaLabel}` : ''}
             </span>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
+              {!abCompare ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAbCompare({
+                      fillId: editFillId,
+                      initialTexture: editFillTexture,
+                      optionA: editFillTexture,
+                      optionB: null,
+                      activeSlot: 'A',
+                    })
+                  }
+                  className="studio-chip min-h-8 px-2 text-[10.5px]"
+                >
+                  Compare A/B
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    aria-pressed={abCompare.activeSlot === 'A'}
+                    onClick={() => {
+                      setAbCompare({ ...abCompare, activeSlot: 'A' });
+                      engine?.previewFillTexture?.(abCompare.fillId, abCompare.optionA);
+                    }}
+                    className={`studio-chip min-h-8 px-2 text-[10.5px] ${
+                      abCompare.activeSlot === 'A' ? 'studio-chip-active' : ''
+                    }`}
+                  >
+                    A
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!abCompare.optionB}
+                    aria-pressed={abCompare.activeSlot === 'B'}
+                    onClick={() => {
+                      if (!abCompare.optionB) return;
+                      setAbCompare({ ...abCompare, activeSlot: 'B' });
+                      engine?.previewFillTexture?.(abCompare.fillId, abCompare.optionB);
+                    }}
+                    className={`studio-chip min-h-8 px-2 text-[10.5px] ${
+                      abCompare.activeSlot === 'B' ? 'studio-chip-active' : ''
+                    }`}
+                  >
+                    B
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      engine?.previewFillTexture?.(abCompare.fillId, abCompare.initialTexture);
+                      setAbCompare(null);
+                    }}
+                    className="studio-chip min-h-8 px-2 text-[10.5px]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const chosen =
+                        abCompare.activeSlot === 'B' && abCompare.optionB
+                          ? abCompare.optionB
+                          : abCompare.optionA;
+                      engine?.previewFillTexture?.(abCompare.fillId, abCompare.initialTexture);
+                      engine?.updateFillTexture(abCompare.fillId, chosen);
+                      setAbCompare(null);
+                    }}
+                    className="studio-chip studio-chip-active min-h-8 px-2 text-[10.5px]"
+                  >
+                    Apply
+                  </button>
+                </>
+              )}
               {(['tile', 'stretch'] as FillTextureFit[]).map((fitMode) => (
                 <button
                   key={fitMode}

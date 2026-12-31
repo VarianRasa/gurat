@@ -232,9 +232,10 @@ describe('StarterTemplates', () => {
     'sketchbook-studio',
     'isometric-room',
     'shadow-box-stage',
+    'cafe-4x6',
   ];
 
-  it('lists all 4 templates with clean copy (no em dashes)', () => {
+  it('lists all 5 templates with clean copy (no em dashes)', () => {
     expect(STARTER_TEMPLATES.map((t) => t.id)).toEqual(EXPECTED_IDS);
     for (const tpl of STARTER_TEMPLATES) {
       expect(tpl.name.length).toBeGreaterThan(0);
@@ -245,10 +246,10 @@ describe('StarterTemplates', () => {
     }
   });
 
-  it('builds valid schema v3 projects for all 4 templates that round-trip cleanly', () => {
+  it('builds valid schema v3/v4 projects for all 5 templates that round-trip cleanly', () => {
     for (const tplId of EXPECTED_IDS) {
       const project = createProjectFromTemplate(`tpl-${tplId}`, `My ${tplId}`, tplId);
-      expect(project.schemaVersion).toBe(3);
+      expect([3, 4]).toContain(project.schemaVersion);
       expect(project.app).toBe('gurat');
       expect(project.id).toBe(`tpl-${tplId}`);
       expect(project.name).toBe(`My ${tplId}`);

@@ -294,6 +294,13 @@ export interface CanvasLayerData {
   locked: boolean;
   opacity: number;
   isReference: boolean;
+  blendMode?: 'normal' | 'multiply' | 'screen';
+  alphaLock?: boolean;
+  clipToBelow?: boolean;
+  maskEnabled?: boolean;
+  layerGroupId?: string | null;
+  abPairId?: string | null;
+  abSlot?: 'A' | 'B' | null;
 }
 
 export interface CanvasPlaneData {
@@ -518,6 +525,136 @@ export interface CameraBookmark {
     >
   >;
   hingeAngles?: Record<string, number>;
+  projection?: CameraProjection;
+  visibleGroupIds?: string[];
+  lightingPreset?: 'line' | 'day' | 'night' | 'custom';
+}
+
+export type MeasurementUnit = 'mm' | 'cm' | 'm';
+
+export interface MeasurementConfig {
+  calibrated: boolean;
+  metersPerWorldUnit: number;
+  displayUnit: MeasurementUnit;
+  referenceOrigin: Vec3;
+  secondCheckErrorPct?: number;
+}
+
+export interface DimensionAnnotationData {
+  id: string;
+  kind: 'linear' | 'chain' | 'area';
+  points: Vec3[];
+  canvasId: string | null;
+  groupId: string;
+  labelOffset: Vec3;
+  customLabel?: string;
+  showTotal?: boolean;
+  fillId?: string;
+  stale?: boolean;
+}
+
+export type DrawingGuideGridMode =
+  | 'cartesian'
+  | 'isometric'
+  | 'perspective-1pt'
+  | 'perspective-2pt'
+  | 'perspective-3pt';
+
+export interface DrawingGuideConfig {
+  gridVisible: boolean;
+  assistedDrawing: boolean;
+  gridMode: DrawingGuideGridMode;
+  gridSpacing: number;
+  gridRotationDeg: number;
+  gridColor: string;
+  gridThickness: number;
+  horizonY: number;
+  vanishingPoints: Array<[number, number]>;
+}
+
+export interface StencilInstanceData {
+  id: string;
+  stencilId: string;
+  name: string;
+  position: Vec3;
+  rotation: number;
+  scale: number;
+  flipX: boolean;
+  widthMeters: number;
+  heightMeters: number;
+  canvasId: string | null;
+  groupId: string;
+}
+
+export interface ExtrudedVolumeOpening {
+  id: string;
+  faceIndex: number;
+  offsetAlongFace: number;
+  sillHeightMeters: number;
+  widthMeters: number;
+  heightMeters: number;
+}
+
+export interface ExtrudedVolumeData {
+  id: string;
+  name: string;
+  groupId: string;
+  planeOrigin: Vec3;
+  planeNormal: Vec3;
+  planeTangent: Vec3;
+  contour: Array<[number, number]>;
+  heightMeters: number;
+  wallThicknessMeters: number;
+  offsetDirection: 'inward' | 'outward';
+  openings: ExtrudedVolumeOpening[];
+  material: StrokeMaterialConfig;
+}
+
+export type AssetCategory = 'furniture' | 'lighting' | 'vegetation' | 'imported';
+
+export interface AssetDefinitionData {
+  id: string;
+  name: string;
+  category: AssetCategory;
+  widthMeters: number;
+  depthMeters: number;
+  heightMeters: number;
+  sourceAttribution: string;
+  license: string;
+  triangleCount: number;
+  primitiveRecipe?: 'chair' | 'table' | 'lamp' | 'plant' | 'bed' | 'sofa';
+  positions?: number[];
+  indices?: number[];
+  color?: string;
+}
+
+export interface AssetInstanceData {
+  id: string;
+  definitionId: string;
+  name: string;
+  groupId: string;
+  position: Vec3;
+  rotation: Vec3;
+  scale: Vec3;
+  visible: boolean;
+}
+
+export interface StoryboardShotData {
+  id: string;
+  name: string;
+  bookmarkId: string | null;
+  startFrame: number;
+  endFrame: number;
+  transition: 'cut' | 'camera-move';
+  notes?: string;
+  thumbnailDataUrl?: string | null;
+}
+
+export interface AudioMarkerData {
+  id: string;
+  frame: number;
+  label: string;
+  color?: string;
 }
 
 export interface SceneLightData {
@@ -585,7 +722,7 @@ export type ThemeMode = 'light' | 'dark';
 export type DefaultPlaneMode = 'ground' | 'view' | 'xy' | 'yz';
 
 export interface GuratProject {
-  schemaVersion: 3;
+  schemaVersion: 1 | 2 | 3 | 4;
   app: 'gurat';
   id: string;
   name: string;
@@ -610,6 +747,15 @@ export interface GuratProject {
   strokes: StrokeData[];
   customBrushes?: CustomBrushDefinition[];
   referenceSwatches?: ReferenceSwatchItem[];
+  measurement?: MeasurementConfig;
+  annotations?: DimensionAnnotationData[];
+  drawingGuides?: DrawingGuideConfig;
+  stencils?: StencilInstanceData[];
+  volumes?: ExtrudedVolumeData[];
+  assetDefinitions?: AssetDefinitionData[];
+  assetInstances?: AssetInstanceData[];
+  storyboardShots?: StoryboardShotData[];
+  audioMarkers?: AudioMarkerData[];
 }
 
 export function createDefaultAnimationConfig(): AnimationConfig {

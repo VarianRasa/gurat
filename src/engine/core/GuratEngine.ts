@@ -132,19 +132,48 @@ import {
   validateImageDataUrl,
 } from '../utils/ImagePixelSampler';
 import {
+  calibrateFromTwoPoints,
+  computeNetArea,
+  createDefaultMeasurementConfig,
+  type CalibrationResult,
+  type NetAreaResult,
+} from '../measurement/MeasurementEngine';
+import {
+  BUILT_IN_STENCILS,
+  buildLinearArrayOffsets,
+  buildStencilWorldPolylines,
+  createDefaultDrawingGuideConfig,
+} from '../guides/DrawingGuideEngine';
+import { buildParametricVolumeGeometry } from '../modeling/ParametricVolumeEngine';
+import {
+  STARTER_ASSET_DEFINITIONS,
+  buildAssetDefinitionGeometry,
+  createAssetInstance,
+  unlinkAssetInstance,
+} from '../assets/AssetLibrary';
+import type { RevisionNote } from '../../storage/PrivateStudioStore';
+import {
   createDefaultAnimationConfig,
   createDefaultMaterial,
   createDefaultProject,
   createDefaultRadialSymmetry,
   type AnimationConfig,
   type AnimationFps,
+  type AssetDefinitionData,
+  type AssetInstanceData,
+  type AudioMarkerData,
   type AudioTrackData,
   type CameraBookmark,
   type CameraProjection,
+  type CameraState,
   type CanvasPlaneData,
   type CustomBrushDefinition,
   type DefaultPlaneMode,
+  type DimensionAnnotationData,
+  type DrawingGuideConfig,
   type EnvironmentConfig,
+  type ExtrudedVolumeData,
+  type ExtrudedVolumeOpening,
   type FillPolygonData,
   type FillTextureConfig,
   type GrainTextureId,
@@ -152,6 +181,8 @@ import {
   type GroupModifiers,
   type GuideData,
   type GuratProject,
+  type MeasurementConfig,
+  type MeasurementUnit,
   type MirrorPlaneConfig,
   type MotionKeyframe,
   type MotionTrackData,
@@ -162,6 +193,8 @@ import {
   type ReferenceSwatchKind,
   type SceneLightData,
   type ShapeKind,
+  type StencilInstanceData,
+  type StoryboardShotData,
   type BrushDimensionMode,
   type StrokeData,
   type StrokeMaterialConfig,
@@ -233,7 +266,18 @@ export interface EngineSnapshot {
   activeFillTexture: FillTextureConfig | null;
   activeEditFillId: string | null;
   activeEditFillTexture: FillTextureConfig | null;
+  activeEditFillAreaLabel: string | null;
   referenceSwatches: ReferenceSwatchItem[];
+  traceModeActive: boolean;
+  measurement: MeasurementConfig;
+  annotations: DimensionAnnotationData[];
+  drawingGuides: DrawingGuideConfig;
+  stencils: StencilInstanceData[];
+  volumes: ExtrudedVolumeData[];
+  assetDefinitions: AssetDefinitionData[];
+  assetInstances: AssetInstanceData[];
+  storyboardShots: StoryboardShotData[];
+  audioMarkers: AudioMarkerData[];
 }
 
 export type GuratEngineEvents = {
@@ -490,7 +534,18 @@ export function createDefaultEngineSnapshot(): EngineSnapshot {
     activeFillTexture: null,
     activeEditFillId: null,
     activeEditFillTexture: null,
+    activeEditFillAreaLabel: null,
     referenceSwatches: [],
+    traceModeActive: false,
+    measurement: createDefaultMeasurementConfig(),
+    annotations: [],
+    drawingGuides: createDefaultDrawingGuideConfig(),
+    stencils: [],
+    volumes: [],
+    assetDefinitions: [...STARTER_ASSET_DEFINITIONS],
+    assetInstances: [],
+    storyboardShots: [],
+    audioMarkers: [],
   };
 }
 
@@ -656,6 +711,23 @@ export class GuratEngine {
   private activeEditFillId: string | null = null;
   private referenceSwatches: ReferenceSwatchItem[] = [];
   private swatchIdSeq = 1;
+  private traceModeState: {
+    active: boolean;
+    prevCamera: CameraState;
+    prevProjection: CameraProjection;
+    guideId: string;
+    canvasId: string;
+  } | null = null;
+  private measurementConfig: MeasurementConfig = createDefaultMeasurementConfig();
+  private dimensionAnnotations: DimensionAnnotationData[] = [];
+  private drawingGuideConfig: DrawingGuideConfig = createDefaultDrawingGuideConfig();
+  private stencilInstances: StencilInstanceData[] = [];
+  private extrudedVolumes: ExtrudedVolumeData[] = [];
+  private assetDefinitions: AssetDefinitionData[] = [...STARTER_ASSET_DEFINITIONS];
+  private assetInstances: AssetInstanceData[] = [];
+  private storyboardShots: StoryboardShotData[] = [];
+  private audioMarkers: AudioMarkerData[] = [];
+  private studioRoot = new THREE.Group();
   private editingCurveStrokeId: string | null = null;
   private snapToEndpoint = false;
   private pendingModifierSnapshots = new Map<string, GroupModifiers | null>();
@@ -814,6 +886,9 @@ export class GuratEngine {
       mat.depthWrite = false;
     }
     this.scene.add(this.gridHelper);
+
+    this.studioRoot.name = 'gurat-studio-root';
+    this.scene.add(this.studioRoot);
 
     // Live Mirror visual plane
     this.mirrorGroup = new THREE.Group();
@@ -1175,7 +1250,49 @@ export class GuratEngine {
         const f = this.fills.get(this.activeEditFillId);
         return f?.texture ? cloneFillTexture(f.texture) : null;
       })(),
+      activeEditFillAreaLabel: (() => {
+        if (!this.activeEditFillId || !this.measurementConfig?.calibrated) return null;
+        const f = this.fills.get(this.activeEditFillId);
+        if (!f) return null;
+        return computeNetArea(f.contour, f.holes, this.measurementConfig).formatted;
+      })(),
       referenceSwatches: (this.referenceSwatches ?? []).map((s) => ({ ...s })),
+      traceModeActive: Boolean(this.traceModeState?.active),
+      measurement: this.measurementConfig
+        ? { ...this.measurementConfig, referenceOrigin: cloneVec3(this.measurementConfig.referenceOrigin) }
+        : createDefaultMeasurementConfig(),
+      annotations: (this.dimensionAnnotations ?? []).map((a) => ({
+        ...a,
+        points: a.points.map(cloneVec3),
+        labelOffset: cloneVec3(a.labelOffset),
+      })),
+      drawingGuides: this.drawingGuideConfig
+        ? {
+            ...this.drawingGuideConfig,
+            vanishingPoints: this.drawingGuideConfig.vanishingPoints.map(
+              ([x, y]) => [x, y] as [number, number],
+            ),
+          }
+        : createDefaultDrawingGuideConfig(),
+      stencils: (this.stencilInstances ?? []).map((s) => ({ ...s, position: cloneVec3(s.position) })),
+      volumes: (this.extrudedVolumes ?? []).map((v) => ({
+        ...v,
+        planeOrigin: cloneVec3(v.planeOrigin),
+        planeNormal: cloneVec3(v.planeNormal),
+        planeTangent: cloneVec3(v.planeTangent),
+        contour: v.contour.map(([u, w]) => [u, w] as [number, number]),
+        openings: v.openings.map((o) => ({ ...o })),
+        material: { ...v.material },
+      })),
+      assetDefinitions: (this.assetDefinitions ?? []).map((d) => ({ ...d })),
+      assetInstances: (this.assetInstances ?? []).map((i) => ({
+        ...i,
+        position: cloneVec3(i.position),
+        rotation: cloneVec3(i.rotation),
+        scale: cloneVec3(i.scale),
+      })),
+      storyboardShots: (this.storyboardShots ?? []).map((s) => ({ ...s })),
+      audioMarkers: (this.audioMarkers ?? []).map((m) => ({ ...m })),
     };
   }
 
@@ -1501,6 +1618,686 @@ export class GuratEngine {
   getFillById(fillId: string): FillPolygonData | null {
     const fill = this.fills.get(fillId);
     return fill ? cloneFill(fill) : null;
+  }
+
+  /**
+   * R1.3a: Live non-destructive preview of fill texture for A/B material comparison (no undo entry).
+   */
+  previewFillTexture(fillId: string, texture: FillTextureConfig | null): boolean {
+    const existing = this.fills.get(fillId);
+    if (!existing) return false;
+    const next = cloneFill(existing);
+    if (texture === null) {
+      delete next.texture;
+    } else {
+      if (!validateImageDataUrl(texture.imageDataUrl).ok) return false;
+      next.texture = cloneFillTexture(texture);
+    }
+    this.replaceFillInternal(next);
+    this.emitSnapshot();
+    return true;
+  }
+
+  /**
+   * R1.2 & R1.6b: Enters locked top-down orthographic Trace Image mode for a floorplan or photo.
+   */
+  enterTraceImageMode(
+    dataUrl: string,
+    aspect: number,
+    name = 'Trace Reference',
+  ): { ok: true; guideId: string; canvasId: string } | { ok: false; error: string } {
+    const valid = validateImageDataUrl(dataUrl);
+    if (!valid.ok) return valid;
+    const prevCamera = this.cameraRig.getState();
+    const prevProjection = this.cameraRig.getProjection();
+    const guide = this.addReferenceImageGuide(dataUrl, aspect, name, 0.45);
+    if (!guide) return { ok: false, error: 'Failed to create reference guide.' };
+
+    this.setCameraProjection('orthographic');
+    this.cameraRig.setState({
+      target: cloneVec3(guide.position),
+      azimuth: 0,
+      polar: Math.PI / 2,
+      distance: 10,
+      fov: prevCamera.fov,
+    });
+    const canvas = this.canvases.createViewAlignedCanvas(
+      this.cameraRig.camera,
+      new THREE.Vector3(...guide.position),
+      `${name} Ink`,
+    );
+    this.canvases.setActiveCanvas(canvas.id);
+    this.input.setTraceViewLock(true);
+    this.traceModeState = {
+      active: true,
+      prevCamera,
+      prevProjection,
+      guideId: guide.id,
+      canvasId: canvas.id,
+    };
+    this.emitToast('Trace mode active (two-finger pan/zoom locked)');
+    this.emitSnapshot();
+    return { ok: true, guideId: guide.id, canvasId: canvas.id };
+  }
+
+  exitTraceImageMode(): void {
+    const state = this.traceModeState;
+    this.input.setTraceViewLock(false);
+    this.traceModeState = null;
+    if (state) {
+      this.setCameraProjection(state.prevProjection);
+      this.cameraRig.setState(state.prevCamera);
+      this.emitCameraChangeIfNeeded();
+    }
+    this.emitToast('Exited Trace mode');
+    this.emitSnapshot();
+  }
+
+  /**
+   * R1.3: Duplicates a canvas layer together with all strokes and fills in ONE Undo step,
+   * optionally linking the original (A) and duplicate (B) as an A/B comparison pair.
+   */
+  duplicateCanvasLayerWithArtwork(
+    canvasId: string,
+    layerId: string,
+    createABPair = true,
+  ): { newLayerId: string; pairId: string | null } | null {
+    const canvas = this.canvases.getCanvas(canvasId);
+    if (!canvas) return null;
+    const sourceLayer = canvas.layers.find((l) => l.id === layerId);
+    if (!sourceLayer) return null;
+
+    const beforeCanvases = this.canvases.serialize();
+    const pairId = createABPair ? `ab-${Date.now().toString(36)}` : null;
+    const newLayerId = `layer-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+    const clonedStrokes: StrokeData[] = [];
+    for (const s of this.strokes.values()) {
+      if (s.canvasId === canvasId && s.canvasLayerId === layerId) {
+        const copy = cloneStroke(s);
+        copy.id = this.allocateStrokeId('stroke');
+        copy.canvasLayerId = newLayerId;
+        clonedStrokes.push(copy);
+      }
+    }
+    const clonedFills: FillPolygonData[] = [];
+    for (const f of this.fills.values()) {
+      if (f.canvasId === canvasId && f.canvasLayerId === layerId) {
+        const copy = cloneFill(f);
+        copy.id = this.allocateFillId('fill');
+        copy.canvasLayerId = newLayerId;
+        clonedFills.push(copy);
+      }
+    }
+
+    const nextCanvasesData = this.canvases.serialize();
+    const targetCanvas = nextCanvasesData.canvases.find((c) => c.id === canvasId);
+    if (!targetCanvas) return null;
+    const srcIdx = targetCanvas.layers.findIndex((l) => l.id === layerId);
+    if (srcIdx < 0) return null;
+    if (pairId) {
+      targetCanvas.layers[srcIdx] = {
+        ...targetCanvas.layers[srcIdx],
+        visible: false,
+        abPairId: pairId,
+        abSlot: 'A',
+      };
+    }
+    targetCanvas.layers.splice(srcIdx + 1, 0, {
+      ...targetCanvas.layers[srcIdx],
+      id: newLayerId,
+      name: `${sourceLayer.name} (B)`,
+      visible: true,
+      locked: false,
+      ...(pairId ? { abPairId: pairId, abSlot: 'B' as const } : {}),
+    });
+    targetCanvas.activeLayerId = newLayerId;
+
+    this.history.execute({
+      label: createABPair ? 'Create A/B Layer Copy' : 'Duplicate Layer',
+      execute: () => {
+        this.canvases.hydrate(nextCanvasesData);
+        for (const s of clonedStrokes) this.addStrokeInternal(s);
+        for (const f of clonedFills) this.addFillInternal(f);
+        this.syncStrokeVisibility();
+      },
+      undo: () => {
+        for (const s of clonedStrokes) this.removeStrokeInternal(s.id);
+        for (const f of clonedFills) this.removeFillInternal(f.id);
+        this.canvases.hydrate(beforeCanvases);
+        this.syncStrokeVisibility();
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return { newLayerId, pairId };
+  }
+
+  toggleABLayerPair(canvasId: string, pairId: string): 'A' | 'B' | null {
+    const serialized = this.canvases.serialize();
+    const canvas = serialized.canvases.find((c) => c.id === canvasId);
+    if (!canvas) return null;
+    const layerA = canvas.layers.find((l) => l.abPairId === pairId && l.abSlot === 'A');
+    const layerB = canvas.layers.find((l) => l.abPairId === pairId && l.abSlot === 'B');
+    if (!layerA || !layerB) return null;
+
+    const showA = !layerA.visible;
+    layerA.visible = showA;
+    layerB.visible = !showA;
+    canvas.activeLayerId = showA ? layerA.id : layerB.id;
+    this.canvases.hydrate(serialized);
+    this.syncStrokeVisibility();
+    this.emitSnapshot();
+    return showA ? 'A' : 'B';
+  }
+
+  // --- R1B: Measurement & Calibration ---
+  setMeasurementConfig(next: MeasurementConfig): void {
+    const before: MeasurementConfig = {
+      ...this.measurementConfig,
+      referenceOrigin: cloneVec3(this.measurementConfig.referenceOrigin),
+    };
+    const after: MeasurementConfig = {
+      calibrated: Boolean(next.calibrated),
+      metersPerWorldUnit:
+        Number.isFinite(next.metersPerWorldUnit) && next.metersPerWorldUnit > 0
+          ? next.metersPerWorldUnit
+          : 1,
+      displayUnit: next.displayUnit,
+      referenceOrigin: cloneVec3(next.referenceOrigin),
+      ...(next.secondCheckErrorPct !== undefined
+        ? { secondCheckErrorPct: next.secondCheckErrorPct }
+        : {}),
+    };
+    this.history.execute({
+      label: 'Update Project Scale',
+      execute: () => {
+        this.measurementConfig = after;
+        this.rebuildStudioMeshes();
+      },
+      undo: () => {
+        this.measurementConfig = before;
+        this.rebuildStudioMeshes();
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  calibrateScaleFromTwoPoints(
+    p1: Vec3,
+    p2: Vec3,
+    realMeters: number,
+    displayUnit: MeasurementUnit = this.measurementConfig.displayUnit,
+    opts?: { isPerspectiveUnrectified?: boolean },
+  ): CalibrationResult {
+    const res = calibrateFromTwoPoints(p1, p2, realMeters, displayUnit, opts);
+    if (!res.ok) {
+      this.emitToast(res.error);
+      return res;
+    }
+    this.setMeasurementConfig(res.config);
+    this.emitToast(`Calibrated scale: 1 unit = ${res.config.metersPerWorldUnit.toFixed(3)} m`);
+    return res;
+  }
+
+  addDimensionAnnotation(ann: Omit<DimensionAnnotationData, 'id'>): DimensionAnnotationData {
+    const created: DimensionAnnotationData = {
+      ...ann,
+      id: `dim-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      points: ann.points.map(cloneVec3),
+      labelOffset: cloneVec3(ann.labelOffset),
+    };
+    const before = this.dimensionAnnotations.slice();
+    const after = [...before, created];
+    this.history.execute({
+      label: 'Add Dimension',
+      execute: () => {
+        this.dimensionAnnotations = after;
+      },
+      undo: () => {
+        this.dimensionAnnotations = before;
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return created;
+  }
+
+  deleteDimensionAnnotation(id: string): boolean {
+    if (!this.dimensionAnnotations.some((a) => a.id === id)) return false;
+    const before = this.dimensionAnnotations.slice();
+    const after = before.filter((a) => a.id !== id);
+    this.history.execute({
+      label: 'Delete Dimension',
+      execute: () => {
+        this.dimensionAnnotations = after;
+      },
+      undo: () => {
+        this.dimensionAnnotations = before;
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  getFillAreaMetrics(fillId: string): NetAreaResult | null {
+    const fill = this.fills.get(fillId);
+    if (!fill) return null;
+    return computeNetArea(fill.contour, fill.holes, this.measurementConfig);
+  }
+
+  // --- R1C: Jump to Revision Target ---
+  jumpToRevisionTarget(
+    rev: RevisionNote,
+  ): { ok: true } | { ok: false; missing: string } {
+    this.setCameraProjection(rev.cameraProjection);
+    const t = rev.target;
+    if (t.kind === 'canvas-layer') {
+      const canvas = this.canvases.getCanvas(t.canvasId);
+      if (!canvas) return { ok: false, missing: `Canvas "${t.canvasId}" was deleted.` };
+      const layer = canvas.layers.find((l) => l.id === t.layerId);
+      if (!layer) return { ok: false, missing: `Layer "${t.layerId}" was deleted.` };
+      this.canvases.setActiveCanvas(t.canvasId);
+      this.canvases.setActiveLayer(t.canvasId, t.layerId);
+      if (t.camera) this.cameraRig.setState(t.camera);
+    } else if (t.kind === 'bookmark') {
+      const idx = this.bookmarks.serialize().findIndex((b) => b.id === t.bookmarkId);
+      if (idx < 0) return { ok: false, missing: `Bookmark "${t.bookmarkId}" was deleted.` };
+      this.flyToBookmark(t.bookmarkId);
+    } else if (t.kind === 'frame') {
+      this.setAnimationEnabled(true);
+      this.setCurrentFrame(t.frameIndex);
+      if (t.camera) this.cameraRig.setState(t.camera);
+    } else if (t.kind === 'fill-material') {
+      if (!this.fills.has(t.fillId)) {
+        return { ok: false, missing: `Fill region "${t.fillId}" was deleted.` };
+      }
+      this.selectEditFill(t.fillId);
+      if (t.camera) this.cameraRig.setState(t.camera);
+    }
+    this.emitCameraChangeIfNeeded();
+    this.emitSnapshot();
+    return { ok: true };
+  }
+
+  // --- R2: Drawing Guides, Spatial Array, Stencils ---
+  setDrawingGuideConfig(patch: Partial<DrawingGuideConfig>): void {
+    this.drawingGuideConfig = {
+      ...this.drawingGuideConfig,
+      ...patch,
+      vanishingPoints: patch.vanishingPoints
+        ? patch.vanishingPoints.map(([x, y]) => [x, y] as [number, number])
+        : this.drawingGuideConfig.vanishingPoints,
+    };
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  duplicateSelectedLinearArray(
+    count: number,
+    spacingMeters: number,
+    axisDir: Vec3 = [1, 0, 0],
+  ): number {
+    const selectedIds = this.tools.getSelection();
+    if (selectedIds.length === 0 || count < 2) return 0;
+    const offsets = buildLinearArrayOffsets(count, spacingMeters, axisDir, this.measurementConfig);
+    const created: StrokeData[] = [];
+    for (let copyIdx = 1; copyIdx < offsets.length; copyIdx++) {
+      const [ox, oy, oz] = offsets[copyIdx];
+      for (const id of selectedIds) {
+        const src = this.strokes.get(id);
+        if (!src) continue;
+        const clone = cloneStroke(src);
+        clone.id = this.allocateStrokeId('stroke');
+        clone.points = clone.points.map((pt) => ({
+          ...pt,
+          position: [pt.position[0] + ox, pt.position[1] + oy, pt.position[2] + oz],
+        }));
+        created.push(clone);
+      }
+    }
+    if (created.length === 0) return 0;
+    this.history.execute({
+      label: `Linear Array (${count}x)`,
+      execute: () => {
+        for (const s of created) this.addStrokeInternal(s);
+        this.syncStrokeVisibility();
+      },
+      undo: () => {
+        for (const s of created) this.removeStrokeInternal(s.id);
+        this.syncStrokeVisibility();
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return created.length;
+  }
+
+  placeStencil(
+    stencilId: string,
+    position: Vec3 = [0, 0, 0],
+    opts?: { rotation?: number; scale?: number; flipX?: boolean },
+  ): StencilInstanceData | null {
+    const def = BUILT_IN_STENCILS.find((s) => s.id === stencilId);
+    if (!def) return null;
+    const inst: StencilInstanceData = {
+      id: `stencil-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      stencilId: def.id,
+      name: def.name,
+      position: cloneVec3(position),
+      rotation: opts?.rotation ?? 0,
+      scale: opts?.scale ?? 1,
+      flipX: Boolean(opts?.flipX),
+      widthMeters: def.widthMeters,
+      heightMeters: def.heightMeters,
+      canvasId: this.canvases.getActiveCanvasId(),
+      groupId: this.stage.getActiveGroupId(),
+    };
+    const before = this.stencilInstances.slice();
+    const after = [...before, inst];
+    this.history.execute({
+      label: `Place ${def.name}`,
+      execute: () => {
+        this.stencilInstances = after;
+        this.rebuildStudioMeshes();
+      },
+      undo: () => {
+        this.stencilInstances = before;
+        this.rebuildStudioMeshes();
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return inst;
+  }
+
+  // --- R3: Parametric Modeling & Real-Scale Assets ---
+  createVolumeFromFill(
+    fillId: string,
+    heightMeters = 3,
+    wallThicknessMeters = 0.15,
+    offsetDirection: 'inward' | 'outward' = 'inward',
+  ): { ok: true; volume: ExtrudedVolumeData } | { ok: false; error: string } {
+    const fill = this.fills.get(fillId);
+    if (!fill) return { ok: false, error: 'Selected fill not found.' };
+    const candidate: ExtrudedVolumeData = {
+      id: `vol-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      name: `Volume ${this.extrudedVolumes.length + 1}`,
+      groupId: fill.groupId,
+      planeOrigin: cloneVec3(fill.planeOrigin),
+      planeNormal: cloneVec3(fill.planeNormal),
+      planeTangent: cloneVec3(fill.planeTangent),
+      contour: fill.contour.map(([u, v]) => [u, v] as [number, number]),
+      heightMeters,
+      wallThicknessMeters,
+      offsetDirection,
+      openings: [],
+      material: { ...fill.material },
+    };
+    const test = buildParametricVolumeGeometry(candidate, this.measurementConfig);
+    if (!test.ok) return test;
+    test.geometry.dispose();
+
+    const before = this.extrudedVolumes.slice();
+    const after = [...before, candidate];
+    this.history.execute({
+      label: 'Extrude Parametric Volume',
+      execute: () => {
+        this.extrudedVolumes = after;
+        this.rebuildStudioMeshes();
+      },
+      undo: () => {
+        this.extrudedVolumes = before;
+        this.rebuildStudioMeshes();
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return { ok: true, volume: candidate };
+  }
+
+  updateVolume(
+    volumeId: string,
+    patch: Partial<Pick<ExtrudedVolumeData, 'heightMeters' | 'wallThicknessMeters' | 'offsetDirection' | 'name'>>,
+  ): { ok: true } | { ok: false; error: string } {
+    const idx = this.extrudedVolumes.findIndex((v) => v.id === volumeId);
+    if (idx < 0) return { ok: false, error: 'Volume not found.' };
+    const updated: ExtrudedVolumeData = { ...this.extrudedVolumes[idx], ...patch };
+    const test = buildParametricVolumeGeometry(updated, this.measurementConfig);
+    if (!test.ok) return test;
+    test.geometry.dispose();
+
+    const before = this.extrudedVolumes.slice();
+    const after = before.map((v, i) => (i === idx ? updated : v));
+    this.history.execute({
+      label: 'Update Parametric Volume',
+      execute: () => {
+        this.extrudedVolumes = after;
+        this.rebuildStudioMeshes();
+      },
+      undo: () => {
+        this.extrudedVolumes = before;
+        this.rebuildStudioMeshes();
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return { ok: true };
+  }
+
+  addVolumeOpening(
+    volumeId: string,
+    opening: Omit<ExtrudedVolumeOpening, 'id'>,
+  ): { ok: true; opening: ExtrudedVolumeOpening } | { ok: false; error: string } {
+    const idx = this.extrudedVolumes.findIndex((v) => v.id === volumeId);
+    if (idx < 0) return { ok: false, error: 'Volume not found.' };
+    const created: ExtrudedVolumeOpening = {
+      ...opening,
+      id: `open-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    };
+    const updated: ExtrudedVolumeData = {
+      ...this.extrudedVolumes[idx],
+      openings: [...this.extrudedVolumes[idx].openings, created],
+    };
+    const test = buildParametricVolumeGeometry(updated, this.measurementConfig);
+    if (!test.ok) return test;
+    test.geometry.dispose();
+
+    const before = this.extrudedVolumes.slice();
+    const after = before.map((v, i) => (i === idx ? updated : v));
+    this.history.execute({
+      label: 'Add Wall Opening',
+      execute: () => {
+        this.extrudedVolumes = after;
+        this.rebuildStudioMeshes();
+      },
+      undo: () => {
+        this.extrudedVolumes = before;
+        this.rebuildStudioMeshes();
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return { ok: true, opening: created };
+  }
+
+  placeRealScaleAsset(
+    definitionId: string,
+    position: Vec3 = [0, 0, 0],
+    rotationYRad = 0,
+  ): AssetInstanceData | null {
+    const def = this.assetDefinitions.find((d) => d.id === definitionId);
+    if (!def) return null;
+    const inst = createAssetInstance(def, this.stage.getActiveGroupId(), position, rotationYRad);
+    const before = this.assetInstances.slice();
+    const after = [...before, inst];
+    this.history.execute({
+      label: `Place ${def.name}`,
+      execute: () => {
+        this.assetInstances = after;
+        this.rebuildStudioMeshes();
+      },
+      undo: () => {
+        this.assetInstances = before;
+        this.rebuildStudioMeshes();
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return inst;
+  }
+
+  unlinkAssetInstanceById(instanceId: string): AssetInstanceData | null {
+    const idx = this.assetInstances.findIndex((i) => i.id === instanceId);
+    if (idx < 0) return null;
+    const res = unlinkAssetInstance(this.assetInstances[idx], this.assetDefinitions);
+    if (!res) return null;
+    const beforeDefs = this.assetDefinitions.slice();
+    const beforeInsts = this.assetInstances.slice();
+    const afterDefs = [...beforeDefs, res.newDefinition];
+    const afterInsts = beforeInsts.map((i, k) => (k === idx ? res.updatedInstance : i));
+    this.history.execute({
+      label: 'Unlink Asset Instance',
+      execute: () => {
+        this.assetDefinitions = afterDefs;
+        this.assetInstances = afterInsts;
+        this.rebuildStudioMeshes();
+      },
+      undo: () => {
+        this.assetDefinitions = beforeDefs;
+        this.assetInstances = beforeInsts;
+        this.rebuildStudioMeshes();
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return res.updatedInstance;
+  }
+
+  // --- R4: Storyboard Shots & Audio Markers ---
+  addStoryboardShot(shot: Omit<StoryboardShotData, 'id'>): StoryboardShotData {
+    const created: StoryboardShotData = {
+      ...shot,
+      id: `shot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+    };
+    const before = this.storyboardShots.slice();
+    const after = [...before, created];
+    this.history.execute({
+      label: `Add Shot ${created.name}`,
+      execute: () => {
+        this.storyboardShots = after;
+      },
+      undo: () => {
+        this.storyboardShots = before;
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return created;
+  }
+
+  reorderStoryboardShots(nextShots: StoryboardShotData[]): void {
+    const before = this.storyboardShots.slice();
+    const after = nextShots.map((s) => ({ ...s }));
+    this.history.execute({
+      label: 'Reorder Storyboard Shots',
+      execute: () => {
+        this.storyboardShots = after;
+      },
+      undo: () => {
+        this.storyboardShots = before;
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  addAudioMarker(frame: number, label: string): AudioMarkerData {
+    const created: AudioMarkerData = {
+      id: `mk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      frame: Math.max(0, Math.trunc(frame)),
+      label: label.trim().slice(0, 80) || `Marker F${frame + 1}`,
+    };
+    const before = this.audioMarkers.slice();
+    const after = [...before, created];
+    this.history.execute({
+      label: 'Add Audio Marker',
+      execute: () => {
+        this.audioMarkers = after;
+      },
+      undo: () => {
+        this.audioMarkers = before;
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return created;
+  }
+
+  private rebuildStudioMeshes(): void {
+    if (!this.studioRoot) return;
+    while (this.studioRoot.children.length > 0) {
+      const child = this.studioRoot.children[0];
+      this.studioRoot.remove(child);
+      if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
+        child.geometry.dispose();
+        const mat = child.material;
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else mat.dispose();
+      }
+    }
+
+    for (const vol of this.extrudedVolumes ?? []) {
+      const built = buildParametricVolumeGeometry(vol, this.measurementConfig);
+      if (!built.ok) continue;
+      const mat = new THREE.MeshStandardMaterial({
+        color: vol.material.color || '#cbd5e1',
+        roughness: 0.72,
+        metalness: 0.05,
+        side: THREE.DoubleSide,
+      });
+      const mesh = new THREE.Mesh(built.geometry, mat);
+      mesh.name = vol.id;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.studioRoot.add(mesh);
+    }
+
+    const defsById = new Map((this.assetDefinitions ?? []).map((d) => [d.id, d]));
+    for (const inst of this.assetInstances ?? []) {
+      if (!inst.visible) continue;
+      const def = defsById.get(inst.definitionId);
+      if (!def) continue;
+      const geo = buildAssetDefinitionGeometry(def, this.measurementConfig);
+      const mat = new THREE.MeshStandardMaterial({
+        color: def.color || '#9a6b43',
+        roughness: 0.65,
+        metalness: 0.05,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.name = inst.id;
+      mesh.position.set(...inst.position);
+      mesh.rotation.set(...inst.rotation);
+      mesh.scale.set(...inst.scale);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.studioRoot.add(mesh);
+    }
+
+    for (const st of this.stencilInstances ?? []) {
+      const def = BUILT_IN_STENCILS.find((s) => s.id === st.stencilId);
+      if (!def) continue;
+      const polys = buildStencilWorldPolylines(st, def, this.measurementConfig);
+      for (const poly of polys) {
+        const pts = poly.map(([x, y, z]) => new THREE.Vector3(x, y, z));
+        const geo = new THREE.BufferGeometry().setFromPoints(pts);
+        const mat = new THREE.LineBasicMaterial({ color: 0x1e293b });
+        const line = new THREE.Line(geo, mat);
+        this.studioRoot.add(line);
+      }
+    }
   }
 
   updateFillTexture(fillId: string, texture: FillTextureConfig | null): boolean {
@@ -5621,6 +6418,59 @@ export class GuratEngine {
     if (Array.isArray(this.referenceSwatches) && this.referenceSwatches.length > 0) {
       project.referenceSwatches = this.referenceSwatches.map((s) => ({ ...s }));
     }
+    if (this.measurementConfig?.calibrated) {
+      project.measurement = {
+        ...this.measurementConfig,
+        referenceOrigin: cloneVec3(this.measurementConfig.referenceOrigin),
+      };
+    }
+    if (Array.isArray(this.dimensionAnnotations) && this.dimensionAnnotations.length > 0) {
+      project.annotations = this.dimensionAnnotations.map((a) => ({
+        ...a,
+        points: a.points.map(cloneVec3),
+        labelOffset: cloneVec3(a.labelOffset),
+      }));
+    }
+    if (
+      this.drawingGuideConfig &&
+      (this.drawingGuideConfig.gridVisible || this.drawingGuideConfig.assistedDrawing)
+    ) {
+      project.drawingGuides = {
+        ...this.drawingGuideConfig,
+        vanishingPoints: this.drawingGuideConfig.vanishingPoints.map(
+          ([x, y]) => [x, y] as [number, number],
+        ),
+      };
+    }
+    if (Array.isArray(this.stencilInstances) && this.stencilInstances.length > 0) {
+      project.stencils = this.stencilInstances.map((s) => ({ ...s, position: cloneVec3(s.position) }));
+    }
+    if (Array.isArray(this.extrudedVolumes) && this.extrudedVolumes.length > 0) {
+      project.volumes = this.extrudedVolumes.map((v) => ({
+        ...v,
+        planeOrigin: cloneVec3(v.planeOrigin),
+        planeNormal: cloneVec3(v.planeNormal),
+        planeTangent: cloneVec3(v.planeTangent),
+        contour: v.contour.map(([u, w]) => [u, w] as [number, number]),
+        openings: v.openings.map((o) => ({ ...o })),
+        material: { ...v.material },
+      }));
+    }
+    if (Array.isArray(this.assetInstances) && this.assetInstances.length > 0) {
+      project.assetDefinitions = (this.assetDefinitions ?? []).map((d) => ({ ...d }));
+      project.assetInstances = this.assetInstances.map((i) => ({
+        ...i,
+        position: cloneVec3(i.position),
+        rotation: cloneVec3(i.rotation),
+        scale: cloneVec3(i.scale),
+      }));
+    }
+    if (Array.isArray(this.storyboardShots) && this.storyboardShots.length > 0) {
+      project.storyboardShots = this.storyboardShots.map((s) => ({ ...s }));
+    }
+    if (Array.isArray(this.audioMarkers) && this.audioMarkers.length > 0) {
+      project.audioMarkers = this.audioMarkers.map((m) => ({ ...m }));
+    }
     return project;
   }
 
@@ -5648,6 +6498,50 @@ export class GuratEngine {
     this.activeEditFillId = null;
     this.referenceSwatches = (project.referenceSwatches ?? []).map((s) => ({ ...s }));
     this.swatchIdSeq = this.referenceSwatches.length + 1;
+    this.traceModeState = null;
+    this.input?.setTraceViewLock?.(false);
+    this.measurementConfig = project.measurement
+      ? { ...project.measurement, referenceOrigin: cloneVec3(project.measurement.referenceOrigin) }
+      : createDefaultMeasurementConfig();
+    this.dimensionAnnotations = (project.annotations ?? []).map((a) => ({
+      ...a,
+      points: a.points.map(cloneVec3),
+      labelOffset: cloneVec3(a.labelOffset),
+    }));
+    this.drawingGuideConfig = project.drawingGuides
+      ? {
+          ...project.drawingGuides,
+          vanishingPoints: project.drawingGuides.vanishingPoints.map(
+            ([x, y]) => [x, y] as [number, number],
+          ),
+        }
+      : createDefaultDrawingGuideConfig();
+    this.stencilInstances = (project.stencils ?? []).map((s) => ({
+      ...s,
+      position: cloneVec3(s.position),
+    }));
+    this.extrudedVolumes = (project.volumes ?? []).map((v) => ({
+      ...v,
+      planeOrigin: cloneVec3(v.planeOrigin),
+      planeNormal: cloneVec3(v.planeNormal),
+      planeTangent: cloneVec3(v.planeTangent),
+      contour: v.contour.map(([u, w]) => [u, w] as [number, number]),
+      openings: v.openings.map((o) => ({ ...o })),
+      material: { ...v.material },
+    }));
+    this.assetDefinitions =
+      project.assetDefinitions && project.assetDefinitions.length > 0
+        ? project.assetDefinitions.map((d) => ({ ...d }))
+        : [...STARTER_ASSET_DEFINITIONS];
+    this.assetInstances = (project.assetInstances ?? []).map((i) => ({
+      ...i,
+      position: cloneVec3(i.position),
+      rotation: cloneVec3(i.rotation),
+      scale: cloneVec3(i.scale),
+    }));
+    this.storyboardShots = (project.storyboardShots ?? []).map((s) => ({ ...s }));
+    this.audioMarkers = (project.audioMarkers ?? []).map((m) => ({ ...m }));
+    this.rebuildStudioMeshes();
     this.clearSelectedLight();
     this.tools.clearClipboard();
     this.tools.clearSelection();

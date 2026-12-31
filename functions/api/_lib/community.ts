@@ -287,6 +287,15 @@ export function validateBrushPayloadJson(
   return { ok: true, serialized };
 }
 
+const FORBIDDEN_PRIVATE_PROJECT_KEYS = new Set([
+  'privateWorkspace',
+  'revisions',
+  'materialCards',
+  'studioPages',
+  'clientNotes',
+  'versions',
+]);
+
 export function validateProjectPayloadJson(
   rawJson: unknown,
   maxBytes: number,
@@ -307,6 +316,23 @@ export function validateProjectPayloadJson(
     return { ok: false, error: 'Artwork project payload must be a JSON object.' };
   }
   const obj = parsed as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (FORBIDDEN_PRIVATE_PROJECT_KEYS.has(key)) {
+      return {
+        ok: false,
+        error: `Private studio field "${key}" is not allowed in public artwork payloads.`,
+      };
+    }
+  }
+  if (
+    obj.schemaVersion !== undefined &&
+    obj.schemaVersion !== 1 &&
+    obj.schemaVersion !== 2 &&
+    obj.schemaVersion !== 3 &&
+    obj.schemaVersion !== 4
+  ) {
+    return { ok: false, error: 'Unsupported .gurat schemaVersion.' };
+  }
   if (!Array.isArray(obj.strokes) && typeof obj.version !== 'number') {
     return { ok: false, error: 'Invalid .gurat project format.' };
   }

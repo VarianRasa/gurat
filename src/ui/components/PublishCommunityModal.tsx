@@ -14,6 +14,10 @@ import { brushRegistry } from '../../engine/brushes/BrushRegistry';
 import type { CustomBrushDefinition } from '../../engine/core/types';
 import { serializeBrushFile } from '../../storage/BrushSerializer';
 import {
+  buildPublicArtworkProjection,
+  type PublicProjectionSummary,
+} from '../../storage/ProjectProjection';
+import {
   CommunityApiError,
   createBlurredPreviewDataUrl,
   publishCommunityArtwork,
@@ -50,6 +54,9 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [artworkThumb, setArtworkThumb] = useState<string | null>(null);
+  const [includeRefGuides, setIncludeRefGuides] = useState(false);
+  const [includeAudioTracks, setIncludeAudioTracks] = useState(false);
+  const [includeHiddenLayers, setIncludeHiddenLayers] = useState(false);
 
   const idPrefix = useId();
 
@@ -77,15 +84,33 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
     [userBrushes, selectedBrushId],
   );
 
-  const hasLockedBrushesInProject = useMemo(() => {
-    if (!open || !engine || kind !== 'artwork') return false;
+  const projectionSummary = useMemo<PublicProjectionSummary | null>(() => {
+    if (!open || !engine || kind !== 'artwork') return null;
     try {
-      const full = engine.getExportableProject({ stripLockedBrushes: false });
-      return (full.customBrushes ?? []).some((b) => b.lockedSource === true);
+      const raw = engine.getExportableProject({ stripLockedBrushes: false });
+      return buildPublicArtworkProjection(raw, {
+        stripLockedBrushes: accessLevel === 'free',
+        includeReferenceGuides: includeRefGuides,
+        includeReferenceSwatches: false,
+        includeAudioTracks,
+        includeHiddenLayers,
+      });
     } catch {
-      return false;
+      return null;
     }
-  }, [open, engine, kind, snapshot.strokeCount]);
+  }, [
+    open,
+    engine,
+    kind,
+    accessLevel,
+    includeRefGuides,
+    includeAudioTracks,
+    includeHiddenLayers,
+    snapshot.strokeCount,
+    snapshot.fillCount,
+  ]);
+
+  const hasLockedBrushesInProject = (projectionSummary?.strippedLockedBrushes ?? 0) > 0;
 
   useEffect(() => {
     if (!open) {
@@ -185,10 +210,22 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
           throw new Error('3D Studio engine is not ready yet.');
         }
 
-        const project = engine.getExportableProject({
+        const rawProject = engine.getExportableProject({
           stripLockedBrushes: accessLevel === 'free',
         });
-        const projectJson = JSON.stringify(project);
+        const projection = buildPublicArtworkProjection(rawProject, {
+          stripLockedBrushes: accessLevel === 'free',
+          includeReferenceGuides: includeRefGuides,
+          includeReferenceSwatches: false,
+          includeAudioTracks,
+          includeHiddenLayers,
+        });
+        if (!projection.withinByteLimit) {
+          throw new Error(
+            `Artwork payload is ${(projection.byteLength / (1024 * 1024)).toFixed(2)} MiB, exceeding the 10 MiB community limit. Exclude reference photos or audio tracks to shrink it.`,
+          );
+        }
+        const projectJson = projection.serializedJson;
         const thumbnailDataUrl =
           artworkThumb ??
           (typeof engine.captureThumbnail === 'function' ? engine.captureThumbnail() : null);
@@ -393,7 +430,48 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
                   </p>
                   <p className="mt-0.5 text-[11.5px] tabular-nums text-[var(--studio-fg-muted)]">
                     {snapshot.strokeCount} stroke{snapshot.strokeCount === 1 ? '' : 's'} ready to export as .gurat
+                    {projectionSummary
+                      ? ` (${(projectionSummary.byteLength / 1024).toFixed(1)} KB / 10 MB)`
+                      : ''}
                   </p>
+                  {projectionSummary ? (
+                    <div className="mt-1.5 flex flex-col gap-1 text-[10.5px] text-[var(--studio-fg-muted)]">
+                      <span>Private revision notes, briefs, and material cards are never published.</span>
+                      <div className="flex flex-wrap gap-2 pt-0.5">
+                        <label className="inline-flex cursor-pointer items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={includeRefGuides}
+                            onChange={(e) => setIncludeRefGuides(e.target.checked)}
+                          />
+                          <span>Include 3D ref photos</span>
+                        </label>
+                        <label className="inline-flex cursor-pointer items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={includeAudioTracks}
+                            onChange={(e) => setIncludeAudioTracks(e.target.checked)}
+                          />
+                          <span>Include audio</span>
+                        </label>
+                        <label className="inline-flex cursor-pointer items-center gap-1">
+                          <input
+                            type="checkbox"
+                            checked={includeHiddenLayers}
+                            onChange={(e) => setIncludeHiddenLayers(e.target.checked)}
+                          />
+                          <span>Include hidden layers</span>
+                        </label>
+                      </div>
+                      {projectionSummary.warnings.length > 0 ? (
+                        <ul className="list-disc pl-4 text-[10px]">
+                          {projectionSummary.warnings.map((w, i) => (
+                            <li key={i}>{w}</li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  ) : null}
                   {accessLevel === 'subscribers' ? (
                     <p className="mt-1 text-[11px] text-[var(--studio-fg-muted)]">
                       A 96px blurred teaser preview will be stored publicly while the crisp image and .gurat stay gated.

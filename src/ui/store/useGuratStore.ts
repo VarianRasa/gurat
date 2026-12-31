@@ -29,6 +29,13 @@ export type StageTab = 'groups' | 'resources' | 'environment';
 export type TransformPadMode = 'joystick' | 'dpad' | 'dial';
 export type Handedness = 'right' | 'left';
 export type SettingsTab = 'workspace' | 'drawing' | 'canvas' | 'shortcuts';
+export type StudioHubTab =
+  | 'measure'
+  | 'guides-pdf'
+  | 'modeling'
+  | 'storyboard'
+  | 'revisions'
+  | 'versions';
 
 const PREFS_STORAGE_KEY = 'gurat-ui-prefs-v1';
 const LIGHT_PRESET_IDS = new Set(['paper-white', 'warm-sketch', 'soft-mist', 'studio-neutral']);
@@ -99,6 +106,8 @@ export interface GuratStoreState {
   timelineOpen: boolean;
   timelineOnionOpen: boolean;
   referenceBoardOpen: boolean;
+  studioHubOpen: boolean;
+  studioHubTab: StudioHubTab;
   layersCanvasId: string | null;
   toastMessage: string | null;
   transformPadMode: TransformPadMode;
@@ -131,6 +140,9 @@ export interface GuratStoreState {
   setTimelineOnionOpen(open: boolean): void;
   setReferenceBoardOpen(open: boolean): void;
   toggleReferenceBoard(): void;
+  setStudioHubOpen(open: boolean): void;
+  setStudioHubTab(tab: StudioHubTab): void;
+  openStudioHub(tab?: StudioHubTab): void;
   setLayersCanvasId(id: string | null): void;
   showToast(msg: string): void;
   clearToast(): void;
@@ -208,6 +220,8 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   timelineOpen: false,
   timelineOnionOpen: false,
   referenceBoardOpen: false,
+  studioHubOpen: false,
+  studioHubTab: 'measure',
   layersCanvasId: null,
   toastMessage: null,
   transformPadMode: 'joystick',
@@ -329,6 +343,22 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
 
   toggleReferenceBoard() {
     set((state) => ({ referenceBoardOpen: !state.referenceBoardOpen }));
+  },
+
+  setStudioHubOpen(studioHubOpen) {
+    set({ studioHubOpen });
+  },
+
+  setStudioHubTab(studioHubTab) {
+    set({ studioHubTab });
+  },
+
+  openStudioHub(tab) {
+    set((state) => ({
+      studioHubOpen: true,
+      studioHubTab: tab ?? state.studioHubTab,
+      openPopover: 'none',
+    }));
   },
 
   toggleBookmarks() {

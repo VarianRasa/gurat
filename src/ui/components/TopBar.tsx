@@ -89,6 +89,7 @@ export function TopBar({
   const toggleBookmarks = useGuratStore((s) => s.toggleBookmarks);
   const toggleTimeline = useGuratStore((s) => s.toggleTimeline);
   const toggleReferenceBoard = useGuratStore((s) => s.toggleReferenceBoard);
+  const openStudioHub = useGuratStore((s) => s.openStudioHub);
   const openSettings = useGuratStore((s) => s.openSettings);
   const currentUser = useGuratStore((s) => s.currentUser);
   const openCommunity = useGuratStore((s) => s.openCommunity);
@@ -836,6 +837,27 @@ export function TopBar({
                   <ImageIcon className="h-4 w-4 shrink-0" strokeWidth={1.7} />
                   <span>Reference &amp; Texture Board</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => openStudioHub('measure')}
+                  aria-label="Daily Studio Hub"
+                  className="studio-chip w-full justify-start gap-2 px-3"
+                >
+                  <Sparkles className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                  <span>Daily Studio Hub (Scale, 3D, Revisions)</span>
+                </button>
+                {snapshot.traceModeActive ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      engine?.exitTraceImageMode();
+                      setOpenPopover('none');
+                    }}
+                    className="studio-chip studio-chip-active w-full justify-start gap-2 px-3"
+                  >
+                    <span>Exit Trace Image Mode</span>
+                  </button>
+                ) : null}
               </div>
 
               <div className="studio-divider-x" aria-hidden="true" />

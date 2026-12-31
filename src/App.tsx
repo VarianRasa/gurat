@@ -54,6 +54,7 @@ import { BottomContextDock } from './ui/components/BottomContextDock';
 import { BookmarksBar } from './ui/components/BookmarksBar';
 import { TimelineBar } from './ui/components/TimelineBar';
 import { ReferenceBoardTray } from './ui/components/ReferenceBoardTray';
+import { StudioWorkspaceModal } from './ui/components/StudioWorkspaceModal';
 import { StageDrawer } from './ui/components/StageDrawer';
 import { CameraCubeWidget } from './ui/components/CameraCubeWidget';
 import { ProjectGalleryModal } from './ui/components/ProjectGalleryModal';
@@ -1702,6 +1703,12 @@ export default function App() {
         }}
       />
       <ReferenceBoardTray />
+      <StudioWorkspaceModal
+        projectStore={projectStoreRef.current}
+        onProjectRestored={(projectId) => {
+          void handleOpenProject(projectId);
+        }}
+      />
       <StageDrawer
         onSaveGuideTemplate={handleSaveGuideTemplate}
         onExportGuideTemplate={handleExportGuideTemplate}

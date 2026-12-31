@@ -117,6 +117,7 @@ export class UniversalInputManager {
   private navigationMode: NavigationMode = 'mouse';
   private touchOrbitMode = false;
   private stylusMode = false;
+  private traceViewLocked = false;
   private spaceHeld = false;
   private externalDragActive = false;
   private attached = false;
@@ -172,6 +173,17 @@ export class UniversalInputManager {
 
   setNavigationMode(mode: NavigationMode): void {
     this.navigationMode = mode;
+  }
+
+  /**
+   * R1.6b: Locks top-down trace view so touch drag routes to pan + zoom instead of tilting/orbiting.
+   */
+  setTraceViewLock(locked: boolean): void {
+    this.traceViewLocked = Boolean(locked);
+  }
+
+  isTraceViewLocked(): boolean {
+    return this.traceViewLocked;
   }
 
   getNavigationMode(): NavigationMode {
@@ -419,7 +431,11 @@ export class UniversalInputManager {
           const dx = touch.x - this.prevCentroid.x;
           const dy = touch.y - this.prevCentroid.y;
           if (dx !== 0 || dy !== 0) {
-            this.callbacks.onOrbit(dx, dy);
+            if (this.traceViewLocked) {
+              this.callbacks.onPan(dx, dy);
+            } else {
+              this.callbacks.onOrbit(dx, dy);
+            }
           }
         }
         this.prevCentroid = { x: touch.x, y: touch.y };
@@ -439,7 +455,7 @@ export class UniversalInputManager {
         const dx = centroid.x - this.prevCentroid.x;
         const dy = centroid.y - this.prevCentroid.y;
         if (dx !== 0 || dy !== 0) {
-          if (this.stylusMode) {
+          if (this.stylusMode || this.traceViewLocked) {
             this.callbacks.onPan(dx, dy);
           } else {
             this.callbacks.onOrbit(dx, dy);

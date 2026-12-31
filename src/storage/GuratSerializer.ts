@@ -2,13 +2,20 @@ import {
   createDefaultMaterial,
   createDefaultProject,
   type AnimationConfig,
+  type AssetDefinitionData,
+  type AssetInstanceData,
+  type AudioMarkerData,
   type CameraBookmark,
   type CameraState,
   type CanvasLayerData,
   type CanvasPlaneData,
   type CustomBrushDefinition,
   type DefaultPlaneMode,
+  type DimensionAnnotationData,
+  type DrawingGuideConfig,
+  type DrawingGuideGridMode,
   type EnvironmentConfig,
+  type ExtrudedVolumeData,
   type FillPolygonData,
   type FillTextureConfig,
   type GroupData,
@@ -18,12 +25,16 @@ import {
   type GuratProject,
   type HingeConfig,
   type MaterialMode,
+  type MeasurementConfig,
+  type MeasurementUnit,
   type MirrorPlaneConfig,
   type PatternType,
   type PrimitiveKind,
   type RadialSymmetryConfig,
   type ReferenceSwatchItem,
   type SceneLightData,
+  type StencilInstanceData,
+  type StoryboardShotData,
   type StrokeData,
   type StrokeMaterialConfig,
   type StrokePoint,
@@ -161,7 +172,7 @@ function roundHinge(h: HingeConfig): HingeConfig {
 }
 
 function roundCanvasLayer(l: CanvasLayerData): CanvasLayerData {
-  return {
+  const out: CanvasLayerData = {
     id: l.id,
     name: l.name,
     visible: Boolean(l.visible),
@@ -169,6 +180,16 @@ function roundCanvasLayer(l: CanvasLayerData): CanvasLayerData {
     opacity: roundOpacity4(l.opacity, 1),
     isReference: Boolean(l.isReference),
   };
+  if (l.blendMode === 'multiply' || l.blendMode === 'screen' || l.blendMode === 'normal') {
+    out.blendMode = l.blendMode;
+  }
+  if (l.alphaLock !== undefined) out.alphaLock = Boolean(l.alphaLock);
+  if (l.clipToBelow !== undefined) out.clipToBelow = Boolean(l.clipToBelow);
+  if (l.maskEnabled !== undefined) out.maskEnabled = Boolean(l.maskEnabled);
+  if (l.layerGroupId !== undefined) out.layerGroupId = l.layerGroupId;
+  if (l.abPairId !== undefined) out.abPairId = l.abPairId;
+  if (l.abSlot === 'A' || l.abSlot === 'B' || l.abSlot === null) out.abSlot = l.abSlot;
+  return out;
 }
 
 function roundCanvasPlane(c: CanvasPlaneData): CanvasPlaneData {
@@ -453,10 +474,25 @@ function roundGuide(g: GuideData): GuideData {
   return out;
 }
 
+function hasV4StudioFields(project: GuratProject): boolean {
+  return Boolean(
+    project.measurement !== undefined ||
+      (project.annotations && project.annotations.length > 0) ||
+      project.drawingGuides !== undefined ||
+      (project.stencils && project.stencils.length > 0) ||
+      (project.volumes && project.volumes.length > 0) ||
+      (project.assetDefinitions && project.assetDefinitions.length > 0) ||
+      (project.assetInstances && project.assetInstances.length > 0) ||
+      (project.storyboardShots && project.storyboardShots.length > 0) ||
+      (project.audioMarkers && project.audioMarkers.length > 0),
+  );
+}
+
 export function serializeGuratProject(project: GuratProject): string {
   const defaults = createDefaultProject(project.id, project.name);
+  const useV4 = hasV4StudioFields(project);
   const compact: GuratProject = {
-    schemaVersion: 3,
+    schemaVersion: useV4 ? 4 : 3,
     app: 'gurat',
     id: project.id,
     name: project.name,
@@ -618,6 +654,137 @@ export function serializeGuratProject(project: GuratProject): string {
     if (cleanSwatches.length > 0) {
       compact.referenceSwatches = cleanSwatches;
     }
+  }
+  if (project.measurement !== undefined) {
+    const m = project.measurement;
+    const validUnit: MeasurementUnit =
+      m.displayUnit === 'mm' || m.displayUnit === 'cm' || m.displayUnit === 'm'
+        ? m.displayUnit
+        : 'm';
+    compact.measurement = {
+      calibrated: Boolean(m.calibrated),
+      metersPerWorldUnit: roundPositive4(m.metersPerWorldUnit, 1),
+      displayUnit: validUnit,
+      referenceOrigin: roundVec3(m.referenceOrigin, [0, 0, 0]),
+      ...(isFiniteNumber(m.secondCheckErrorPct)
+        ? { secondCheckErrorPct: round4(m.secondCheckErrorPct, 0) }
+        : {}),
+    };
+  }
+  if (Array.isArray(project.annotations) && project.annotations.length > 0) {
+    compact.annotations = project.annotations.map((a) => ({
+      id: a.id,
+      kind: a.kind === 'chain' || a.kind === 'area' ? a.kind : 'linear',
+      points: a.points.map((pt) => roundVec3(pt, [0, 0, 0])),
+      canvasId: a.canvasId ?? null,
+      groupId: a.groupId,
+      labelOffset: roundVec3(a.labelOffset, [0, 0, 0]),
+      ...(a.customLabel !== undefined ? { customLabel: a.customLabel.slice(0, 80) } : {}),
+      ...(a.showTotal !== undefined ? { showTotal: Boolean(a.showTotal) } : {}),
+      ...(a.fillId !== undefined ? { fillId: a.fillId } : {}),
+      ...(a.stale !== undefined ? { stale: Boolean(a.stale) } : {}),
+    }));
+  }
+  if (project.drawingGuides !== undefined) {
+    const dg = project.drawingGuides;
+    compact.drawingGuides = {
+      gridVisible: Boolean(dg.gridVisible),
+      assistedDrawing: Boolean(dg.assistedDrawing),
+      gridMode: dg.gridMode,
+      gridSpacing: roundPositive4(dg.gridSpacing, 1),
+      gridRotationDeg: round4(dg.gridRotationDeg, 0),
+      gridColor: dg.gridColor,
+      gridThickness: roundPositive4(dg.gridThickness, 1),
+      horizonY: round4(dg.horizonY, 0),
+      vanishingPoints: (dg.vanishingPoints ?? []).map((vp) => roundVec2(vp, [0, 0])),
+    };
+  }
+  if (Array.isArray(project.stencils) && project.stencils.length > 0) {
+    compact.stencils = project.stencils.map((st) => ({
+      id: st.id,
+      stencilId: st.stencilId,
+      name: st.name.slice(0, 80),
+      position: roundVec3(st.position, [0, 0, 0]),
+      rotation: round4(st.rotation, 0),
+      scale: roundPositive4(st.scale, 1),
+      flipX: Boolean(st.flipX),
+      widthMeters: roundPositive4(st.widthMeters, 1),
+      heightMeters: roundPositive4(st.heightMeters, 1),
+      canvasId: st.canvasId ?? null,
+      groupId: st.groupId,
+    }));
+  }
+  if (Array.isArray(project.volumes) && project.volumes.length > 0) {
+    compact.volumes = project.volumes.map((v) => ({
+      id: v.id,
+      name: v.name.slice(0, 80),
+      groupId: v.groupId,
+      planeOrigin: roundVec3(v.planeOrigin, [0, 0, 0]),
+      planeNormal: roundVec3(v.planeNormal, [0, 1, 0]),
+      planeTangent: roundVec3(v.planeTangent, [1, 0, 0]),
+      contour: v.contour.map((pt) => roundVec2(pt, [0, 0])),
+      heightMeters: roundPositive4(v.heightMeters, 3),
+      wallThicknessMeters: roundNonNegative4(v.wallThicknessMeters, 0.15),
+      offsetDirection: v.offsetDirection === 'outward' ? 'outward' : 'inward',
+      openings: (v.openings ?? []).map((o) => ({
+        id: o.id,
+        faceIndex: Math.max(0, Math.trunc(o.faceIndex)),
+        offsetAlongFace: roundNonNegative4(o.offsetAlongFace, 0),
+        sillHeightMeters: roundNonNegative4(o.sillHeightMeters, 0),
+        widthMeters: roundPositive4(o.widthMeters, 0.9),
+        heightMeters: roundPositive4(o.heightMeters, 2.1),
+      })),
+      material: roundMaterial(v.material),
+    }));
+  }
+  if (Array.isArray(project.assetDefinitions) && project.assetDefinitions.length > 0) {
+    compact.assetDefinitions = project.assetDefinitions.map((d) => ({
+      id: d.id,
+      name: d.name.slice(0, 80),
+      category: d.category,
+      widthMeters: roundPositive4(d.widthMeters, 0.5),
+      depthMeters: roundPositive4(d.depthMeters, 0.5),
+      heightMeters: roundPositive4(d.heightMeters, 0.5),
+      sourceAttribution: d.sourceAttribution.slice(0, 120),
+      license: d.license.slice(0, 80),
+      triangleCount: Math.max(0, Math.trunc(d.triangleCount)),
+      ...(d.primitiveRecipe ? { primitiveRecipe: d.primitiveRecipe } : {}),
+      ...(d.positions ? { positions: d.positions.map((n) => round4(n, 0)) } : {}),
+      ...(d.indices ? { indices: d.indices.map((i) => Math.max(0, Math.trunc(i))) } : {}),
+      ...(d.color ? { color: d.color } : {}),
+    }));
+  }
+  if (Array.isArray(project.assetInstances) && project.assetInstances.length > 0) {
+    compact.assetInstances = project.assetInstances.map((inst) => ({
+      id: inst.id,
+      definitionId: inst.definitionId,
+      name: inst.name.slice(0, 80),
+      groupId: inst.groupId,
+      position: roundVec3(inst.position, [0, 0, 0]),
+      rotation: roundVec3(inst.rotation, [0, 0, 0]),
+      scale: roundVec3(inst.scale, [1, 1, 1]),
+      visible: Boolean(inst.visible),
+    }));
+  }
+  if (Array.isArray(project.storyboardShots) && project.storyboardShots.length > 0) {
+    compact.storyboardShots = project.storyboardShots.map((sh) => ({
+      id: sh.id,
+      name: sh.name.slice(0, 80),
+      bookmarkId: sh.bookmarkId ?? null,
+      startFrame: Math.max(0, Math.trunc(sh.startFrame)),
+      endFrame: Math.max(0, Math.trunc(sh.endFrame)),
+      transition: sh.transition === 'camera-move' ? 'camera-move' : 'cut',
+      ...(sh.notes !== undefined ? { notes: sh.notes.slice(0, 500) } : {}),
+      ...(sh.thumbnailDataUrl !== undefined ? { thumbnailDataUrl: sh.thumbnailDataUrl } : {}),
+    }));
+  }
+  if (Array.isArray(project.audioMarkers) && project.audioMarkers.length > 0) {
+    compact.audioMarkers = project.audioMarkers.map((mk) => ({
+      id: mk.id,
+      frame: Math.max(0, Math.trunc(mk.frame)),
+      label: mk.label.slice(0, 80),
+      ...(mk.color ? { color: mk.color } : {}),
+    }));
   }
   return JSON.stringify(compact);
 }
@@ -835,7 +1002,7 @@ function parseCanvasLayer(
   if (!isNonEmptyString(raw.id)) {
     return `Canvas "${canvasId}" layer at index ${index} is missing a valid "id".`;
   }
-  return {
+  const layer: CanvasLayerData = {
     id: raw.id,
     name: typeof raw.name === 'string' ? raw.name : 'Layer',
     visible: typeof raw.visible === 'boolean' ? raw.visible : true,
@@ -843,6 +1010,22 @@ function parseCanvasLayer(
     opacity: isFiniteNumber(raw.opacity) ? clamp01(raw.opacity, 1) : 1,
     isReference: typeof raw.isReference === 'boolean' ? raw.isReference : false,
   };
+  if (raw.blendMode === 'normal' || raw.blendMode === 'multiply' || raw.blendMode === 'screen') {
+    layer.blendMode = raw.blendMode;
+  }
+  if (typeof raw.alphaLock === 'boolean') layer.alphaLock = raw.alphaLock;
+  if (typeof raw.clipToBelow === 'boolean') layer.clipToBelow = raw.clipToBelow;
+  if (typeof raw.maskEnabled === 'boolean') layer.maskEnabled = raw.maskEnabled;
+  if (typeof raw.layerGroupId === 'string' || raw.layerGroupId === null) {
+    layer.layerGroupId = raw.layerGroupId;
+  }
+  if (typeof raw.abPairId === 'string' || raw.abPairId === null) {
+    layer.abPairId = raw.abPairId;
+  }
+  if (raw.abSlot === 'A' || raw.abSlot === 'B' || raw.abSlot === null) {
+    layer.abSlot = raw.abSlot;
+  }
+  return layer;
 }
 
 function parseCanvas(raw: unknown, index: number): CanvasPlaneData | string {
@@ -1269,10 +1452,15 @@ export function deserializeGuratProject(json: string): DeserializeResult {
   if (parsed.app !== 'gurat') {
     return { ok: false, error: 'Unrecognized project format: expected app "gurat".' };
   }
-  if (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2 && parsed.schemaVersion !== 3) {
+  if (
+    parsed.schemaVersion !== 1 &&
+    parsed.schemaVersion !== 2 &&
+    parsed.schemaVersion !== 3 &&
+    parsed.schemaVersion !== 4
+  ) {
     return {
       ok: false,
-      error: `Unsupported schemaVersion: ${String(parsed.schemaVersion)}. Expected 1, 2, or 3.`,
+      error: `Unsupported schemaVersion: ${String(parsed.schemaVersion)}. Expected 1, 2, 3, or 4.`,
     };
   }
   if (!isNonEmptyString(parsed.id)) {
@@ -1458,8 +1646,242 @@ export function deserializeGuratProject(json: string): DeserializeResult {
       ? hydrateRadialSymmetry(parsed.radialSymmetry)
       : undefined;
 
+  const measurement: MeasurementConfig | undefined = isPlainObject(parsed.measurement)
+    ? {
+        calibrated: Boolean(parsed.measurement.calibrated),
+        metersPerWorldUnit:
+          isFiniteNumber(parsed.measurement.metersPerWorldUnit) &&
+          parsed.measurement.metersPerWorldUnit > 0
+            ? parsed.measurement.metersPerWorldUnit
+            : 1,
+        displayUnit:
+          parsed.measurement.displayUnit === 'mm' ||
+          parsed.measurement.displayUnit === 'cm' ||
+          parsed.measurement.displayUnit === 'm'
+            ? parsed.measurement.displayUnit
+            : 'm',
+        referenceOrigin: parseVec3(parsed.measurement.referenceOrigin) ?? [0, 0, 0],
+        ...(isFiniteNumber(parsed.measurement.secondCheckErrorPct)
+          ? { secondCheckErrorPct: parsed.measurement.secondCheckErrorPct }
+          : {}),
+      }
+    : undefined;
+
+  const annotations: DimensionAnnotationData[] = [];
+  if (Array.isArray(parsed.annotations)) {
+    for (const rawAnn of parsed.annotations) {
+      if (!isPlainObject(rawAnn) || !isNonEmptyString(rawAnn.id) || !Array.isArray(rawAnn.points)) {
+        continue;
+      }
+      const pts: Vec3[] = [];
+      for (const p of rawAnn.points) {
+        const v = parseVec3(p);
+        if (v) pts.push(v);
+      }
+      if (pts.length < 2) continue;
+      annotations.push({
+        id: rawAnn.id,
+        kind: rawAnn.kind === 'chain' || rawAnn.kind === 'area' ? rawAnn.kind : 'linear',
+        points: pts,
+        canvasId: typeof rawAnn.canvasId === 'string' ? rawAnn.canvasId : null,
+        groupId: isNonEmptyString(rawAnn.groupId) ? rawAnn.groupId : activeGroupId,
+        labelOffset: parseVec3(rawAnn.labelOffset) ?? [0, 0, 0],
+        ...(typeof rawAnn.customLabel === 'string' ? { customLabel: rawAnn.customLabel } : {}),
+        ...(typeof rawAnn.showTotal === 'boolean' ? { showTotal: rawAnn.showTotal } : {}),
+        ...(typeof rawAnn.fillId === 'string' ? { fillId: rawAnn.fillId } : {}),
+        ...(typeof rawAnn.stale === 'boolean' ? { stale: rawAnn.stale } : {}),
+      });
+    }
+  }
+
+  const drawingGuides: DrawingGuideConfig | undefined = isPlainObject(parsed.drawingGuides)
+    ? {
+        gridVisible: Boolean(parsed.drawingGuides.gridVisible),
+        assistedDrawing: Boolean(parsed.drawingGuides.assistedDrawing),
+        gridMode: (
+          parsed.drawingGuides.gridMode === 'isometric' ||
+          parsed.drawingGuides.gridMode === 'perspective-1pt' ||
+          parsed.drawingGuides.gridMode === 'perspective-2pt' ||
+          parsed.drawingGuides.gridMode === 'perspective-3pt'
+            ? parsed.drawingGuides.gridMode
+            : 'cartesian'
+        ) as DrawingGuideGridMode,
+        gridSpacing:
+          isFiniteNumber(parsed.drawingGuides.gridSpacing) && parsed.drawingGuides.gridSpacing > 0
+            ? parsed.drawingGuides.gridSpacing
+            : 1,
+        gridRotationDeg: isFiniteNumber(parsed.drawingGuides.gridRotationDeg)
+          ? parsed.drawingGuides.gridRotationDeg
+          : 0,
+        gridColor:
+          typeof parsed.drawingGuides.gridColor === 'string'
+            ? parsed.drawingGuides.gridColor
+            : '#64748b',
+        gridThickness:
+          isFiniteNumber(parsed.drawingGuides.gridThickness) && parsed.drawingGuides.gridThickness > 0
+            ? parsed.drawingGuides.gridThickness
+            : 1,
+        horizonY: isFiniteNumber(parsed.drawingGuides.horizonY) ? parsed.drawingGuides.horizonY : 0,
+        vanishingPoints: Array.isArray(parsed.drawingGuides.vanishingPoints)
+          ? parsed.drawingGuides.vanishingPoints
+              .map((vp) => parseVec2(vp))
+              .filter((v): v is [number, number] => v !== null)
+          : [],
+      }
+    : undefined;
+
+  const stencils: StencilInstanceData[] = [];
+  if (Array.isArray(parsed.stencils)) {
+    for (const rawSt of parsed.stencils) {
+      if (!isPlainObject(rawSt) || !isNonEmptyString(rawSt.id) || !isNonEmptyString(rawSt.stencilId)) {
+        continue;
+      }
+      stencils.push({
+        id: rawSt.id,
+        stencilId: rawSt.stencilId,
+        name: typeof rawSt.name === 'string' ? rawSt.name : rawSt.stencilId,
+        position: parseVec3(rawSt.position) ?? [0, 0, 0],
+        rotation: isFiniteNumber(rawSt.rotation) ? rawSt.rotation : 0,
+        scale: isFiniteNumber(rawSt.scale) && rawSt.scale > 0 ? rawSt.scale : 1,
+        flipX: Boolean(rawSt.flipX),
+        widthMeters: isFiniteNumber(rawSt.widthMeters) && rawSt.widthMeters > 0 ? rawSt.widthMeters : 1,
+        heightMeters: isFiniteNumber(rawSt.heightMeters) && rawSt.heightMeters > 0 ? rawSt.heightMeters : 1,
+        canvasId: typeof rawSt.canvasId === 'string' ? rawSt.canvasId : null,
+        groupId: isNonEmptyString(rawSt.groupId) ? rawSt.groupId : activeGroupId,
+      });
+    }
+  }
+
+  const volumes: ExtrudedVolumeData[] = [];
+  if (Array.isArray(parsed.volumes)) {
+    for (const rawV of parsed.volumes) {
+      if (!isPlainObject(rawV) || !isNonEmptyString(rawV.id) || !Array.isArray(rawV.contour)) {
+        continue;
+      }
+      const contour = parsePoint2List(rawV.contour, `Volume "${rawV.id}" contour`);
+      if (typeof contour === 'string') continue;
+      volumes.push({
+        id: rawV.id,
+        name: typeof rawV.name === 'string' ? rawV.name : 'Volume',
+        groupId: isNonEmptyString(rawV.groupId) ? rawV.groupId : activeGroupId,
+        planeOrigin: parseVec3(rawV.planeOrigin) ?? [0, 0, 0],
+        planeNormal: parseVec3(rawV.planeNormal) ?? [0, 1, 0],
+        planeTangent: parseVec3(rawV.planeTangent) ?? [1, 0, 0],
+        contour,
+        heightMeters: isFiniteNumber(rawV.heightMeters) && rawV.heightMeters > 0 ? rawV.heightMeters : 3,
+        wallThicknessMeters:
+          isFiniteNumber(rawV.wallThicknessMeters) && rawV.wallThicknessMeters >= 0
+            ? rawV.wallThicknessMeters
+            : 0.15,
+        offsetDirection: rawV.offsetDirection === 'outward' ? 'outward' : 'inward',
+        openings: Array.isArray(rawV.openings)
+          ? rawV.openings
+              .filter(isPlainObject)
+              .map((o, idx) => ({
+                id: isNonEmptyString(o.id) ? o.id : `open-${idx}`,
+                faceIndex: isFiniteNumber(o.faceIndex) ? Math.max(0, Math.trunc(o.faceIndex)) : 0,
+                offsetAlongFace: isFiniteNumber(o.offsetAlongFace) ? Math.max(0, o.offsetAlongFace) : 0,
+                sillHeightMeters: isFiniteNumber(o.sillHeightMeters) ? Math.max(0, o.sillHeightMeters) : 0,
+                widthMeters: isFiniteNumber(o.widthMeters) && o.widthMeters > 0 ? o.widthMeters : 0.9,
+                heightMeters: isFiniteNumber(o.heightMeters) && o.heightMeters > 0 ? o.heightMeters : 2.1,
+              }))
+          : [],
+        material: hydrateMaterial(rawV.material),
+      });
+    }
+  }
+
+  const assetDefinitions: AssetDefinitionData[] = [];
+  if (Array.isArray(parsed.assetDefinitions)) {
+    for (const rawD of parsed.assetDefinitions) {
+      if (!isPlainObject(rawD) || !isNonEmptyString(rawD.id)) continue;
+      assetDefinitions.push({
+        id: rawD.id,
+        name: typeof rawD.name === 'string' ? rawD.name : 'Asset',
+        category:
+          rawD.category === 'lighting' ||
+          rawD.category === 'vegetation' ||
+          rawD.category === 'imported'
+            ? rawD.category
+            : 'furniture',
+        widthMeters: isFiniteNumber(rawD.widthMeters) && rawD.widthMeters > 0 ? rawD.widthMeters : 0.5,
+        depthMeters: isFiniteNumber(rawD.depthMeters) && rawD.depthMeters > 0 ? rawD.depthMeters : 0.5,
+        heightMeters: isFiniteNumber(rawD.heightMeters) && rawD.heightMeters > 0 ? rawD.heightMeters : 0.5,
+        sourceAttribution: typeof rawD.sourceAttribution === 'string' ? rawD.sourceAttribution : 'Local',
+        license: typeof rawD.license === 'string' ? rawD.license : 'Original',
+        triangleCount: isFiniteNumber(rawD.triangleCount) ? Math.max(0, Math.trunc(rawD.triangleCount)) : 0,
+        ...(rawD.primitiveRecipe === 'chair' ||
+        rawD.primitiveRecipe === 'table' ||
+        rawD.primitiveRecipe === 'lamp' ||
+        rawD.primitiveRecipe === 'plant' ||
+        rawD.primitiveRecipe === 'bed' ||
+        rawD.primitiveRecipe === 'sofa'
+          ? { primitiveRecipe: rawD.primitiveRecipe }
+          : {}),
+        ...(Array.isArray(rawD.positions) && rawD.positions.every(isFiniteNumber)
+          ? { positions: rawD.positions.slice() }
+          : {}),
+        ...(Array.isArray(rawD.indices) && rawD.indices.every(isFiniteNumber)
+          ? { indices: rawD.indices.map((i) => Math.max(0, Math.trunc(i))) }
+          : {}),
+        ...(typeof rawD.color === 'string' ? { color: rawD.color } : {}),
+      });
+    }
+  }
+
+  const assetInstances: AssetInstanceData[] = [];
+  if (Array.isArray(parsed.assetInstances)) {
+    for (const rawI of parsed.assetInstances) {
+      if (!isPlainObject(rawI) || !isNonEmptyString(rawI.id) || !isNonEmptyString(rawI.definitionId)) {
+        continue;
+      }
+      assetInstances.push({
+        id: rawI.id,
+        definitionId: rawI.definitionId,
+        name: typeof rawI.name === 'string' ? rawI.name : 'Instance',
+        groupId: isNonEmptyString(rawI.groupId) ? rawI.groupId : activeGroupId,
+        position: parseVec3(rawI.position) ?? [0, 0, 0],
+        rotation: parseVec3(rawI.rotation) ?? [0, 0, 0],
+        scale: parseVec3(rawI.scale) ?? [1, 1, 1],
+        visible: typeof rawI.visible === 'boolean' ? rawI.visible : true,
+      });
+    }
+  }
+
+  const storyboardShots: StoryboardShotData[] = [];
+  if (Array.isArray(parsed.storyboardShots)) {
+    for (const rawSh of parsed.storyboardShots) {
+      if (!isPlainObject(rawSh) || !isNonEmptyString(rawSh.id)) continue;
+      storyboardShots.push({
+        id: rawSh.id,
+        name: typeof rawSh.name === 'string' ? rawSh.name : 'Shot',
+        bookmarkId: typeof rawSh.bookmarkId === 'string' ? rawSh.bookmarkId : null,
+        startFrame: isFiniteNumber(rawSh.startFrame) ? Math.max(0, Math.trunc(rawSh.startFrame)) : 0,
+        endFrame: isFiniteNumber(rawSh.endFrame) ? Math.max(0, Math.trunc(rawSh.endFrame)) : 11,
+        transition: rawSh.transition === 'camera-move' ? 'camera-move' : 'cut',
+        ...(typeof rawSh.notes === 'string' ? { notes: rawSh.notes } : {}),
+        ...(typeof rawSh.thumbnailDataUrl === 'string' || rawSh.thumbnailDataUrl === null
+          ? { thumbnailDataUrl: rawSh.thumbnailDataUrl }
+          : {}),
+      });
+    }
+  }
+
+  const audioMarkers: AudioMarkerData[] = [];
+  if (Array.isArray(parsed.audioMarkers)) {
+    for (const rawMk of parsed.audioMarkers) {
+      if (!isPlainObject(rawMk) || !isNonEmptyString(rawMk.id)) continue;
+      audioMarkers.push({
+        id: rawMk.id,
+        frame: isFiniteNumber(rawMk.frame) ? Math.max(0, Math.trunc(rawMk.frame)) : 0,
+        label: typeof rawMk.label === 'string' ? rawMk.label : 'Marker',
+        ...(typeof rawMk.color === 'string' ? { color: rawMk.color } : {}),
+      });
+    }
+  }
+
   const project: GuratProject = {
-    schemaVersion: 3,
+    schemaVersion: parsed.schemaVersion === 4 ? 4 : 3,
     app: 'gurat',
     id: parsed.id,
     name:
@@ -1483,6 +1905,15 @@ export function deserializeGuratProject(json: string): DeserializeResult {
     ...(radialSymmetry ? { radialSymmetry } : {}),
     ...(animation !== undefined ? { animation } : {}),
     ...(referenceSwatches.length > 0 ? { referenceSwatches } : {}),
+    ...(measurement !== undefined ? { measurement } : {}),
+    ...(annotations.length > 0 ? { annotations } : {}),
+    ...(drawingGuides !== undefined ? { drawingGuides } : {}),
+    ...(stencils.length > 0 ? { stencils } : {}),
+    ...(volumes.length > 0 ? { volumes } : {}),
+    ...(assetDefinitions.length > 0 ? { assetDefinitions } : {}),
+    ...(assetInstances.length > 0 ? { assetInstances } : {}),
+    ...(storyboardShots.length > 0 ? { storyboardShots } : {}),
+    ...(audioMarkers.length > 0 ? { audioMarkers } : {}),
     groups,
     guides,
     canvases,

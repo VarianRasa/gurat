@@ -10,7 +10,8 @@ export type StarterTemplateId =
   | 'blank-3d'
   | 'sketchbook-studio'
   | 'isometric-room'
-  | 'shadow-box-stage';
+  | 'shadow-box-stage'
+  | 'cafe-4x6';
 
 export interface StarterTemplateSpec {
   id: StarterTemplateId;
@@ -48,6 +49,13 @@ export const STARTER_TEMPLATES: readonly StarterTemplateSpec[] = Object.freeze([
     subtitle: 'Dark slate diorama with portal window, backdrop, and warm light',
     accentColor: '#e09f3e',
     previewKind: 'shadow-box-stage',
+  }),
+  Object.freeze({
+    id: 'cafe-4x6',
+    name: 'Kedai 4x6 m Study',
+    subtitle: 'Calibrated 4 x 6 m floorplan sheet for architecture, interior & tour',
+    accentColor: '#0ea5e9',
+    previewKind: 'cafe-4x6',
   }),
 ]);
 
@@ -224,6 +232,42 @@ export function createProjectFromTemplate(
           castGroundPool: true,
         },
       ];
+      return project;
+    }
+
+    case 'cafe-4x6': {
+      project.defaultPlaneMode = 'ground';
+      project.environment = {
+        ...project.environment,
+        presetId: 'paper-white',
+        backgroundColor: '#f8fafc',
+        surfaceTexture: 'blueprint',
+        paperGrainEnabled: true,
+        paperGrainIntensity: 0.12,
+      };
+      project.measurement = {
+        calibrated: true,
+        metersPerWorldUnit: 0.5,
+        displayUnit: 'm',
+        referenceOrigin: [0, 0, 0],
+      };
+      const floorPlan = makeWallCanvas({
+        id: 'canvas-floor-4x6',
+        name: 'Denah 4x6 m',
+        position: [0, 0, 0],
+        rotation: [-Math.PI / 2, 0, 0],
+        width: 8,
+        height: 12,
+      });
+      project.canvases = [floorPlan];
+      project.activeCanvasId = floorPlan.id;
+      project.camera = {
+        target: [0, 0, 0],
+        azimuth: 0,
+        polar: 0.08,
+        distance: 15,
+        fov: project.camera.fov,
+      };
       return project;
     }
   }
