@@ -19,6 +19,10 @@ export type BrushCursorShape =
   | 'spray-halo'
   | 'chalk-grain'
   | 'wash-ring'
+  | 'hull-diamond'
+  | 'braid-helix'
+  | 'harmony-web'
+  | 'molding-profile'
   | 'eraser-circle'
   | 'liquify-ring';
 
@@ -157,6 +161,47 @@ export function resolveBrushCursorSpec({
       shape: 'bevel-bar',
       sizePx: clamp(basePx * 1.1, 18, MAX_CURSOR_PX),
       angleDeg: preset.nibAngle ?? -28,
+      bristleCount: 1,
+    };
+  }
+
+  // 4b. Mega Brush Hybrid builders
+  if (preset.builder === 'hull-sculpt') {
+    return {
+      visibleForTool: true,
+      shape: 'hull-diamond',
+      sizePx: clamp(basePx * 1.18, 18, MAX_CURSOR_PX),
+      angleDeg: 0,
+      bristleCount: 1,
+    };
+  }
+
+  if (preset.builder === 'twisted-braid') {
+    return {
+      visibleForTool: true,
+      shape: 'braid-helix',
+      sizePx: clamp(basePx * 1.2, 18, MAX_CURSOR_PX),
+      angleDeg: 0,
+      bristleCount: 1,
+    };
+  }
+
+  if (preset.builder === 'harmony-web') {
+    return {
+      visibleForTool: true,
+      shape: 'harmony-web',
+      sizePx: clamp(basePx * 1.22, 20, MAX_CURSOR_PX),
+      angleDeg: 0,
+      bristleCount: 1,
+    };
+  }
+
+  if (preset.builder === 'architectural-extrude') {
+    return {
+      visibleForTool: true,
+      shape: 'molding-profile',
+      sizePx: clamp(basePx * 1.15, 18, MAX_CURSOR_PX),
+      angleDeg: 0,
       bristleCount: 1,
     };
   }
@@ -397,6 +442,61 @@ function renderCursorShapePaths(
         <g strokeWidth={sw} strokeOpacity={strokeOpacity}>
           <circle cx="50" cy="50" r="43" />
           <circle cx="50" cy="50" r="30" strokeDasharray="5 5" strokeOpacity={isHalo ? 0.6 : 0.55} />
+        </g>
+      );
+
+    case 'hull-diamond':
+      return (
+        <g strokeWidth={sw} strokeOpacity={strokeOpacity}>
+          <polygon points="50,8 84,30 84,70 50,92 16,70 16,30" />
+          <polygon points="50,24 68,50 50,76 32,50" strokeOpacity={isHalo ? 0.65 : 0.6} />
+          <line x1="50" y1="8" x2="50" y2="24" strokeOpacity={isHalo ? 0.55 : 0.5} />
+          <line x1="50" y1="76" x2="50" y2="92" strokeOpacity={isHalo ? 0.55 : 0.5} />
+          <line x1="16" y1="30" x2="32" y2="50" strokeOpacity={isHalo ? 0.55 : 0.5} />
+          <line x1="84" y1="30" x2="68" y2="50" strokeOpacity={isHalo ? 0.55 : 0.5} />
+        </g>
+      );
+
+    case 'braid-helix':
+      return (
+        <g strokeWidth={sw} strokeOpacity={strokeOpacity}>
+          <path d="M10,50 C22,20 38,20 50,50 C62,80 78,80 90,50" />
+          <path d="M10,50 C22,80 38,80 50,50 C62,20 78,20 90,50" strokeDasharray="10 4" />
+          <ellipse
+            cx="50"
+            cy="50"
+            rx="42"
+            ry="26"
+            strokeOpacity={isHalo ? 0.38 : 0.32}
+            strokeDasharray="4 5"
+          />
+        </g>
+      );
+
+    case 'harmony-web':
+      return (
+        <g strokeWidth={sw} strokeOpacity={strokeOpacity}>
+          <circle cx="50" cy="50" r="22" />
+          <circle cx="50" cy="50" r="44" strokeDasharray="4 5" strokeOpacity={isHalo ? 0.65 : 0.55} />
+          <line x1="50" y1="6" x2="50" y2="28" strokeOpacity={isHalo ? 0.6 : 0.55} />
+          <line x1="50" y1="72" x2="50" y2="94" strokeOpacity={isHalo ? 0.6 : 0.55} />
+          <line x1="6" y1="50" x2="28" y2="50" strokeOpacity={isHalo ? 0.6 : 0.55} />
+          <line x1="72" y1="50" x2="94" y2="50" strokeOpacity={isHalo ? 0.6 : 0.55} />
+          <line x1="19" y1="19" x2="34" y2="34" strokeOpacity={isHalo ? 0.52 : 0.45} />
+          <line x1="81" y1="19" x2="66" y2="34" strokeOpacity={isHalo ? 0.52 : 0.45} />
+          <line x1="19" y1="81" x2="34" y2="66" strokeOpacity={isHalo ? 0.52 : 0.45} />
+          <line x1="81" y1="81" x2="66" y2="66" strokeOpacity={isHalo ? 0.52 : 0.45} />
+          <line x1="20" y1="30" x2="72" y2="20" strokeOpacity={isHalo ? 0.42 : 0.35} />
+          <line x1="28" y1="80" x2="80" y2="70" strokeOpacity={isHalo ? 0.42 : 0.35} />
+        </g>
+      );
+
+    case 'molding-profile':
+      return (
+        <g strokeWidth={sw} strokeOpacity={strokeOpacity}>
+          <path d="M12,80 L88,80 L88,68 L74,68 L74,54 L60,54 L60,38 L44,38 L44,24 L12,24 Z" />
+          <line x1="12" y1="54" x2="60" y2="54" strokeOpacity={isHalo ? 0.5 : 0.45} />
+          <line x1="12" y1="68" x2="74" y2="68" strokeOpacity={isHalo ? 0.5 : 0.45} />
         </g>
       );
 
@@ -669,6 +769,8 @@ export function BrushCursorOverlay({
 
   const primaryStroke = theme === 'dark' ? '#f4f5f7' : '#111318';
   const haloStroke = theme === 'dark' ? '#111318' : '#ffffff';
+  const activeShaderFx = activePreset.shaderFx ?? 'none';
+  const hasAnimatedShader = activeShaderFx !== 'none' && snapshot.activeTool === 'draw';
   const boxSize = Math.round(spec.sizePx);
   const half = boxSize / 2;
 
@@ -679,6 +781,7 @@ export function BrushCursorOverlay({
       data-cursor-shape={spec.shape}
       data-cursor-size={boxSize}
       data-pointer-type={pointerType}
+      data-shader-fx={activeShaderFx}
       aria-hidden="true"
       className="pointer-events-none absolute left-0 top-0 z-10 will-change-transform"
       style={{
@@ -700,6 +803,28 @@ export function BrushCursorOverlay({
           overflow: 'visible',
         }}
       >
+        {hasAnimatedShader ? (
+          <g data-testid="brush-cursor-shader-ring" className="animate-pulse">
+            <circle
+              cx="50"
+              cy="50"
+              r="52"
+              stroke={haloStroke}
+              strokeWidth={3.4}
+              strokeDasharray="10 6"
+              strokeOpacity={0.75}
+            />
+            <circle
+              cx="50"
+              cy="50"
+              r="52"
+              stroke="var(--studio-accent)"
+              strokeWidth={1.75}
+              strokeDasharray="10 6"
+              strokeOpacity={0.95}
+            />
+          </g>
+        ) : null}
         {/* Outer contrasting halo so cursor stays visible on both light & dark strokes */}
         <g stroke={haloStroke}>
           {renderCursorShapePaths(spec.shape, spec.angleDeg, spec.bristleCount, true)}

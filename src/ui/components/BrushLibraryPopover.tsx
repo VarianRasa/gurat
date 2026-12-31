@@ -8,6 +8,7 @@ import {
   PenLine,
   Plus,
   Search,
+  Sparkles,
   Star,
   Trash2,
   Upload,
@@ -52,7 +53,12 @@ type BuilderFilterId =
   | 'bevel-ribbon'
   | 'chain-stamp'
   | 'volumetric-cluster'
-  | 'scatter';
+  | 'scatter'
+  | 'hull-sculpt'
+  | 'twisted-braid'
+  | 'harmony-web'
+  | 'architectural-extrude'
+  | 'animated';
 
 const PAGE_SIZE = 48;
 
@@ -75,11 +81,143 @@ const BUILDER_FILTERS: ReadonlyArray<{ id: BuilderFilterId; label: string }> = [
   { id: 'chain-stamp', label: 'Chain' },
   { id: 'volumetric-cluster', label: 'Cluster' },
   { id: 'scatter', label: 'Scatter' },
+  { id: 'hull-sculpt', label: 'Hull' },
+  { id: 'twisted-braid', label: 'Braid' },
+  { id: 'harmony-web', label: 'Web' },
+  { id: 'architectural-extrude', label: 'Molding' },
+  { id: 'animated', label: 'Animated' },
 ];
 
 function BrushStrokePreview({ preset }: { preset: BrushPreset }) {
   const isGlow = preset.defaultMaterialMode === 'glow';
+  const isAnimatedFx = Boolean(preset.shaderFx && preset.shaderFx !== 'none');
   const strokeOpacity = Math.max(0.45, Math.min(1, preset.defaultOpacity));
+
+  const renderAnimatedGlow = () =>
+    isAnimatedFx ? (
+      <path
+        d="M 8 18 C 22 7, 38 21, 52 11 C 62 6, 68 14, 73 11"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={7.8}
+        strokeLinecap="round"
+        opacity={0.22}
+        className="animate-pulse"
+      />
+    ) : null;
+
+  if (preset.builder === 'hull-sculpt') {
+    return (
+      <svg viewBox="0 0 80 28" className="h-7 w-[64px] shrink-0" aria-hidden="true">
+        {renderAnimatedGlow()}
+        <polygon
+          points="8,18 22,8 40,17 58,7 72,13 58,20 40,24 22,19"
+          fill="currentColor"
+          opacity={strokeOpacity * 0.35}
+        />
+        <polyline
+          points="8,18 22,8 40,17 58,7 72,13"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.6}
+          strokeLinejoin="miter"
+          opacity={strokeOpacity}
+        />
+        <polyline
+          points="8,18 22,19 40,24 58,20 72,13"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.2}
+          strokeLinejoin="miter"
+          opacity={strokeOpacity * 0.72}
+        />
+        <line x1="22" y1="8" x2="22" y2="19" stroke="currentColor" strokeWidth={1.1} opacity={strokeOpacity * 0.55} />
+        <line x1="40" y1="17" x2="40" y2="24" stroke="currentColor" strokeWidth={1.1} opacity={strokeOpacity * 0.55} />
+        <line x1="58" y1="7" x2="58" y2="20" stroke="currentColor" strokeWidth={1.1} opacity={strokeOpacity * 0.55} />
+      </svg>
+    );
+  }
+
+  if (preset.builder === 'twisted-braid') {
+    return (
+      <svg viewBox="0 0 80 28" className="h-7 w-[64px] shrink-0" aria-hidden="true">
+        {renderAnimatedGlow()}
+        <path
+          d="M 8 14 C 18 5, 28 23, 38 14 C 48 5, 58 23, 72 14"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={2.2}
+          strokeLinecap="round"
+          opacity={strokeOpacity}
+        />
+        <path
+          d="M 8 14 C 18 23, 28 5, 38 14 C 48 23, 58 5, 72 14"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={2.0}
+          strokeLinecap="round"
+          opacity={strokeOpacity * 0.62}
+        />
+      </svg>
+    );
+  }
+
+  if (preset.builder === 'harmony-web') {
+    return (
+      <svg viewBox="0 0 80 28" className="h-7 w-[64px] shrink-0" aria-hidden="true">
+        {renderAnimatedGlow()}
+        <path
+          d="M 8 18 C 22 7, 38 22, 54 11 C 63 6, 68 14, 73 11"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.8}
+          strokeLinecap="round"
+          opacity={strokeOpacity}
+        />
+        <path
+          d="M 12 16 L 28 11 M 18 13 L 36 17 M 26 11 L 46 15 M 34 17 L 52 10 M 44 16 L 62 10 M 50 11 L 68 14"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={0.95}
+          strokeLinecap="round"
+          opacity={strokeOpacity * 0.55}
+        />
+      </svg>
+    );
+  }
+
+  if (preset.builder === 'architectural-extrude') {
+    return (
+      <svg viewBox="0 0 80 28" className="h-7 w-[64px] shrink-0" aria-hidden="true">
+        {renderAnimatedGlow()}
+        <path
+          d="M 8 20 L 24 12 L 56 12 L 72 9"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={2.6}
+          strokeLinecap="square"
+          strokeLinejoin="miter"
+          opacity={strokeOpacity}
+        />
+        <path
+          d="M 8 23 L 24 15 L 56 15 L 72 12"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.3}
+          strokeLinecap="square"
+          opacity={strokeOpacity * 0.58}
+        />
+        <path
+          d="M 8 16.5 L 24 8.5 L 56 8.5 L 72 5.5"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth={1.3}
+          strokeLinecap="square"
+          opacity={strokeOpacity * 0.42}
+        />
+      </svg>
+    );
+  }
 
   if (preset.builder === 'scatter') {
     const isLeaf = preset.grainTextureId === 'leaf';
@@ -95,6 +233,7 @@ function BrushStrokePreview({ preset }: { preset: BrushPreset }) {
     ];
     return (
       <svg viewBox="0 0 80 28" className="h-7 w-[64px] shrink-0" aria-hidden="true">
+        {renderAnimatedGlow()}
         {isLeaf
           ? dots.map(([x, y, s], i) => (
               <ellipse
@@ -152,6 +291,7 @@ function BrushStrokePreview({ preset }: { preset: BrushPreset }) {
     const links = [14, 26, 38, 50, 62];
     return (
       <svg viewBox="0 0 80 28" className="h-7 w-[64px] shrink-0" aria-hidden="true">
+        {renderAnimatedGlow()}
         {links.map((x, i) => (
           <ellipse
             key={x}
@@ -180,6 +320,7 @@ function BrushStrokePreview({ preset }: { preset: BrushPreset }) {
     ];
     return (
       <svg viewBox="0 0 80 28" className="h-7 w-[64px] shrink-0" aria-hidden="true">
+        {renderAnimatedGlow()}
         {puffs.map(([cx, cy, r], i) => (
           <circle
             key={i}
@@ -198,6 +339,7 @@ function BrushStrokePreview({ preset }: { preset: BrushPreset }) {
     const offsets = [-4.2, -1.6, 1.2, 4.0];
     return (
       <svg viewBox="0 0 80 28" className="h-7 w-[64px] shrink-0" aria-hidden="true">
+        {renderAnimatedGlow()}
         {offsets.map((off, i) => (
           <path
             key={i}
@@ -216,6 +358,7 @@ function BrushStrokePreview({ preset }: { preset: BrushPreset }) {
   if (preset.builder === 'bevel-ribbon') {
     return (
       <svg viewBox="0 0 80 28" className="h-7 w-[64px] shrink-0" aria-hidden="true">
+        {renderAnimatedGlow()}
         <path
           d="M 8 20 C 22 9, 38 21, 52 12 C 61 7, 67 13, 73 11"
           fill="none"
@@ -244,6 +387,7 @@ function BrushStrokePreview({ preset }: { preset: BrushPreset }) {
       : 'M 8 18 C 22 9, 38 20, 52 12 C 61 8, 67 11, 73 13 C 67 13, 61 11, 52 16 C 38 24, 22 14, 8 18 Z';
     return (
       <svg viewBox="0 0 80 28" className="h-7 w-[64px] shrink-0" aria-hidden="true">
+        {renderAnimatedGlow()}
         <path d={d} fill="currentColor" opacity={strokeOpacity} />
       </svg>
     );
@@ -264,6 +408,7 @@ function BrushStrokePreview({ preset }: { preset: BrushPreset }) {
       preset.grainTextureId === 'fur';
     return (
       <svg viewBox="0 0 80 28" className="h-7 w-[64px] shrink-0" aria-hidden="true">
+        {renderAnimatedGlow()}
         <path
           d="M 8 19 C 22 7, 37 21, 52 11 C 61 6, 68 14, 73 11"
           fill="none"
@@ -295,6 +440,7 @@ function BrushStrokePreview({ preset }: { preset: BrushPreset }) {
   const baseWidth = Math.max(1.8, Math.min(7.8, preset.defaultSize * 78));
   return (
     <svg viewBox="0 0 80 28" className="h-7 w-[64px] shrink-0" aria-hidden="true">
+      {renderAnimatedGlow()}
       {isGlow ? (
         <path
           d="M 9 19 C 23 6, 38 22, 52 11 C 61 6, 68 14, 73 11"
@@ -494,6 +640,11 @@ export function BrushLibraryPopover({
           return true;
         });
       }
+      if (builderFilter === 'animated') {
+        return brushRegistry
+          .searchBrushes(baseOpts)
+          .filter((item) => Boolean(item.shaderFx && item.shaderFx !== 'none'));
+      }
       return brushRegistry.searchBrushes({ ...baseOpts, builder: builderFilter });
     };
 
@@ -502,6 +653,8 @@ export function BrushLibraryPopover({
       return userBrushes.filter((preset) => {
         if (builderFilter === 'flat') {
           if (preset.builder !== 'ribbon' && preset.builder !== 'textured-ribbon') return false;
+        } else if (builderFilter === 'animated') {
+          if (!preset.shaderFx || preset.shaderFx === 'none') return false;
         } else if (builderFilter !== 'all' && preset.builder !== builderFilter) {
           return false;
         }
@@ -745,6 +898,7 @@ export function BrushLibraryPopover({
     const isUserCustom = customBrushIds.has(preset.id);
     const isFavorite = favoriteIds.has(preset.id);
     const geometryTag = getBrushGeometryTag(preset);
+    const hasAnimatedFx = Boolean(preset.shaderFx && preset.shaderFx !== 'none');
     const packLabel = preset.packId ? packMetaMap.get(preset.packId)?.name : undefined;
 
     return (
@@ -780,6 +934,18 @@ export function BrushLibraryPopover({
                 >
                   {geometryTag}
                 </span>
+                {hasAnimatedFx ? (
+                  <span
+                    className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none ${
+                      active
+                        ? 'bg-[var(--studio-active-fg)]/18 text-[var(--studio-active-fg)]'
+                        : 'bg-[var(--studio-hover)] text-[var(--studio-fg)]'
+                    }`}
+                  >
+                    <Sparkles className="h-2.5 w-2.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+                    <span>Animated</span>
+                  </span>
+                ) : null}
                 {includePackBadge && packLabel ? (
                   <span
                     className={`max-w-[140px] truncate rounded-full px-1.5 py-0.5 text-[10px] leading-none ${
@@ -905,7 +1071,7 @@ export function BrushLibraryPopover({
           <div className="flex items-center gap-2">
             <h2 className="text-[13px] font-semibold tracking-tight">Brushes</h2>
             <span className="inline-flex items-center rounded-full bg-[var(--studio-surface-subtle)] px-2 py-0.5 text-[10.5px] font-medium tabular-nums text-[var(--studio-fg-muted)]">
-              {BRUSH_PRESETS.length >= 640 ? `${BRUSH_PRESETS.length}+` : totalBrushCount}
+              {BRUSH_PRESETS.length >= 1280 ? `${BRUSH_PRESETS.length}+` : totalBrushCount}
             </span>
           </div>
           <p className="truncate text-[11px] text-[var(--studio-fg-muted)]">
@@ -938,7 +1104,7 @@ export function BrushLibraryPopover({
               value={searchQuery}
               onChange={(e) => handleSearchChange(e.target.value)}
               aria-label="Search brushes"
-              placeholder="Search 640+ brushes, pencil, pen, ink..."
+              placeholder="Search 1,280+ brushes, pencil, fire, braid..."
               className="min-h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] pl-8 pr-10 text-[12px] text-[var(--studio-fg)] placeholder:text-[var(--studio-fg-muted)] focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)]"
             />
             {isSearching ? (
@@ -1071,9 +1237,9 @@ export function BrushLibraryPopover({
         })}
       </div>
 
-      {/* Two-Pane Studio Body: Left Brush Type Categories (20 Packs) + Right Brush List */}
+      {/* Two-Pane Studio Body: Left Brush Type Categories (32 Packs) + Right Brush List */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-[var(--studio-divider)] sm:flex-row">
-        {/* 20 Studio Brush Type Categories (Horizontal scroll strip on mobile, Vertical Sidebar on sm+) */}
+        {/* 32 Studio Brush Type Categories (Horizontal scroll strip on mobile, Vertical Sidebar on sm+) */}
         <div
           role="group"
           aria-label="Brush packs"

@@ -22,13 +22,19 @@ import {
 } from 'lucide-react';
 import { brushRegistry } from '../../engine/brushes/BrushRegistry';
 import {
+  BRUSH_SHADER_FX_IDS,
   GRAIN_TEXTURE_IDS,
+  HULL_STYLES,
   MAX_CUSTOM_TIP_DATA_URL_LENGTH,
+  MOLDING_PROFILES,
   type BrushGeometryKind,
   type BrushPreset,
+  type BrushShaderFx,
   type CustomBrushDefinition,
   type GrainTextureId,
+  type HullStyle,
   type MaterialMode,
+  type MoldingProfile,
   type TubeProfile,
 } from '../../engine/core/types';
 import {
@@ -58,7 +64,11 @@ type GeometryProfileId =
   | 'bevel-ribbon'
   | 'chain-stamp'
   | 'volumetric-cluster'
-  | 'scatter';
+  | 'scatter'
+  | 'hull-sculpt'
+  | 'twisted-braid'
+  | 'harmony-web'
+  | 'architectural-extrude';
 
 interface GeometryProfileOption {
   id: GeometryProfileId;
@@ -118,7 +128,39 @@ const GEOMETRY_PROFILES: readonly GeometryProfileOption[] = [
   { id: 'chain-stamp', label: 'Chain Stamp', builder: 'chain-stamp' },
   { id: 'volumetric-cluster', label: 'Volumetric Cluster', builder: 'volumetric-cluster' },
   { id: 'scatter', label: 'Scatter', builder: 'scatter' },
+  { id: 'hull-sculpt', label: '3D Hull Sculpt', builder: 'hull-sculpt' },
+  { id: 'twisted-braid', label: 'Twisted Braid', builder: 'twisted-braid' },
+  { id: 'harmony-web', label: 'Harmony Web', builder: 'harmony-web' },
+  { id: 'architectural-extrude', label: 'Arch Molding', builder: 'architectural-extrude' },
 ];
+
+const HULL_STYLE_LABELS: Readonly<Record<HullStyle, string>> = {
+  faceted: 'Faceted',
+  diamond: 'Diamond',
+  smooth: 'Smooth',
+  'ribbon-hull': 'Ribbon Hull',
+};
+
+const MOLDING_PROFILE_LABELS: Readonly<Record<MoldingProfile, string>> = {
+  cornice: 'Cornice',
+  'i-beam': 'I-Beam',
+  arch: 'Arch',
+  'pipe-flange': 'Pipe Flange',
+  'stair-step': 'Stair Step',
+  chevron: 'Chevron',
+};
+
+const SHADER_FX_LABELS: Readonly<Record<BrushShaderFx, string>> = {
+  none: 'None',
+  fire: 'Fire',
+  electricity: 'Electricity',
+  plasma: 'Plasma',
+  comet: 'Comet',
+  'rainbow-wave': 'Rainbow Wave',
+  shimmer: 'Shimmer',
+  'pulse-glow': 'Pulse Glow',
+  'water-flow': 'Water Flow',
+};
 
 const MATERIAL_MODES: ReadonlyArray<{ id: MaterialMode; label: string }> = [
   { id: 'shaded', label: 'Shaded' },
@@ -223,6 +265,14 @@ export function getBrushGeometryTag(preset: Pick<BrushPreset, 'builder'>): strin
       return 'Chain';
     case 'volumetric-cluster':
       return 'Cluster';
+    case 'hull-sculpt':
+      return 'Hull';
+    case 'twisted-braid':
+      return 'Braid';
+    case 'harmony-web':
+      return 'Web';
+    case 'architectural-extrude':
+      return 'Molding';
     case 'ribbon':
     case 'textured-ribbon':
     default:
@@ -364,10 +414,13 @@ function resolveProfileId(brush: Pick<BrushPreset, 'builder' | 'tubeProfile'>): 
     case 'volumetric-cluster':
       return 'volumetric-cluster';
     case 'hull-sculpt':
+      return 'hull-sculpt';
     case 'twisted-braid':
+      return 'twisted-braid';
     case 'harmony-web':
+      return 'harmony-web';
     case 'architectural-extrude':
-      return 'flat-ribbon';
+      return 'architectural-extrude';
     case 'tube':
       switch (brush.tubeProfile) {
         case 'oval':
@@ -705,7 +758,7 @@ function renderScratchPad(
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  const isGlow = brush.defaultMaterialMode === 'glow';
+  const isGlow = brush.defaultMaterialMode === 'glow' || Boolean(brush.shaderFx && brush.shaderFx !== 'none');
   const useDarkSurface = isDarkTheme || isGlow;
   ctx.fillStyle = useDarkSurface ? '#13161d' : '#f8f9fb';
   ctx.fillRect(0, 0, width, height);
@@ -994,6 +1047,166 @@ function renderScratchPad(
           ctx.beginPath();
           ctx.moveTo(a.x + nx * offsetScale * sizeFactor, a.y + ny * offsetScale * sizeFactor);
           ctx.lineTo(b.x + nx * offsetScale * sizeFactor, b.y + ny * offsetScale * sizeFactor);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (brush.builder === 'hull-sculpt') {
+      const style = brush.hullStyle ?? 'faceted';
+      ctx.lineJoin = style === 'smooth' ? 'round' : 'miter';
+      ctx.lineCap = style === 'smooth' ? 'round' : 'butt';
+      for (let i = 1; i < points.length; i++) {
+        const a = points[i - 1];
+        const b = points[i];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 0.01) continue;
+        const nx = -dy / len;
+        const ny = dx / len;
+        const t = i / Math.max(1, points.length - 1);
+        const pressure = (a.pressure + b.pressure) * 0.5;
+        const taper = computeTaper(t, brush.taperStart, brush.taperEnd);
+        const halfW = Math.max(2, basePx * 0.5 * (1 - pSize + pSize * pressure) * taper * (style === 'ribbon-hull' ? 1.15 : 0.92));
+        const alpha = Math.max(0.12, Math.min(1, brush.defaultOpacity * (1 - pOpacity + pOpacity * pressure)));
+        const color = sampleStrokeColor(baseHsl, endHsl, baseHex, t, i + strokeIndex * 149, hueJitter, satJitter, lightJitter);
+        ctx.fillStyle = color;
+        ctx.globalAlpha = alpha * (i % 2 === 0 ? 0.95 : 0.72);
+        ctx.beginPath();
+        ctx.moveTo(a.x + nx * halfW, a.y + ny * halfW);
+        ctx.lineTo(b.x + nx * halfW * (style === 'diamond' ? 0.85 : 1), b.y + ny * halfW * (style === 'diamond' ? 0.85 : 1));
+        ctx.lineTo(b.x - nx * halfW, b.y - ny * halfW);
+        ctx.lineTo(a.x - nx * halfW, a.y - ny * halfW);
+        ctx.closePath();
+        ctx.fill();
+        if (style !== 'smooth') {
+          ctx.strokeStyle = highlightColor;
+          ctx.lineWidth = 1;
+          ctx.globalAlpha = alpha * 0.55;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (brush.builder === 'twisted-braid') {
+      const strands = Math.round(Math.max(2, Math.min(4, brush.braidStrands ?? 3)));
+      const twistRate = Math.max(0.5, Math.min(6.0, brush.braidTwistRate ?? 2.2));
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (let s = 0; s < strands; s++) {
+        const phase = (s / strands) * Math.PI * 2;
+        for (let i = 1; i < points.length; i++) {
+          const a = points[i - 1];
+          const b = points[i];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const len = Math.hypot(dx, dy);
+          if (len < 0.01) continue;
+          const nx = -dy / len;
+          const ny = dx / len;
+          const t0 = (i - 1) / Math.max(1, points.length - 1);
+          const t1 = i / Math.max(1, points.length - 1);
+          const amp = basePx * 0.36;
+          const off0 = Math.sin(t0 * Math.PI * 2 * twistRate + phase) * amp;
+          const off1 = Math.sin(t1 * Math.PI * 2 * twistRate + phase) * amp;
+          const pressure = (a.pressure + b.pressure) * 0.5;
+          const taper = computeTaper(t1, brush.taperStart, brush.taperEnd);
+          const alpha = Math.max(0.12, Math.min(1, brush.defaultOpacity * (1 - pOpacity + pOpacity * pressure)));
+          const color = sampleStrokeColor(baseHsl, endHsl, baseHex, t1, s * 97 + i + strokeIndex * 73, hueJitter, satJitter, lightJitter);
+          ctx.strokeStyle = color;
+          ctx.globalAlpha = alpha * (0.65 + 0.35 * ((Math.cos(t1 * Math.PI * 2 * twistRate + phase) + 1) * 0.5));
+          ctx.lineWidth = Math.max(1.2, (basePx / Math.max(2.2, strands * 0.9)) * (1 - pSize + pSize * pressure) * taper);
+          ctx.beginPath();
+          ctx.moveTo(a.x + nx * off0, a.y + ny * off0);
+          ctx.lineTo(b.x + nx * off1, b.y + ny * off1);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (brush.builder === 'harmony-web') {
+      const density = Math.max(0.1, Math.min(1.0, brush.webDensity ?? 0.55));
+      const reach = Math.max(0.1, Math.min(1.2, brush.webReach ?? 0.65));
+      const maxDist = Math.max(22, reach * 120);
+      const stride = Math.max(1, Math.round(4 - density * 3));
+      ctx.lineCap = 'round';
+      for (let i = 1; i < points.length; i++) {
+        const a = points[i - 1];
+        const b = points[i];
+        const t = i / Math.max(1, points.length - 1);
+        const pressure = (a.pressure + b.pressure) * 0.5;
+        const taper = computeTaper(t, brush.taperStart, brush.taperEnd);
+        const alpha = Math.max(0.1, Math.min(1, brush.defaultOpacity * (1 - pOpacity + pOpacity * pressure)));
+        const color = sampleStrokeColor(baseHsl, endHsl, baseHex, t, i + strokeIndex * 163, hueJitter, satJitter, lightJitter);
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = alpha;
+        ctx.lineWidth = Math.max(1.1, basePx * 0.22 * (1 - pSize + pSize * pressure) * taper);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+        if (i % stride === 0) {
+          ctx.lineWidth = 0.85;
+          ctx.globalAlpha = alpha * (0.18 + density * 0.22);
+          for (let j = Math.max(0, i - 10); j < i - 1; j += stride) {
+            const p = points[j];
+            const dist = Math.hypot(b.x - p.x, b.y - p.y);
+            if (dist > 4 && dist <= maxDist) {
+              ctx.beginPath();
+              ctx.moveTo(b.x, b.y);
+              ctx.lineTo(p.x, p.y);
+              ctx.stroke();
+            }
+          }
+        }
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (brush.builder === 'architectural-extrude') {
+      const profile = brush.moldingProfile ?? 'cornice';
+      const bands =
+        profile === 'i-beam'
+          ? [-0.42, 0, 0.42]
+          : profile === 'stair-step'
+            ? [-0.36, -0.12, 0.12, 0.36]
+            : [-0.34, 0, 0.34];
+      ctx.lineCap = 'butt';
+      ctx.lineJoin = 'miter';
+      for (let i = 1; i < points.length; i++) {
+        const a = points[i - 1];
+        const b = points[i];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 0.01) continue;
+        const nx = -dy / len;
+        const ny = dx / len;
+        const t = i / Math.max(1, points.length - 1);
+        const pressure = (a.pressure + b.pressure) * 0.5;
+        const taper = computeTaper(t, brush.taperStart, brush.taperEnd);
+        const w = Math.max(2, basePx * (1 - pSize + pSize * pressure) * taper);
+        const alpha = Math.max(0.14, Math.min(1, brush.defaultOpacity * (1 - pOpacity + pOpacity * pressure)));
+        const color = sampleStrokeColor(baseHsl, endHsl, baseHex, t, i + strokeIndex * 229, hueJitter, satJitter, lightJitter);
+        for (let bi = 0; bi < bands.length; bi++) {
+          const offset = bands[bi] * w;
+          ctx.strokeStyle = bi === 0 ? highlightColor : bi === bands.length - 1 ? shadowColor : color;
+          ctx.globalAlpha = bi === 0 ? alpha * 0.72 : bi === bands.length - 1 ? alpha * 0.65 : alpha;
+          ctx.lineWidth = Math.max(1.2, w * (bi === 1 || bands.length === 4 ? 0.34 : 0.22));
+          ctx.beginPath();
+          ctx.moveTo(a.x + nx * offset, a.y + ny * offset);
+          ctx.lineTo(b.x + nx * offset, b.y + ny * offset);
           ctx.stroke();
         }
       }
@@ -1380,6 +1593,11 @@ export function CustomBrushModal({
   const isBevelRibbon = draft.builder === 'bevel-ribbon';
   const isChainStamp = draft.builder === 'chain-stamp';
   const isVolumetricCluster = draft.builder === 'volumetric-cluster';
+  const isHullSculpt = draft.builder === 'hull-sculpt';
+  const isTwistedBraid = draft.builder === 'twisted-braid';
+  const isHarmonyWeb = draft.builder === 'harmony-web';
+  const isArchExtrude = draft.builder === 'architectural-extrude';
+  const activeShaderFx: BrushShaderFx = draft.shaderFx ?? 'none';
   const showNibAngle =
     draft.builder === 'ribbon' ||
     draft.builder === 'textured-ribbon' ||
@@ -1503,6 +1721,28 @@ export function CustomBrushModal({
       ...(option.builder === 'volumetric-cluster'
         ? {
             clusterPuffs: prev.clusterPuffs ?? 4,
+          }
+        : {}),
+      ...(option.builder === 'hull-sculpt'
+        ? {
+            hullStyle: prev.hullStyle ?? 'faceted',
+          }
+        : {}),
+      ...(option.builder === 'twisted-braid'
+        ? {
+            braidStrands: prev.braidStrands ?? 3,
+            braidTwistRate: prev.braidTwistRate ?? 2.2,
+          }
+        : {}),
+      ...(option.builder === 'harmony-web'
+        ? {
+            webDensity: prev.webDensity ?? 0.55,
+            webReach: prev.webReach ?? 0.65,
+          }
+        : {}),
+      ...(option.builder === 'architectural-extrude'
+        ? {
+            moldingProfile: prev.moldingProfile ?? 'cornice',
           }
         : {}),
       ...(option.builder === 'ribbon' || option.builder === 'textured-ribbon'
@@ -1799,6 +2039,14 @@ export function CustomBrushModal({
                     <span className="font-medium text-[var(--studio-fg)]">Gradient</span>
                   </>
                 ) : null}
+                {activeShaderFx !== 'none' ? (
+                  <>
+                    {' · '}
+                    <span className="font-medium text-[var(--studio-fg)]">
+                      FX: {SHADER_FX_LABELS[activeShaderFx]}
+                    </span>
+                  </>
+                ) : null}
               </p>
             </div>
 
@@ -1854,7 +2102,7 @@ export function CustomBrushModal({
 
           {/* Right / Parametric Controls */}
           <div className="flex flex-col gap-4">
-            {/* Geometry Profile (all 8 builders & all 6 tube profiles) */}
+            {/* Geometry Profile (all 12 builders & all 6 tube profiles) */}
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[12px] font-semibold tracking-tight">Geometry Profile</span>
@@ -1913,7 +2161,7 @@ export function CustomBrushModal({
               </div>
             </div>
 
-            {/* Grain / Tip Texture (all 40 procedural grains + compact filter) */}
+            {/* Grain / Tip Texture (all 60 procedural grains + compact filter) */}
             <div className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1969,7 +2217,7 @@ export function CustomBrushModal({
                   value={grainFilter}
                   onChange={(e) => setGrainFilter(e.target.value)}
                   aria-label="Filter grain textures"
-                  placeholder="Filter 40 grains..."
+                  placeholder="Filter 60 grains..."
                   className="min-h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] pl-8 pr-10 text-[12px] text-[var(--studio-fg)] placeholder:text-[var(--studio-fg-muted)] focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)]"
                 />
                 {grainFilter.trim().length > 0 ? (
@@ -2327,6 +2575,162 @@ export function CustomBrushModal({
                 </div>
               ) : null}
 
+              {isHullSculpt ? (
+                <div className="flex flex-col gap-1.5 sm:col-span-2">
+                  <span className="text-[11.5px] font-medium">Hull Style</span>
+                  <div
+                    role="group"
+                    aria-label="Hull Style"
+                    className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
+                  >
+                    {HULL_STYLES.map((style) => {
+                      const active = (draft.hullStyle ?? 'faceted') === style;
+                      return (
+                        <button
+                          key={style}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => updateDraft({ hullStyle: style })}
+                          className={`studio-chip px-2 text-[11.5px] ${
+                            active ? 'studio-chip-active' : ''
+                          }`}
+                        >
+                          {HULL_STYLE_LABELS[style]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
+              {isTwistedBraid ? (
+                <>
+                  <div className="flex flex-col">
+                    <div className="flex items-center justify-between text-[11.5px]">
+                      <label htmlFor={`${idPrefix}-braid-strands`} className="font-medium">
+                        Braid Strands
+                      </label>
+                      <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                        {draft.braidStrands ?? 3}
+                      </span>
+                    </div>
+                    <input
+                      id={`${idPrefix}-braid-strands`}
+                      type="range"
+                      min={2}
+                      max={4}
+                      step={1}
+                      value={draft.braidStrands ?? 3}
+                      onChange={(e) =>
+                        updateDraft({ braidStrands: Number(e.target.value) })
+                      }
+                      className="studio-slider w-full"
+                    />
+                  </div>
+
+                  <div className="flex flex-col">
+                    <div className="flex items-center justify-between text-[11.5px]">
+                      <label htmlFor={`${idPrefix}-braid-twist`} className="font-medium">
+                        Twist Rate
+                      </label>
+                      <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                        {(draft.braidTwistRate ?? 2.2).toFixed(1)}
+                      </span>
+                    </div>
+                    <input
+                      id={`${idPrefix}-braid-twist`}
+                      type="range"
+                      min={0.5}
+                      max={6.0}
+                      step={0.1}
+                      value={draft.braidTwistRate ?? 2.2}
+                      onChange={(e) =>
+                        updateDraft({ braidTwistRate: Number(e.target.value) })
+                      }
+                      className="studio-slider w-full"
+                    />
+                  </div>
+                </>
+              ) : null}
+
+              {isHarmonyWeb ? (
+                <>
+                  <div className="flex flex-col">
+                    <div className="flex items-center justify-between text-[11.5px]">
+                      <label htmlFor={`${idPrefix}-web-density`} className="font-medium">
+                        Web Density
+                      </label>
+                      <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                        {Math.round((draft.webDensity ?? 0.55) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id={`${idPrefix}-web-density`}
+                      type="range"
+                      min={0.1}
+                      max={1.0}
+                      step={0.05}
+                      value={draft.webDensity ?? 0.55}
+                      onChange={(e) =>
+                        updateDraft({ webDensity: Number(e.target.value) })
+                      }
+                      className="studio-slider w-full"
+                    />
+                  </div>
+
+                  <div className="flex flex-col">
+                    <div className="flex items-center justify-between text-[11.5px]">
+                      <label htmlFor={`${idPrefix}-web-reach`} className="font-medium">
+                        Web Reach
+                      </label>
+                      <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                        {(draft.webReach ?? 0.65).toFixed(2)}
+                      </span>
+                    </div>
+                    <input
+                      id={`${idPrefix}-web-reach`}
+                      type="range"
+                      min={0.1}
+                      max={1.2}
+                      step={0.05}
+                      value={draft.webReach ?? 0.65}
+                      onChange={(e) =>
+                        updateDraft({ webReach: Number(e.target.value) })
+                      }
+                      className="studio-slider w-full"
+                    />
+                  </div>
+                </>
+              ) : null}
+
+              {isArchExtrude ? (
+                <div className="flex flex-col gap-1.5 sm:col-span-2">
+                  <span className="text-[11.5px] font-medium">Molding Profile</span>
+                  <div
+                    role="group"
+                    aria-label="Molding Profile"
+                    className="grid grid-cols-2 gap-1.5 sm:grid-cols-3"
+                  >
+                    {MOLDING_PROFILES.map((profile) => {
+                      const active = (draft.moldingProfile ?? 'cornice') === profile;
+                      return (
+                        <button
+                          key={profile}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => updateDraft({ moldingProfile: profile })}
+                          className={`studio-chip px-2 text-[11.5px] ${
+                            active ? 'studio-chip-active' : ''
+                          }`}
+                        >
+                          {MOLDING_PROFILE_LABELS[profile]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+
               {isScatter ? (
                 <>
                   <div className="flex flex-col">
@@ -2417,6 +2821,69 @@ export function CustomBrushModal({
                     />
                   </div>
                 </>
+              ) : null}
+            </div>
+
+            {/* Animated Shader FX Section */}
+            <div className="flex flex-col gap-2.5 border-t border-[var(--studio-divider)] pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold tracking-tight">Animated Shader FX</span>
+                <span className="text-[11px] text-[var(--studio-fg-muted)]">
+                  {SHADER_FX_LABELS[activeShaderFx]}
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="Animated Shader FX"
+                className="grid grid-cols-3 gap-1.5"
+              >
+                {BRUSH_SHADER_FX_IDS.map((fx) => {
+                  const active = activeShaderFx === fx;
+                  return (
+                    <button
+                      key={fx}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          shaderFx: fx,
+                          ...(fx !== 'none'
+                            ? { shaderSpeed: prev.shaderSpeed ?? 1.0 }
+                            : {}),
+                        }))
+                      }
+                      className={`studio-chip px-2 text-[11.5px] ${
+                        active ? 'studio-chip-active' : ''
+                      }`}
+                    >
+                      {SHADER_FX_LABELS[fx]}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeShaderFx !== 'none' ? (
+                <div className="flex flex-col">
+                  <div className="flex items-center justify-between text-[11.5px]">
+                    <label htmlFor={`${idPrefix}-shader-speed`} className="font-medium">
+                      FX Speed
+                    </label>
+                    <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                      {(draft.shaderSpeed ?? 1.0).toFixed(1)}x
+                    </span>
+                  </div>
+                  <input
+                    id={`${idPrefix}-shader-speed`}
+                    type="range"
+                    min={0.2}
+                    max={4.0}
+                    step={0.1}
+                    value={draft.shaderSpeed ?? 1.0}
+                    onChange={(e) => updateDraft({ shaderSpeed: Number(e.target.value) })}
+                    className="studio-slider w-full"
+                  />
+                </div>
               ) : null}
             </div>
 
