@@ -370,12 +370,22 @@ export class ProjectStore {
   }
 
   async saveCustomBrush(brush: CustomBrushDefinition): Promise<void> {
-    const parsed = parseCustomBrushDefinition(brush);
-    if (!parsed.ok) {
-      throw new Error(parsed.error);
+    await this.saveCustomBrushes([brush]);
+  }
+
+  async saveCustomBrushes(brushes: CustomBrushDefinition[]): Promise<CustomBrushDefinition[]> {
+    if (brushes.length === 0) return [];
+    const validated: CustomBrushDefinition[] = [];
+    for (const brush of brushes) {
+      const parsed = parseCustomBrushDefinition(brush);
+      if (!parsed.ok) {
+        throw new Error(parsed.error);
+      }
+      validated.push(parsed.brush);
     }
+
     const db = await this.getDb();
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<CustomBrushDefinition[]>((resolve, reject) => {
       let tx: IDBTransaction;
       try {
         tx = db.transaction(CUSTOM_BRUSHES_STORE_NAME, 'readwrite');
@@ -384,12 +394,15 @@ export class ProjectStore {
         reject(err);
         return;
       }
-      tx.objectStore(CUSTOM_BRUSHES_STORE_NAME).put(parsed.brush);
-      tx.oncomplete = () => resolve();
+      const store = tx.objectStore(CUSTOM_BRUSHES_STORE_NAME);
+      for (const item of validated) {
+        store.put(item);
+      }
+      tx.oncomplete = () => resolve(validated);
       tx.onerror = () =>
-        reject(tx.error ?? new Error(`Failed to save custom brush "${parsed.brush.id}".`));
+        reject(tx.error ?? new Error('Failed to save custom brushes.'));
       tx.onabort = () =>
-        reject(tx.error ?? new Error(`Saving custom brush "${parsed.brush.id}" aborted.`));
+        reject(tx.error ?? new Error('Saving custom brushes aborted.'));
     });
   }
 
