@@ -5,6 +5,7 @@ import {
   type SelectionMarqueeOverlay,
 } from '../../engine/tools/SelectionMarquee';
 import { useGuratStore } from '../store/useGuratStore';
+import { BrushCursorOverlay } from './BrushCursorOverlay';
 
 export interface ViewportCanvasProps {
   onEngineReady?: (engine: GuratEngine) => void;
@@ -12,9 +13,11 @@ export interface ViewportCanvasProps {
 }
 
 export function ViewportCanvas({ onEngineReady, className = '' }: ViewportCanvasProps) {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const onEngineReadyRef = useRef(onEngineReady);
   const [marquee, setMarquee] = useState<SelectionMarqueeOverlay | null>(null);
+  const [hideNativeCursor, setHideNativeCursor] = useState(false);
 
   useEffect(() => {
     onEngineReadyRef.current = onEngineReady;
@@ -48,10 +51,18 @@ export function ViewportCanvas({ onEngineReady, className = '' }: ViewportCanvas
 
   return (
     <div
+      ref={viewportRef}
       data-testid="gurat-viewport"
-      className={`absolute inset-0 h-full w-full touch-none select-none overflow-hidden bg-[var(--studio-canvas)] ${className}`}
+      className={`absolute inset-0 h-full w-full touch-none select-none overflow-hidden bg-[var(--studio-canvas)] ${
+        hideNativeCursor ? 'cursor-none' : ''
+      } ${className}`}
     >
       <div ref={containerRef} className="h-full w-full" />
+
+      <BrushCursorOverlay
+        viewportRef={viewportRef}
+        onNativeCursorHiddenChange={setHideNativeCursor}
+      />
 
       {marquee && (marqueeBox || lassoPolygonPoints) ? (
         <svg

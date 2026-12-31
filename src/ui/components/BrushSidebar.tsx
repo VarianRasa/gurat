@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   Box,
-  Brush,
   Circle,
   Copy,
   Cylinder,
@@ -28,6 +27,7 @@ import type {
   PrimitiveKind,
 } from '../../engine/core/types';
 import { useGuratStore } from '../store/useGuratStore';
+import { BrushPackIcon } from './BrushPackIcons';
 
 const MIN_SIZE = 0.008;
 const MAX_SIZE = 0.45;
@@ -471,7 +471,10 @@ export function BrushSidebar() {
             title={`${activePreset.name}: Brush Library`}
             className={`studio-btn shrink-0 ${openPopover === 'brush' ? 'studio-btn-active' : ''}`}
           >
-            <Brush className="h-[18px] w-[18px]" strokeWidth={1.7} />
+            <BrushPackIcon
+              packId={activePreset.packId ?? 'all'}
+              className="h-[18px] w-[18px]"
+            />
           </button>
 
           <div className="studio-divider-x w-6 shrink-0" aria-hidden="true" />

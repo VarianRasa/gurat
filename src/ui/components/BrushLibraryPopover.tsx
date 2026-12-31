@@ -25,6 +25,7 @@ import {
 import { brushRegistry } from '../../engine/brushes/BrushRegistry';
 import { deserializeBrushFile } from '../../storage/BrushSerializer';
 import { useGuratStore } from '../store/useGuratStore';
+import { BrushPackIcon } from './BrushPackIcons';
 import {
   createCustomBrushId,
   downloadBrushFile,
@@ -1088,7 +1089,10 @@ export function BrushLibraryPopover({
                 : 'border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] text-[var(--studio-fg)] hover:bg-[var(--studio-hover)] sm:border-transparent sm:bg-transparent'
             }`}
           >
-            <span className="truncate">All Packs</span>
+            <span className="flex min-w-0 items-center gap-2">
+              <BrushPackIcon packId="all" className="h-[15px] w-[15px] shrink-0" />
+              <span className="truncate">All Packs</span>
+            </span>
             <span className="shrink-0 text-[10px] tabular-nums opacity-75">{totalBrushCount}</span>
           </button>
 
@@ -1119,7 +1123,10 @@ export function BrushLibraryPopover({
                         : 'border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] text-[var(--studio-fg-muted)] hover:bg-[var(--studio-hover)] hover:text-[var(--studio-fg)] sm:border-transparent sm:bg-transparent'
                     }`}
                   >
-                    <span className="truncate leading-snug">{pack.name}</span>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <BrushPackIcon packId={pack.id} className="h-[15px] w-[15px] shrink-0" />
+                      <span className="truncate leading-snug">{pack.name}</span>
+                    </span>
                     <span className="shrink-0 text-[10px] tabular-nums opacity-75">{count}</span>
                   </button>
                 );
@@ -1133,9 +1140,17 @@ export function BrushLibraryPopover({
           <div className="flex shrink-0 flex-col gap-1.5 border-b border-[var(--studio-divider)] px-3 py-2">
             <div className="flex items-baseline justify-between gap-2">
               <div className="min-w-0">
-                <h3 className="truncate text-[12px] font-semibold tracking-tight text-[var(--studio-fg)]">
-                  {activePaneTitle}
-                </h3>
+                <div className="flex items-center gap-1.5">
+                  {activePackMeta ? (
+                    <BrushPackIcon
+                      packId={activePackMeta.id}
+                      className="h-4 w-4 shrink-0 text-[var(--studio-fg)]"
+                    />
+                  ) : null}
+                  <h3 className="truncate text-[12px] font-semibold tracking-tight text-[var(--studio-fg)]">
+                    {activePaneTitle}
+                  </h3>
+                </div>
                 {activePaneDescription ? (
                   <p className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-[var(--studio-fg-muted)]">
                     {activePaneDescription}
@@ -1191,8 +1206,14 @@ export function BrushLibraryPopover({
                       return (
                         <div key={group.key} className="mb-1 flex flex-col gap-1.5">
                           <div className="flex items-center justify-between gap-2 px-1 pt-1">
-                            <span className="truncate text-[11px] font-semibold tracking-tight text-[var(--studio-fg)]">
-                              {group.label}
+                            <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold tracking-tight text-[var(--studio-fg)]">
+                              {group.packId ? (
+                                <BrushPackIcon
+                                  packId={group.packId}
+                                  className="h-3.5 w-3.5 shrink-0 text-[var(--studio-fg-muted)]"
+                                />
+                              ) : null}
+                              <span className="truncate">{group.label}</span>
                             </span>
                             {group.packId ? (
                               <button

@@ -1218,6 +1218,10 @@ export class GuratEngine {
     this.setCameraProjection(next);
   }
 
+  getPixelsPerWorldUnit(): number {
+    return this.cameraRig ? this.cameraRig.getPixelsPerWorldUnit() : 130;
+  }
+
   setSnapToEndpoint(enabled: boolean): void {
     this.snapToEndpoint = Boolean(enabled);
     if (!this.snapToEndpoint && this.snapIndicatorMesh) {

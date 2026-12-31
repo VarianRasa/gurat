@@ -289,6 +289,17 @@ export class CameraRig {
     }
   }
 
+  getPixelsPerWorldUnit(): number {
+    const vh = this.viewportHeight > 0 ? this.viewportHeight : 800;
+    if (this.projection === 'orthographic') {
+      const worldH = Math.abs(this.orthographicCamera.top - this.orthographicCamera.bottom);
+      return worldH > 1e-4 ? vh / worldH : 130;
+    }
+    const fovRad = THREE.MathUtils.degToRad(this.perspectiveCamera.fov || HOME_FOV);
+    const worldH = 2 * Math.max(0.1, this.currentDistance) * Math.tan(fovRad * 0.5);
+    return worldH > 1e-4 ? vh / worldH : 130;
+  }
+
   getState(): CameraState {
     return {
       target: [this.desiredTarget.x, this.desiredTarget.y, this.desiredTarget.z],
