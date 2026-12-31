@@ -865,8 +865,65 @@ export const LEGACY_BRUSH_PRESETS: readonly BrushPreset[] = Object.freeze([
   }),
 ]);
 
+export const CURATED_FX_BRUSH_PRESETS: readonly BrushPreset[] = Object.freeze([
+  Object.freeze({
+    id: 'crystal-glass',
+    name: 'Crystal Glass',
+    category: 'pattern',
+    builder: 'tube',
+    grainTextureId: 'caustics',
+    defaultMaterialMode: 'glass',
+    shaderFx: 'glass-prism',
+    shaderSpeed: 0.85,
+    defaultSize: 0.088,
+    defaultOpacity: 0.88,
+    taperStart: 0.08,
+    taperEnd: 0.12,
+    tubeProfile: 'round',
+    tubeSides: 12,
+    pressureSizeInfluence: 0.45,
+    pressureOpacityInfluence: 0.18,
+    isBuiltIn: true,
+    description: 'Translucent 3D crystal glass tube with Fresnel rim shine and prism caustics.',
+  }),
+  Object.freeze({
+    id: 'frosted-glass',
+    name: 'Frosted Glass',
+    category: 'paint',
+    builder: 'textured-ribbon',
+    grainTextureId: 'watercolor',
+    defaultMaterialMode: 'glass',
+    defaultSize: 0.135,
+    defaultOpacity: 0.78,
+    taperStart: 0.12,
+    taperEnd: 0.14,
+    pressureSizeInfluence: 0.62,
+    pressureOpacityInfluence: 0.3,
+    isBuiltIn: true,
+    description: 'Soft translucent frosted glass ribbon for windows, ice planes, and glazed overlays.',
+  }),
+  Object.freeze({
+    id: 'light-rays',
+    name: 'Light Rays',
+    category: 'pattern',
+    builder: 'ribbon',
+    grainTextureId: 'airbrush',
+    defaultMaterialMode: 'glow',
+    shaderFx: 'light-rays',
+    shaderSpeed: 1.0,
+    defaultSize: 0.22,
+    defaultOpacity: 0.86,
+    taperStart: 0.22,
+    taperEnd: 0.26,
+    pressureSizeInfluence: 0.68,
+    pressureOpacityInfluence: 0.4,
+    isBuiltIn: true,
+    description: 'Volumetric radiant light shafts with drifting motes and selective bloom support.',
+  }),
+]);
+
 const LEGACY_WITH_PACKS: readonly BrushPreset[] = Object.freeze(
-  LEGACY_BRUSH_PRESETS.map((preset) => {
+  [...LEGACY_BRUSH_PRESETS, ...CURATED_FX_BRUSH_PRESETS].map((preset) => {
     const packId = LEGACY_PACK_MAP[preset.id];
     const tags = Object.freeze([preset.category, preset.builder, preset.grainTextureId, packId]);
     return Object.freeze({ ...preset, packId, tags });

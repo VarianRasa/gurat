@@ -34,6 +34,7 @@ const MATERIAL_MODES: Array<{ id: MaterialMode; label: string }> = [
   { id: 'shaded', label: 'Shaded' },
   { id: 'shadeless', label: 'Shadeless' },
   { id: 'glow', label: 'Glow' },
+  { id: 'glass', label: 'Glass' },
   { id: 'cutout', label: 'Cutout' },
 ];
 
@@ -907,7 +908,7 @@ export function ColorMaterialPopover() {
         <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
           Material
         </span>
-        <div role="group" aria-label="Material mode" className="grid grid-cols-2 gap-1.5">
+        <div role="group" aria-label="Material mode" className="grid grid-cols-3 gap-1.5">
           {MATERIAL_MODES.map((mode) => (
             <button
               key={mode.id}
@@ -920,6 +921,74 @@ export function ColorMaterialPopover() {
             </button>
           ))}
         </div>
+
+        {(material.mode === 'glow' || material.mode === 'glass') && (
+          <div className="mt-1 flex flex-col gap-1.5 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-col">
+                <span className="text-[11px] font-medium text-[var(--studio-fg)]">
+                  Bloom Halo
+                </span>
+                <span className="text-[10px] text-[var(--studio-fg-muted)]">
+                  {material.mode === 'glass'
+                    ? 'Fresnel glass sheen; bloom lights nearby glow'
+                    : 'Selective glow emission for light rays'}
+                </span>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Bloom Halo"
+                aria-checked={snapshot.environment.bloomEnabled}
+                onClick={() =>
+                  engine?.updateEnvironment({
+                    bloomEnabled: !snapshot.environment.bloomEnabled,
+                  })
+                }
+                className={`relative inline-flex h-10 w-[52px] shrink-0 items-center rounded-full px-1 transition-colors focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)] ${
+                  snapshot.environment.bloomEnabled
+                    ? 'bg-[var(--studio-active-bg)]'
+                    : 'bg-[var(--studio-track)]'
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-6 w-6 rounded-full shadow-sm transition-transform duration-150 ${
+                    snapshot.environment.bloomEnabled
+                      ? 'translate-x-[20px] bg-[var(--studio-active-fg)]'
+                      : 'translate-x-0 border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)]'
+                  }`}
+                />
+              </button>
+            </div>
+            {snapshot.environment.bloomEnabled ? (
+              <div className="flex flex-col">
+                <div className="flex items-center justify-between text-[11px]">
+                  <label htmlFor={`${idPrefix}-bloom-strength`} className="font-medium">
+                    Halo Intensity
+                  </label>
+                  <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                    {snapshot.environment.bloomStrength.toFixed(2)}
+                  </span>
+                </div>
+                <input
+                  id={`${idPrefix}-bloom-strength`}
+                  type="range"
+                  min={0.1}
+                  max={2}
+                  step={0.05}
+                  value={snapshot.environment.bloomStrength}
+                  onChange={(e) =>
+                    engine?.updateEnvironment({
+                      bloomStrength: Number(e.target.value),
+                    })
+                  }
+                  className="studio-slider w-full"
+                />
+              </div>
+            ) : null}
+          </div>
+        )}
       </div>
 
       <div className="studio-divider-x" aria-hidden="true" />

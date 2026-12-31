@@ -27,6 +27,8 @@ export const SHADER_FX_INDEX: Record<BrushShaderFx, number> = {
   shimmer: 6,
   'pulse-glow': 7,
   'water-flow': 8,
+  'glass-prism': 9,
+  'light-rays': 10,
 };
 
 const MIN_SHADER_SPEED = 0.2;
@@ -270,7 +272,7 @@ const SHADER_FX_APPLY_GLSL = /* glsl */ `
 			float wave = 0.5 + 0.5 * sin( guratFxT * 3.14159 - guratFxUv.x * 0.8 );
 			diffuseColor.rgb = mix( diffuseColor.rgb * 0.78, min( diffuseColor.rgb * 1.35 + vec3( 0.08 ), vec3( 1.0 ) ), wave );
 			guratFxBoost = 0.78 + 0.72 * wave;
-		} else {
+		} else if ( uShaderFx < 8.5 ) {
 			// 8: water-flow (scrolling liquid caustic shimmer along u)
 			vec2 cUv = vec2( guratFxUv.x * 2.4 - guratFxT * 1.15, guratFxUv.y * 3.6 + sin( guratFxT * 0.9 ) * 0.25 );
 			float w1 = sin( cUv.x * 4.2 + guratFxNoise( cUv * 2.0 ) * 3.8 );
@@ -279,8 +281,61 @@ const SHADER_FX_APPLY_GLSL = /* glsl */ `
 			vec3 waterCol = mix( diffuseColor.rgb * 0.72 + vec3( 0.0, 0.14, 0.26 ), vec3( 0.78, 0.97, 1.0 ), caustic * 0.86 );
 			diffuseColor.rgb = waterCol;
 			guratFxBoost = 0.95 + 0.45 * caustic;
+		} else if ( uShaderFx < 9.5 ) {
+			// 9: glass-prism (refracted caustic sheen + spectral RGB edge dispersion)
+			float sweep = sin( guratFxUv.x * 5.2 - guratFxT * 1.35 + guratFxUv.y * 3.4 );
+			float causticA = pow( max( 0.5 + 0.5 * sweep, 0.0001 ), 5.0 );
+			float causticB = pow( max( guratFxNoise( vec2( guratFxUv.x * 4.8 + guratFxT * 0.55, guratFxUv.y * 6.0 - guratFxT * 0.35 ) ), 0.0001 ), 3.0 );
+			float edgeBand = abs( guratFxUv.y * 2.0 - 1.0 );
+			float prismPhase = guratFxUv.x * 0.45 + edgeBand * 0.85 - guratFxT * 0.32;
+			vec3 prismTint = 0.55 + 0.45 * cos( 6.28318 * ( prismPhase + vec3( 0.02, 0.33, 0.68 ) ) );
+			vec3 glassBody = mix( diffuseColor.rgb, mix( vec3( 0.86, 0.96, 1.0 ), prismTint, 0.42 ), 0.34 * edgeBand );
+			diffuseColor.rgb = mix( glassBody, vec3( 1.0, 1.0, 1.0 ), clamp( causticA * 0.48 + causticB * 0.35, 0.0, 0.85 ) );
+			guratFxBoost = 1.02 + 0.52 * clamp( causticA * 0.7 + causticB * 0.5, 0.0, 1.0 );
+		} else {
+			// 10: light-rays (volumetric radiant light shafts / pancaran cahaya + drifting motes)
+			float crossEnvelope = pow( max( sin( clamp( guratFxUv.y, 0.0, 1.0 ) * 3.14159265 ), 0.0001 ), 1.35 );
+			float ray1 = 0.5 + 0.5 * sin( guratFxUv.y * 15.0 + guratFxUv.x * 1.8 - guratFxT * 1.2 );
+			float ray2 = 0.5 + 0.5 * sin( guratFxUv.y * 27.0 - guratFxUv.x * 2.6 + guratFxT * 0.85 );
+			float rayMask = pow( clamp( ray1 * 0.62 + ray2 * 0.38, 0.0, 1.0 ), 1.7 );
+			float beamFade = 0.65 + 0.35 * sin( guratFxUv.x * 1.4 - guratFxT * 0.9 );
+			vec2 moteUv = vec2( guratFxUv.x * 9.0 - guratFxT * 0.65, guratFxUv.y * 6.0 + sin( guratFxT * 0.7 ) * 0.3 );
+			vec2 moteCell = floor( moteUv );
+			vec2 moteFract = fract( moteUv ) - 0.5;
+			vec2 moteH = guratHash22( moteCell );
+			float moteDist = length( moteFract - ( moteH - 0.5 ) * 0.45 );
+			float moteSpark = ( 1.0 - smoothstep( 0.04, 0.16, moteDist ) ) * step( 0.58, moteH.x );
+			float core = clamp( crossEnvelope * ( 0.42 + 0.58 * rayMask ) * beamFade + moteSpark * 0.65, 0.0, 1.0 );
+			vec3 radiantCol = mix( diffuseColor.rgb, vec3( 1.0, 0.98, 0.90 ), clamp( core * 0.62 + moteSpark * 0.45, 0.0, 0.92 ) );
+			diffuseColor.rgb = radiantCol;
+			diffuseColor.a *= clamp( crossEnvelope * ( 0.24 + 0.76 * rayMask ) + moteSpark * 0.45, 0.0, 1.0 );
+			guratFxBoost = 1.12 + 0.98 * core;
 		}
 	}
+`;
+
+const GLASS_SURFACE_GLSL = /* glsl */ `
+	float guratGlassNLen = length( vGuratViewNormal );
+	float guratGlassVLen = length( vGuratViewPos );
+	vec3 guratGlassN = guratGlassNLen > 1e-5 ? ( vGuratViewNormal / guratGlassNLen ) : vec3( 0.0, 0.0, 1.0 );
+	vec3 guratGlassV = guratGlassVLen > 1e-5 ? ( vGuratViewPos / guratGlassVLen ) : vec3( 0.0, 0.0, 1.0 );
+	if ( dot( guratGlassN, guratGlassV ) < 0.0 ) {
+		guratGlassN = -guratGlassN;
+	}
+	float guratGlassNdotV = clamp( dot( guratGlassN, guratGlassV ), 0.0, 1.0 );
+	float guratGlassFresnel = pow( 1.0 - guratGlassNdotV, 2.45 );
+	vec3 guratGlassL1 = normalize( vec3( 0.44, 0.78, 0.44 ) );
+	vec3 guratGlassL2 = normalize( vec3( -0.60, 0.36, 0.71 ) );
+	vec3 guratGlassH1 = normalize( guratGlassL1 + guratGlassV );
+	vec3 guratGlassH2 = normalize( guratGlassL2 + guratGlassV );
+	float guratGlassSpec1 = pow( max( dot( guratGlassN, guratGlassH1 ), 0.0 ), 72.0 );
+	float guratGlassSpec2 = pow( max( dot( guratGlassN, guratGlassH2 ), 0.0 ), 28.0 ) * 0.38;
+	vec3 guratGlassDispersion = vec3( 0.88, 0.96, 1.06 ) * ( 0.42 + 0.58 * guratGlassFresnel );
+	vec3 guratGlassRim = mix( diffuseColor.rgb * 0.55 + vec3( 0.45 ), guratGlassDispersion, 0.62 ) * ( 0.28 + 1.05 * guratGlassFresnel );
+	vec3 guratGlassSpec = vec3( 1.0, 0.995, 0.985 ) * ( guratGlassSpec1 * 1.35 + guratGlassSpec2 );
+	outgoingLight = outgoingLight * 0.52 + guratGlassRim + guratGlassSpec;
+	float guratGlassAlpha = diffuseColor.a * clamp( 0.26 + 0.66 * guratGlassFresnel + 0.48 * guratGlassSpec1, 0.20, 0.96 );
+	diffuseColor.a = guratGlassAlpha;
 `;
 
 const GLOW_BOOST_GLSL = /* glsl */ `
@@ -353,6 +408,9 @@ function applySurfaceState(
   if (mode === 'cutout') {
     material.transparent = clampedOpacity < 0.999;
     material.depthWrite = clampedOpacity >= 0.999;
+  } else if (mode === 'glass') {
+    material.transparent = true;
+    material.depthWrite = false;
   } else {
     const isAlphaTextured = hasCustomTip || !OPAQUE_GRAIN_TEXTURES.has(grainId);
     material.transparent = clampedOpacity < 0.999 || isAlphaTextured;
@@ -400,8 +458,10 @@ export class StrokeMaterialFactory {
     shaderSpeed?: number,
   ): THREE.Material {
     const mode = config.mode;
-    const isLit = mode === 'shaded' || mode === 'cutout';
+    const isGlass = mode === 'glass';
+    const isLit = mode === 'shaded' || mode === 'cutout' || isGlass;
     const isGlow = mode === 'glow';
+    const needsViewVectors = isGlow || isGlass;
     const resolvedFx: BrushShaderFx = shaderFx ?? 'none';
     const resolvedSpeed = clampShaderSpeed(shaderSpeed);
     const pointColorReplace =
@@ -433,8 +493,8 @@ export class StrokeMaterialFactory {
           color: config.color,
           map: texture,
           side: THREE.DoubleSide,
-          roughness: mode === 'cutout' ? 0.78 : 0.72,
-          metalness: mode === 'cutout' ? 0.0 : 0.04,
+          roughness: isGlass ? 0.08 : mode === 'cutout' ? 0.78 : 0.72,
+          metalness: isGlass ? 0.14 : mode === 'cutout' ? 0.0 : 0.04,
           alphaTest: mode === 'cutout' ? CUTOUT_ALPHA_TEST : 0,
           toneMapped: false,
         })
@@ -484,7 +544,7 @@ export class StrokeMaterialFactory {
       const pointVertAssign = usePointOpacity
         ? '\tvPointOpacity = aOpacity;\n\tvPointColor = aColor;\n'
         : '';
-      const vertexHeader = isGlow
+      const vertexHeader = needsViewVectors
         ? `
 varying vec2 vGuratUv;
 ${pointVertHeader}varying vec3 vGuratViewNormal;
@@ -493,7 +553,7 @@ varying vec3 vGuratViewPos;
         : `
 varying vec2 vGuratUv;
 ${pointVertHeader}`;
-      const vertexAssign = isGlow
+      const vertexAssign = needsViewVectors
         ? `
 	vGuratUv = uv;
 ${pointVertAssign}	vGuratViewNormal = normalMatrix * normal;
@@ -507,7 +567,7 @@ ${pointVertAssign}`;
         .replace('#include <common>', `#include <common>\n${vertexHeader}`)
         .replace('#include <project_vertex>', `#include <project_vertex>\n${vertexAssign}`);
 
-      const fragHeader = `${buildPatternHeaderGlsl(isGlow, usePointOpacity)}${isLit ? TOON_HEADER_GLSL : ''}`;
+      const fragHeader = `${buildPatternHeaderGlsl(needsViewVectors, usePointOpacity)}${isLit ? TOON_HEADER_GLSL : ''}`;
       const pointFragApply = usePointOpacity
         ? `\tdiffuseColor.a *= vPointOpacity;\n\tvec3 guratVertexRgb = mix( vPointColor, uRefTintColor, uRefTintMix );\n\tdiffuseColor.rgb = mix( diffuseColor.rgb * vPointColor, guratVertexRgb, uPointColorReplace );\n`
         : '';
@@ -532,6 +592,11 @@ ${pointVertAssign}`;
           '#include <opaque_fragment>',
           `${GLOW_BOOST_GLSL}\n\toutgoingLight *= guratFxBoost;\n#include <opaque_fragment>`,
         );
+      } else if (isGlass) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <opaque_fragment>',
+          `${GLASS_SURFACE_GLSL}\n\toutgoingLight *= guratFxBoost;\n#include <opaque_fragment>`,
+        );
       } else {
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <opaque_fragment>',
@@ -544,8 +609,26 @@ ${pointVertAssign}`;
     return material;
   }
 
-  createFillMaterial(config: StrokeMaterialConfig): THREE.Material {
-    const material = this.createMaterial(config, 'solid', undefined, false);
+  createFillMaterial(
+    config: StrokeMaterialConfig,
+    textureImageDataUrl?: string,
+    textureRepeatWrap = true,
+  ): THREE.Material {
+    const fillTexture = textureImageDataUrl
+      ? this.textures.getFillImageTexture(textureImageDataUrl, textureRepeatWrap)
+      : null;
+    const effectiveConfig = fillTexture ? { ...config, color: '#ffffff' } : config;
+    const material = this.createMaterial(effectiveConfig, 'solid', undefined, false);
+    if (fillTexture) {
+      const stdOrBasic = material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
+      stdOrBasic.map = fillTexture;
+      stdOrBasic.needsUpdate = true;
+      material.userData.guratFillTextureUrl = textureImageDataUrl;
+      material.userData.guratFillTextureRepeat = textureRepeatWrap;
+    } else {
+      material.userData.guratFillTextureUrl = undefined;
+      material.userData.guratFillTextureRepeat = undefined;
+    }
     material.polygonOffset = true;
     material.polygonOffsetFactor = 1;
     material.polygonOffsetUnits = 1;

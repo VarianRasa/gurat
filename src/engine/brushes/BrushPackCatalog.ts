@@ -257,6 +257,9 @@ export const LEGACY_PACK_MAP: Readonly<Record<string, BrushPackId>> = Object.fre
   'laser-beam': 'neon-scifi-fx',
   'glow-ribbon': 'neon-scifi-fx',
   'confetti-burst': 'halftone-retro',
+  'crystal-glass': 'animated-water-shimmer',
+  'frosted-glass': 'animated-water-shimmer',
+  'light-rays': 'neon-scifi-fx',
 });
 
 interface PackRecipe {

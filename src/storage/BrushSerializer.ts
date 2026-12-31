@@ -39,6 +39,7 @@ const VALID_MATERIAL_MODES: ReadonlySet<string> = new Set<MaterialMode>([
   'shadeless',
   'glow',
   'cutout',
+  'glass',
 ]);
 const VALID_TUBE_PROFILES: ReadonlySet<string> = new Set<string>(TUBE_PROFILES);
 const VALID_HULL_STYLES: ReadonlySet<string> = new Set<string>(HULL_STYLES);
@@ -212,6 +213,12 @@ export function parseCustomBrushDefinition(raw: unknown): ParseCustomBrushResult
   }
   if (isFiniteNumber(raw.pressureOpacityInfluence)) {
     brush.pressureOpacityInfluence = round4(clamp(raw.pressureOpacityInfluence, 0, 1, 0));
+  }
+  if (isFiniteNumber(raw.pressureCurve)) {
+    brush.pressureCurve = round4(clamp(raw.pressureCurve, 0.35, 2.5, 1));
+  }
+  if (isFiniteNumber(raw.tiltSizeInfluence)) {
+    brush.tiltSizeInfluence = round4(clamp(raw.tiltSizeInfluence, 0, 1, 0));
   }
   if (isFiniteNumber(raw.spacing)) {
     brush.spacing = round4(clamp(raw.spacing, 0.1, 4, 0.75));

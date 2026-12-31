@@ -158,6 +158,16 @@ export function projectAxesFromQuaternion(quat: CameraQuaternion): ProjectedAxis
 export function CameraCubeWidget() {
   const engine = useGuratStore((s) => s.engine);
   const handedness = useGuratStore((s) => s.handedness);
+  const cameraProjection = useGuratStore((s) => s.snapshot.cameraProjection);
+  const hasSelection = useGuratStore(
+    (s) =>
+      s.snapshot.selectedStrokeIds.length > 0 ||
+      s.snapshot.selectedGuideId !== null ||
+      s.snapshot.selectedCanvasId !== null ||
+      s.snapshot.selectedFillIds.length > 0 ||
+      s.snapshot.selectedLightId !== null ||
+      s.snapshot.activeTool === 'liquify',
+  );
   const isLeftHanded = handedness === 'left';
   const [quat, setQuat] = useState<CameraQuaternion>(() =>
     engine?.getCameraQuaternion?.() ?? getHomeCameraQuaternion(),
@@ -306,23 +316,40 @@ export function CameraCubeWidget() {
     engine?.snapCamera(targetPreset);
   };
 
+  const isOrtho = cameraProjection === 'orthographic';
+
   return (
     <div
       aria-label="Camera orientation"
       className={`pointer-events-none fixed bottom-4 z-20 hidden items-end gap-1.5 sm:flex ${
-        isLeftHanded ? 'left-3 flex-row-reverse sm:left-4' : 'right-3 sm:right-4'
-      }`}
+        hasSelection ? 'studio-hide-short-selection' : ''
+      } ${isLeftHanded ? 'left-3 flex-row-reverse sm:left-4' : 'right-3 sm:right-4'}`}
     >
-      {/* Compact Home View reset pill */}
-      <button
-        type="button"
-        onClick={() => engine?.snapCamera('home')}
-        aria-label="Home view"
-        title="Home view (Reset camera)"
-        className="studio-pill studio-btn pointer-events-auto h-10 w-10 rounded-full text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]"
-      >
-        <Home className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-      </button>
+      {/* Quick Camera Projection toggle (Persp / Ortho) + Home View reset */}
+      <div className="pointer-events-auto flex flex-col items-end gap-1.5">
+        <button
+          type="button"
+          onClick={() => engine?.toggleCameraProjection?.()}
+          aria-label={isOrtho ? 'Camera projection: Orthographic' : 'Camera projection: Perspective'}
+          aria-pressed={isOrtho}
+          title="Toggle Perspective / Orthographic camera (O)"
+          className={`studio-pill studio-btn h-10 rounded-full px-2.5 text-[11px] font-semibold tracking-tight ${
+            isOrtho ? 'studio-btn-active' : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
+          }`}
+        >
+          {isOrtho ? 'Ortho' : 'Persp'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => engine?.snapCamera('home')}
+          aria-label="Home view"
+          title="Home view (Reset camera)"
+          className="studio-pill studio-btn h-10 w-10 rounded-full text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]"
+        >
+          <Home className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      </div>
 
       {/* Blender-style interactive 3D navigation gizmo orb */}
       <div

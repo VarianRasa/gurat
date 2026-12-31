@@ -67,6 +67,7 @@ export function createMirroredStroke(
     guideId: stroke.guideId,
     ...(stroke.frameIndex !== undefined ? { frameIndex: stroke.frameIndex } : {}),
     brushId: stroke.brushId,
+    ...(stroke.dimensionMode !== undefined ? { dimensionMode: stroke.dimensionMode } : {}),
     size: stroke.size,
     material: { ...stroke.material },
     points: stroke.points.map((pt) => ({
@@ -117,6 +118,7 @@ export function createRadialSymmetryStrokes(
       guideId: stroke.guideId,
       ...(stroke.frameIndex !== undefined ? { frameIndex: stroke.frameIndex } : {}),
       brushId: stroke.brushId,
+      ...(stroke.dimensionMode !== undefined ? { dimensionMode: stroke.dimensionMode } : {}),
       size: stroke.size,
       material: { ...stroke.material },
       points: stroke.points.map((pt) => {

@@ -1,9 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
+  BookmarkPlus,
   Box,
   Circle,
   Copy,
   Cylinder,
+  Download,
   Eye,
   EyeOff,
   FlipHorizontal2,
@@ -11,6 +13,7 @@ import {
   Lasso,
   Lock,
   Move,
+  Sparkles,
   Spline,
   Square,
   SquareDashed,
@@ -18,14 +21,23 @@ import {
   Trash2,
   Triangle,
   Unlock,
+  Upload,
   X,
 } from 'lucide-react';
+import { getBrushDimensionSupport } from '../../engine/brushes/BrushDimension';
 import { getBrushPreset } from '../../engine/brushes/BrushPresets';
 import type {
   DefaultPlaneMode,
   GuideData,
   PrimitiveKind,
 } from '../../engine/core/types';
+import {
+  createGuideTemplateFromGuide,
+  downloadGuideObjFile,
+  downloadGuideTemplateFile,
+  getGuideTemplateBadge,
+  type GuideTemplate,
+} from '../../storage/GuideTemplateSerializer';
 import { useGuratStore } from '../store/useGuratStore';
 import { BrushPackIcon } from './BrushPackIcons';
 
@@ -265,13 +277,31 @@ function VerticalSlider({
   );
 }
 
-export function BrushSidebar() {
+export interface BrushSidebarProps {
+  onSaveGuideTemplate?: (guide: GuideData, customName?: string) => Promise<GuideTemplate | null> | void;
+  onDeleteGuideTemplate?: (id: string) => Promise<void> | void;
+  onImportGuideFile?: (file: File) => Promise<boolean> | void;
+  onExportGuideTemplate?: (guideOrTemplate: GuideData | GuideTemplate) => void;
+  onExportGuideObj?: (guideId: string) => void;
+}
+
+export function BrushSidebar({
+  onSaveGuideTemplate,
+  onDeleteGuideTemplate,
+  onImportGuideFile,
+  onExportGuideTemplate,
+  onExportGuideObj,
+}: BrushSidebarProps = {}) {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
   const openPopover = useGuratStore((s) => s.openPopover);
+  const stageOpen = useGuratStore((s) => s.stageOpen);
   const canvasesRailOpen = useGuratStore((s) => s.canvasesRailOpen);
   const handedness = useGuratStore((s) => s.handedness);
+  const guideTemplates = useGuratStore((s) => s.guideTemplates);
+  const setAiImageTo3DOpen = useGuratStore((s) => s.setAiImageTo3DOpen);
   const togglePopover = useGuratStore((s) => s.togglePopover);
+  const guideImportInputRef = useRef<HTMLInputElement | null>(null);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const setCanvasesRailOpen = useGuratStore((s) => s.setCanvasesRailOpen);
   const toggleCanvasesRail = useGuratStore((s) => s.toggleCanvasesRail);
@@ -331,6 +361,8 @@ export function BrushSidebar() {
   }, [openPopover, setOpenPopover]);
 
   const activePreset = getBrushPreset(snapshot.brushId);
+  const dimensionSupport = getBrushDimensionSupport(activePreset);
+  const is3DStrokeMode = snapshot.brushDimensionMode === '3d';
   const sizeRatio = sizeToRatio(snapshot.brushSize);
   const sizeDisplay = (snapshot.brushSize * 100).toFixed(snapshot.brushSize < 0.1 ? 1 : 0);
   const opacityPct = Math.round(snapshot.brushOpacity * 100);
@@ -457,11 +489,11 @@ export function BrushSidebar() {
       <aside
         ref={railRef}
         aria-label="Brush controls"
-        className={`pointer-events-none fixed top-[calc(var(--gurat-topbar-h,112px)+10px)] z-20 md:top-1/2 md:-translate-y-1/2 ${
+        className={`studio-brush-rail pointer-events-none fixed top-[calc(var(--gurat-topbar-h,112px)+10px)] z-20 md:[@media(min-height:641px)]:top-1/2 md:[@media(min-height:641px)]:-translate-y-1/2 ${
           isLeftHanded ? 'right-3 sm:right-4' : 'left-3 sm:left-4'
-        } ${showContextualBar ? 'max-md:hidden' : ''}`}
+        } ${showContextualBar ? 'max-md:hidden' : ''} ${stageOpen ? 'max-sm:hidden' : ''}`}
       >
-        <div className="studio-pill studio-scrollbar pointer-events-auto flex max-h-[calc(100vh-var(--gurat-topbar-h,112px)-112px)] w-[54px] flex-col items-center gap-1.5 overflow-y-auto rounded-[27px] px-1.5 py-2 md:max-h-[calc(100vh-140px)]">
+        <div className="studio-brush-rail-inner studio-pill studio-scrollbar pointer-events-auto flex max-h-[calc(100vh-var(--gurat-topbar-h,112px)-112px)] w-[54px] flex-col items-center gap-1.5 overflow-y-auto rounded-[27px] px-1.5 py-2 md:max-h-[calc(100vh-140px)]">
           {/* 1. Brush Library trigger */}
           <button
             type="button"
@@ -475,6 +507,38 @@ export function BrushSidebar() {
               packId={activePreset.packId ?? 'all'}
               className="h-[18px] w-[18px]"
             />
+          </button>
+
+          {/* 1b. Quick 2D Flat / 3D Volume brush dimension toggle */}
+          <button
+            type="button"
+            onClick={() => engine?.setBrushDimensionMode?.(is3DStrokeMode ? '2d' : '3d')}
+            disabled={!dimensionSupport.canToggle}
+            aria-label={
+              dimensionSupport.canToggle
+                ? is3DStrokeMode
+                  ? 'Brush dimension: 3D Volume (switch to 2D Flat)'
+                  : 'Brush dimension: 2D Flat (switch to 3D Volume)'
+                : `Brush dimension: 2D only (${dimensionSupport.unsupportedReason ?? 'Flat only'})`
+            }
+            aria-pressed={is3DStrokeMode}
+            title={
+              dimensionSupport.canToggle
+                ? is3DStrokeMode
+                  ? `${activePreset.name}: 3D Volume mode (click for 2D Flat)`
+                  : `${activePreset.name}: 2D Flat mode (click for 3D Volume)`
+                : dimensionSupport.unsupportedReason ?? 'This brush stays 2D flat'
+            }
+            className={`studio-btn shrink-0 flex-col gap-0.5 ${
+              is3DStrokeMode ? 'studio-btn-active' : ''
+            } ${!dimensionSupport.canToggle ? 'cursor-not-allowed opacity-55' : ''}`}
+          >
+            <span className="text-[11px] font-bold leading-none tracking-tight tabular-nums">
+              {is3DStrokeMode ? '3D' : '2D'}
+            </span>
+            <span className="text-[8px] font-medium leading-none opacity-80">
+              {is3DStrokeMode ? 'Vol' : 'Flat'}
+            </span>
           </button>
 
           <div className="studio-divider-x w-6 shrink-0" aria-hidden="true" />
@@ -627,7 +691,7 @@ export function BrushSidebar() {
         <section
           ref={popoverRef}
           aria-label="Plane & Guides"
-          className={`studio-popover studio-scrollbar fixed top-[calc(var(--gurat-topbar-h,124px)+8px)] z-30 flex max-h-[calc(100vh-var(--gurat-topbar-h,124px)-24px)] flex-col gap-3 overflow-y-auto rounded-[22px] p-3.5 md:top-1/2 md:max-h-[calc(100vh-140px)] md:w-[282px] md:-translate-y-1/2 ${
+          className={`studio-popover studio-scrollbar fixed top-[calc(var(--gurat-topbar-h,124px)+8px)] z-30 flex max-h-[calc(100vh-var(--gurat-topbar-h,124px)-24px)] flex-col gap-3 overflow-y-auto rounded-[22px] p-3.5 md:[@media(min-height:641px)]:top-1/2 md:max-h-[calc(100vh-140px)] md:w-[282px] md:[@media(min-height:641px)]:-translate-y-1/2 ${
             isLeftHanded
               ? 'left-3 right-[74px] md:left-auto md:right-[78px]'
               : 'left-[74px] right-3 md:left-[78px] md:right-auto'
@@ -868,6 +932,52 @@ export function BrushSidebar() {
                       </button>
                       <button
                         type="button"
+                        onClick={() => {
+                          if (onSaveGuideTemplate) {
+                            void onSaveGuideTemplate(guide);
+                          }
+                        }}
+                        aria-label={`Save ${guide.name} as template`}
+                        title="Save to My Templates (reusable across sketches)"
+                        className="studio-btn h-10 w-10 shrink-0"
+                      >
+                        <BookmarkPlus className="h-3.5 w-3.5" strokeWidth={1.7} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onExportGuideTemplate) {
+                            onExportGuideTemplate(guide);
+                          } else {
+                            downloadGuideTemplateFile(createGuideTemplateFromGuide(guide));
+                          }
+                        }}
+                        aria-label={`Export ${guide.name} template`}
+                        title="Export single guide (.guratguide)"
+                        className="studio-btn h-10 w-10 shrink-0"
+                      >
+                        <Download className="h-3.5 w-3.5" strokeWidth={1.7} />
+                      </button>
+                      {guide.type !== 'reference-image' ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onExportGuideObj) {
+                              onExportGuideObj(guide.id);
+                            } else if (engine) {
+                              const res = engine.exportGuideAsObj(guide.id);
+                              if (res) downloadGuideObjFile(res.name, res.objText);
+                            }
+                          }}
+                          aria-label={`Export ${guide.name} OBJ`}
+                          title="Export single guide mesh (.obj)"
+                          className="studio-btn h-10 px-1.5 text-[10px] font-semibold shrink-0"
+                        >
+                          OBJ
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
                         onClick={() => engine?.duplicateGuide(guide.id)}
                         aria-label={`Duplicate ${guide.name}`}
                         className="studio-btn h-10 w-10 shrink-0"
@@ -885,6 +995,120 @@ export function BrushSidebar() {
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </div>
+
+          <div className="studio-divider-x" aria-hidden="true" />
+
+          {/* Cross-sketch Personal Guide Templates Library */}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between gap-1 px-0.5">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                My Templates ({guideTemplates.length})
+              </span>
+              <input
+                ref={guideImportInputRef}
+                type="file"
+                aria-label="Import guide template or 3D model"
+                accept=".guratguide,.glb,.gltf,.obj,.stl"
+                className="sr-only"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f && onImportGuideFile) {
+                    void onImportGuideFile(f);
+                  } else if (f && engine) {
+                    void engine.importReferenceModel(f);
+                  }
+                  if (guideImportInputRef.current) {
+                    guideImportInputRef.current.value = '';
+                  }
+                }}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => guideImportInputRef.current?.click()}
+                aria-label="Import Guide or 3D Model"
+                title="Import .guratguide template or .glb/.gltf/.obj/.stl 3D model as blue guide"
+                className="studio-chip gap-1.5 px-2 text-[11px]"
+              >
+                <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span className="truncate">Import 3D / Guide</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setAiImageTo3DOpen(true)}
+                aria-label="Image to 3D Guide"
+                title="Convert a reference image into a 3D guide"
+                className="studio-chip gap-1.5 px-2 text-[11px]"
+              >
+                <Sparkles className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span className="truncate">Image to 3D</span>
+              </button>
+            </div>
+
+            <p className="px-0.5 text-[10px] leading-snug text-[var(--studio-fg-muted)]">
+              Drag &amp; drop or Ctrl+V a 3D model (.glb/.gltf/.obj/.stl) or .guratguide onto the canvas to create a blue guide. Binary clipboard paste varies by browser/OS; drop or Import always works.
+            </p>
+
+            {guideTemplates.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-[var(--studio-border)] px-3 py-2.5 text-center text-[11px] text-[var(--studio-fg-muted)]">
+                No personal templates yet. Save any sketch guide above to reuse across projects.
+              </p>
+            ) : (
+              <div className="flex flex-col gap-1">
+                {guideTemplates.map((tpl) => (
+                  <div
+                    key={tpl.id}
+                    className="flex items-center gap-0.5 rounded-xl border border-[var(--studio-border)] px-1.5 py-0.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        engine?.addGuideFromTemplate(tpl.guide, tpl.name);
+                        setOpenPopover('none');
+                      }}
+                      aria-label={`Use template ${tpl.name}`}
+                      className="flex min-h-10 min-w-0 flex-1 flex-col items-start justify-center px-1 text-left"
+                    >
+                      <span className="w-full truncate text-[12px] font-medium">{tpl.name}</span>
+                      <span className="text-[10px] text-[var(--studio-fg-muted)]">
+                        {getGuideTemplateBadge(tpl.guide)} · Click to insert
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onExportGuideTemplate) {
+                          onExportGuideTemplate(tpl);
+                        } else {
+                          downloadGuideTemplateFile(tpl);
+                        }
+                      }}
+                      aria-label={`Export template ${tpl.name}`}
+                      title="Export .guratguide"
+                      className="studio-btn h-10 w-10 shrink-0"
+                    >
+                      <Download className="h-3.5 w-3.5" strokeWidth={1.7} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onDeleteGuideTemplate) {
+                          void onDeleteGuideTemplate(tpl.id);
+                        }
+                      }}
+                      aria-label={`Delete template ${tpl.name}`}
+                      title="Remove from My Templates"
+                      className="studio-btn studio-btn-danger h-10 w-10 shrink-0"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
           </div>

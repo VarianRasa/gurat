@@ -5,6 +5,7 @@ import {
   type GuratEngine,
 } from '../../engine/core/GuratEngine';
 import type { ThemeMode } from '../../engine/core/types';
+import type { GuideTemplate } from '../../storage/GuideTemplateSerializer';
 import type {
   AuthProvidersInfo,
   AuthUser,
@@ -97,6 +98,7 @@ export interface GuratStoreState {
   bookmarksOpen: boolean;
   timelineOpen: boolean;
   timelineOnionOpen: boolean;
+  referenceBoardOpen: boolean;
   layersCanvasId: string | null;
   toastMessage: string | null;
   transformPadMode: TransformPadMode;
@@ -113,6 +115,8 @@ export interface GuratStoreState {
   publishModalOpen: boolean;
   publishInitialKind: 'artwork' | 'brush';
   publishInitialBrushId: string | null;
+  guideTemplates: GuideTemplate[];
+  aiImageTo3DOpen: boolean;
   attachEngine(engine: GuratEngine): () => void;
   setOpenPopover(p: OpenPopover): void;
   togglePopover(p: Exclude<OpenPopover, 'none'>): void;
@@ -125,6 +129,8 @@ export interface GuratStoreState {
   setTimelineOpen(open: boolean): void;
   toggleTimeline(): void;
   setTimelineOnionOpen(open: boolean): void;
+  setReferenceBoardOpen(open: boolean): void;
+  toggleReferenceBoard(): void;
   setLayersCanvasId(id: string | null): void;
   showToast(msg: string): void;
   clearToast(): void;
@@ -147,6 +153,8 @@ export interface GuratStoreState {
   closeCommunity(): void;
   openPublishModal(kind?: 'artwork' | 'brush', brushId?: string | null): void;
   closePublishModal(): void;
+  setGuideTemplates(templates: GuideTemplate[]): void;
+  setAiImageTo3DOpen(open: boolean): void;
 }
 
 function applyThemeToDocument(theme: ThemeMode): void {
@@ -199,6 +207,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   bookmarksOpen: false,
   timelineOpen: false,
   timelineOnionOpen: false,
+  referenceBoardOpen: false,
   layersCanvasId: null,
   toastMessage: null,
   transformPadMode: 'joystick',
@@ -215,6 +224,8 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   publishModalOpen: false,
   publishInitialKind: 'artwork',
   publishInitialBrushId: null,
+  guideTemplates: [],
+  aiImageTo3DOpen: false,
 
   attachEngine(engine) {
     applyThemeToDocument(get().theme);
@@ -310,6 +321,14 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
         ? { bookmarksOpen: true, timelineOpen: false, timelineOnionOpen: false }
         : { bookmarksOpen: false },
     );
+  },
+
+  setReferenceBoardOpen(referenceBoardOpen) {
+    set({ referenceBoardOpen });
+  },
+
+  toggleReferenceBoard() {
+    set((state) => ({ referenceBoardOpen: !state.referenceBoardOpen }));
   },
 
   toggleBookmarks() {
@@ -469,5 +488,17 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
       publishModalOpen: false,
       publishInitialBrushId: null,
     });
+  },
+
+  setGuideTemplates(guideTemplates) {
+    set({ guideTemplates });
+  },
+
+  setAiImageTo3DOpen(aiImageTo3DOpen) {
+    set(
+      aiImageTo3DOpen
+        ? { aiImageTo3DOpen: true, openPopover: 'none' }
+        : { aiImageTo3DOpen: false },
+    );
   },
 }));

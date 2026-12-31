@@ -22,6 +22,8 @@ export interface ExportModalProps {
   fillCount?: number;
   populatedFrameCount?: number;
   animationFps?: number;
+  animationDurationSec?: number;
+  audioTrackCount?: number;
   isRecordingVideo?: boolean;
   videoProgress?: number | null;
   exportError?: string | null;
@@ -34,7 +36,11 @@ export interface ExportModalProps {
   onExportGLB(): void;
   onExportOBJ?(): void;
   onSaveGurat(): void;
-  onExportVideo?(opts: { mode: VideoExportMode; durationSec: 3 | 5 | 8 }): void;
+  onExportVideo?(opts: {
+    mode: VideoExportMode;
+    durationSec: 3 | 5 | 8;
+    includeCameraMotion?: boolean;
+  }): void;
   onCancelVideo?(): void;
 }
 
@@ -49,6 +55,8 @@ export function ExportModal({
   fillCount = 0,
   populatedFrameCount = 0,
   animationFps = 12,
+  animationDurationSec,
+  audioTrackCount = 0,
   isRecordingVideo = false,
   videoProgress = null,
   exportError = null,
@@ -64,6 +72,7 @@ export function ExportModal({
   const [scale, setScale] = useState<1 | 2 | 4>(1);
   const [transparentBackground, setTransparentBackground] = useState(false);
   const [durationSec, setDurationSec] = useState<3 | 5 | 8>(5);
+  const [includeCameraMotion, setIncludeCameraMotion] = useState(false);
 
   if (!open) return null;
 
@@ -73,6 +82,11 @@ export function ExportModal({
   const totalArtworkItems = strokeCount + fillCount;
   const canTimelapse = totalArtworkItems > 0 && !isRecordingVideo;
   const canAnimation = populatedFrameCount > 0 && !isRecordingVideo;
+  const canSyncCameraWithAnimation = populatedFrameCount > 0 && bookmarkCount >= 2;
+  const animDurationLabel =
+    animationDurationSec !== undefined && animationDurationSec > 0
+      ? ` · ${animationDurationSec.toFixed(1)}s`
+      : '';
   const pct = Math.max(0, Math.min(100, Math.round((videoProgress ?? 0) * 100)));
 
   return (
@@ -310,7 +324,15 @@ export function ExportModal({
               <button
                 type="button"
                 disabled={!canAnimation}
-                onClick={() => onExportVideo?.({ mode: 'animation', durationSec })}
+                onClick={() =>
+                  onExportVideo?.({
+                    mode: 'animation',
+                    durationSec,
+                    ...(canSyncCameraWithAnimation && includeCameraMotion
+                      ? { includeCameraMotion: true }
+                      : {}),
+                  })
+                }
                 className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
               >
                 <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
@@ -319,11 +341,52 @@ export function ExportModal({
                 </span>
                 <span className="text-[10.5px] font-normal text-[var(--studio-fg-muted)]">
                   {populatedFrameCount > 0
-                    ? `${populatedFrameCount} animated ${populatedFrameCount === 1 ? 'frame' : 'frames'} at ${animationFps} FPS`
+                    ? `${populatedFrameCount} animated ${populatedFrameCount === 1 ? 'frame' : 'frames'} at ${animationFps} FPS${animDurationLabel}`
                     : 'Needs 1+ animated frame'}
                 </span>
               </button>
             </div>
+
+            {canSyncCameraWithAnimation ? (
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3.5 py-2">
+                <div className="min-w-0">
+                  <p className="text-[12px] font-medium">Include Bookmark Camera Motion</p>
+                  <p className="text-[10.5px] text-[var(--studio-fg-muted)]">
+                    Syncs {bookmarkCount} camera shots across the Animation Sequence duration
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-label="Include bookmark camera motion"
+                  aria-checked={includeCameraMotion}
+                  disabled={isRecordingVideo}
+                  onClick={() => setIncludeCameraMotion((prev) => !prev)}
+                  className="relative inline-flex h-10 w-14 shrink-0 items-center justify-center rounded-full transition-opacity focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)] disabled:opacity-40"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`flex h-6 w-11 items-center rounded-full p-0.5 transition-colors ${
+                      includeCameraMotion
+                        ? 'bg-[var(--studio-active-bg)]'
+                        : 'bg-[var(--studio-track)]'
+                    }`}
+                  >
+                    <span
+                      className={`h-5 w-5 rounded-full bg-[var(--studio-surface-elevated)] shadow-sm transition-transform ${
+                        includeCameraMotion ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </span>
+                </button>
+              </div>
+            ) : null}
+
+            <p className="text-[10.5px] leading-snug text-[var(--studio-fg-muted)]">
+              {audioTrackCount > 0
+                ? `Exports WebM video with ${audioTrackCount} synchronized audio ${audioTrackCount === 1 ? 'track' : 'tracks'} (falls back to silent WebM if the browser rejects audio+video muxing). Multi-scene sequencer and MP4/H.264 are not yet supported.`
+                : 'Exports silent WebM video when no audio track is added (add MP3/WAV via Timeline > Tracks). Multi-scene sequencer and MP4/H.264 are not yet supported.'}
+            </p>
 
             {populatedFrameCount === 0 ? (
               <p className="text-[11px] leading-snug text-[var(--studio-fg-muted)]">
@@ -394,7 +457,7 @@ export function ExportModal({
                   Export GLB
                 </span>
                 <span className="text-[10.5px] font-normal text-[var(--studio-fg-muted)]">
-                  Blender · Unity · Three.js
+                  Single file with colors · 3D Viewer · Blender
                 </span>
               </button>
 
@@ -406,12 +469,16 @@ export function ExportModal({
               >
                 <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                   <FileCode2 className="h-4 w-4" strokeWidth={1.7} />
-                  Export OBJ
+                  Export OBJ + MTL
                 </span>
                 <span className="text-[10.5px] font-normal text-[var(--studio-fg-muted)]">
-                  Wavefront · Blender · Maya
+                  .obj + .mtl materials · Blender · Maya
                 </span>
               </button>
+
+              <p className="text-[11px] leading-snug text-[var(--studio-fg-muted)] sm:col-span-2">
+                OBJ downloads matching .obj and .mtl files. Keep both in the same folder for Blender/Maya colors, or use GLB for a single self-contained file (best for Windows 3D Viewer).
+              </p>
 
               <button
                 type="button"

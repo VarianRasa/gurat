@@ -6,6 +6,7 @@ import {
   type StrokePoint,
   type Vec3,
 } from '../core/types';
+import { computeFillTextureUv } from '../utils/ImagePixelSampler';
 
 export interface PlaneBasis {
   normal: THREE.Vector3;
@@ -372,6 +373,22 @@ export function buildFillGeometry(fill: FillPolygonData): THREE.BufferGeometry {
   const normals = new Float32Array(vertexCount * 3);
   const uvs = new Float32Array(vertexCount * 2);
 
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+  if (fill.texture) {
+    for (let i = 0; i < vertexCount; i++) {
+      const pu = allPoints2D[i][0];
+      const pv = allPoints2D[i][1];
+      if (pu < minU) minU = pu;
+      if (pu > maxU) maxU = pu;
+      if (pv < minV) minV = pv;
+      if (pv > maxV) maxV = pv;
+    }
+  }
+  const uvBounds = { minU, maxU, minV, maxV };
+
   for (let i = 0; i < vertexCount; i++) {
     const u = allPoints2D[i][0];
     const v = allPoints2D[i][1];
@@ -395,8 +412,14 @@ export function buildFillGeometry(fill: FillPolygonData): THREE.BufferGeometry {
     normals[p3] = nx;
     normals[p3 + 1] = ny;
     normals[p3 + 2] = nz;
-    uvs[p2] = u;
-    uvs[p2 + 1] = v;
+    if (fill.texture) {
+      const [tu, tv] = computeFillTextureUv(u, v, uvBounds, fill.texture);
+      uvs[p2] = tu;
+      uvs[p2 + 1] = tv;
+    } else {
+      uvs[p2] = u;
+      uvs[p2 + 1] = v;
+    }
   }
 
   const geometry = new THREE.BufferGeometry();
@@ -657,4 +680,175 @@ export function createPortalFrameArtwork(opts: PortalFrameArtworkOptions): {
   };
 
   return { fill, borderStroke };
+}
+
+export interface CoplanarFillLayerPlacement {
+  readonly stackIndex: number;
+  readonly hasCoplanarOverlap: boolean;
+  readonly normalOffset: Vec3;
+  readonly renderOrder: number;
+  readonly polygonOffsetFactor: number;
+  readonly polygonOffsetUnits: number;
+}
+
+const COPLANAR_NORMAL_DOT_MIN = 0.995;
+const COPLANAR_PLANE_DIST_MAX = 0.02;
+const COPLANAR_AABB_PAD = 0.005;
+
+/**
+ * Computes deterministic non-z-fighting depth separation and render order for coplanar
+ * overlapping world-space Fill polygons (e.g. a window fill painted on top of a wall fill).
+ * Keeps non-overlapping siblings on the same stack level and keeps all fills behind strokes
+ * (renderOrder < 0 and normal lift < flat stroke SURFACE_BIAS = 0.002).
+ */
+export function computeCoplanarFillLayerMap(
+  fills: Iterable<FillPolygonData>,
+  groupOrder?: ReadonlyMap<string, number>,
+): Map<string, CoplanarFillLayerPlacement> {
+  interface Entry {
+    fill: FillPolygonData;
+    orderIdx: number;
+    groupIdx: number;
+    normal: THREE.Vector3;
+    origin: THREE.Vector3;
+    minX: number;
+    minY: number;
+    minZ: number;
+    maxX: number;
+    maxY: number;
+    maxZ: number;
+  }
+
+  const worldEntries: Entry[] = [];
+  let seq = 0;
+  for (const fill of fills) {
+    if ((fill.canvasId ?? null) !== null) continue;
+    const basis = computePlaneBasis(fill.planeNormal, fill.planeTangent);
+    const ox = Number.isFinite(fill.planeOrigin[0]) ? fill.planeOrigin[0] : 0;
+    const oy = Number.isFinite(fill.planeOrigin[1]) ? fill.planeOrigin[1] : 0;
+    const oz = Number.isFinite(fill.planeOrigin[2]) ? fill.planeOrigin[2] : 0;
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let maxZ = -Infinity;
+    for (const [u, v] of fill.contour) {
+      if (!Number.isFinite(u) || !Number.isFinite(v)) continue;
+      const wx = ox + basis.tangent.x * u + basis.bitangent.x * v;
+      const wy = oy + basis.tangent.y * u + basis.bitangent.y * v;
+      const wz = oz + basis.tangent.z * u + basis.bitangent.z * v;
+      if (wx < minX) minX = wx;
+      if (wy < minY) minY = wy;
+      if (wz < minZ) minZ = wz;
+      if (wx > maxX) maxX = wx;
+      if (wy > maxY) maxY = wy;
+      if (wz > maxZ) maxZ = wz;
+    }
+    if (!Number.isFinite(minX)) {
+      minX = maxX = ox;
+      minY = maxY = oy;
+      minZ = maxZ = oz;
+    }
+
+    worldEntries.push({
+      fill,
+      orderIdx: seq++,
+      groupIdx: groupOrder?.get(fill.groupId) ?? 0,
+      normal: basis.normal,
+      origin: new THREE.Vector3(ox, oy, oz),
+      minX,
+      minY,
+      minZ,
+      maxX,
+      maxY,
+      maxZ,
+    });
+  }
+
+  // Sort by group stacking order first, then creation/array order within a group
+  worldEntries.sort((a, b) => a.groupIdx - b.groupIdx || a.orderIdx - b.orderIdx);
+
+  const count = worldEntries.length;
+  const stackIndices = new Array<number>(count).fill(0);
+  const hasOverlap = new Array<boolean>(count).fill(false);
+  const diff = new THREE.Vector3();
+
+  for (let i = 0; i < count; i++) {
+    const cur = worldEntries[i];
+    let maxBelow = -1;
+    for (let j = 0; j < i; j++) {
+      const prev = worldEntries[j];
+      // Different animation frames never render simultaneously when exporting/playing
+      if (
+        cur.fill.frameIndex !== undefined &&
+        prev.fill.frameIndex !== undefined &&
+        cur.fill.frameIndex !== prev.fill.frameIndex
+      ) {
+        continue;
+      }
+      if (Math.abs(cur.normal.dot(prev.normal)) < COPLANAR_NORMAL_DOT_MIN) continue;
+      diff.subVectors(cur.origin, prev.origin);
+      if (Math.abs(diff.dot(prev.normal)) > COPLANAR_PLANE_DIST_MAX) continue;
+      const boxesOverlap =
+        cur.minX <= prev.maxX + COPLANAR_AABB_PAD &&
+        cur.maxX >= prev.minX - COPLANAR_AABB_PAD &&
+        cur.minY <= prev.maxY + COPLANAR_AABB_PAD &&
+        cur.maxY >= prev.minY - COPLANAR_AABB_PAD &&
+        cur.minZ <= prev.maxZ + COPLANAR_AABB_PAD &&
+        cur.maxZ >= prev.minZ - COPLANAR_AABB_PAD;
+      if (!boxesOverlap) continue;
+
+      hasOverlap[i] = true;
+      hasOverlap[j] = true;
+      if (stackIndices[j] > maxBelow) {
+        maxBelow = stackIndices[j];
+      }
+    }
+    if (maxBelow >= 0) {
+      stackIndices[i] = maxBelow + 1;
+    }
+  }
+
+  const result = new Map<string, CoplanarFillLayerPlacement>();
+  for (let i = 0; i < count; i++) {
+    const entry = worldEntries[i];
+    const k = stackIndices[i];
+    const overlapped = hasOverlap[i];
+    if (!overlapped) {
+      result.set(entry.fill.id, {
+        stackIndex: 0,
+        hasCoplanarOverlap: false,
+        normalOffset: [0, 0, 0],
+        renderOrder: -1,
+        polygonOffsetFactor: 1,
+        polygonOffsetUnits: 1,
+      });
+      continue;
+    }
+
+    // Sub-millimeter separation along planeNormal stays strictly below flat stroke SURFACE_BIAS (0.002)
+    // while exceeding 24-bit depth-buffer precision across camera distances & grazing orbit angles.
+    const lift =
+      k <= 0
+        ? 0
+        : k <= 2
+          ? k * 0.0007
+          : 0.0014 + Math.min(0.00045, (k - 2) * 0.00015);
+    result.set(entry.fill.id, {
+      stackIndex: k,
+      hasCoplanarOverlap: true,
+      normalOffset: [
+        entry.normal.x * lift,
+        entry.normal.y * lift,
+        entry.normal.z * lift,
+      ],
+      renderOrder: -50 + Math.min(48, k),
+      polygonOffsetFactor: Math.max(0.25, 1.5 - k * 0.25),
+      polygonOffsetUnits: Math.max(0.5, 2.5 - k * 0.5),
+    });
+  }
+
+  return result;
 }

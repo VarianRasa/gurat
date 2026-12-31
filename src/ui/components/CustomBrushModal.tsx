@@ -38,6 +38,10 @@ import {
   type TubeProfile,
 } from '../../engine/core/types';
 import {
+  exportBrushToFormat,
+  type ExternalBrushExportFormat,
+} from '../../storage/BrushExporter';
+import {
   deserializeBrushFile,
   isValidCustomTipDataUrl,
   parseCustomBrushDefinition,
@@ -160,12 +164,15 @@ const SHADER_FX_LABELS: Readonly<Record<BrushShaderFx, string>> = {
   shimmer: 'Shimmer',
   'pulse-glow': 'Pulse Glow',
   'water-flow': 'Water Flow',
+  'glass-prism': 'Glass Prism',
+  'light-rays': 'Light Rays',
 };
 
 const MATERIAL_MODES: ReadonlyArray<{ id: MaterialMode; label: string }> = [
   { id: 'shaded', label: 'Shaded' },
   { id: 'shadeless', label: 'Shadeless' },
   { id: 'glow', label: 'Glow' },
+  { id: 'glass', label: 'Glass' },
   { id: 'cutout', label: 'Cutout' },
 ];
 
@@ -758,8 +765,13 @@ function renderScratchPad(
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  const isGlow = brush.defaultMaterialMode === 'glow' || Boolean(brush.shaderFx && brush.shaderFx !== 'none');
-  const useDarkSurface = isDarkTheme || isGlow;
+  const isGlass = brush.defaultMaterialMode === 'glass';
+  const isLightRays = brush.shaderFx === 'light-rays';
+  const isGlow =
+    brush.defaultMaterialMode === 'glow' ||
+    isLightRays ||
+    Boolean(brush.shaderFx && brush.shaderFx !== 'none' && !isGlass);
+  const useDarkSurface = isDarkTheme || isGlow || isGlass;
   ctx.fillStyle = useDarkSurface ? '#13161d' : '#f8f9fb';
   ctx.fillRect(0, 0, width, height);
 
@@ -772,7 +784,15 @@ function renderScratchPad(
 
   if (strokes.length === 0) return;
 
-  const baseHex = isGlow ? '#60a5fa' : useDarkSurface ? '#f4f5f7' : '#181a20';
+  const baseHex = isLightRays
+    ? '#fde68a'
+    : isGlass
+      ? '#bae6fd'
+      : isGlow
+        ? '#60a5fa'
+        : useDarkSurface
+          ? '#f4f5f7'
+          : '#181a20';
   const baseHsl = hexToHsl(baseHex);
   const hueJitter = brush.hueJitter ?? 0;
   const satJitter = brush.saturationJitter ?? 0;
@@ -794,8 +814,11 @@ function renderScratchPad(
 
     ctx.save();
     if (isGlow) {
-      ctx.shadowColor = brush.gradientEndColor ?? '#60a5fa';
-      ctx.shadowBlur = Math.max(10, basePx * 0.9);
+      ctx.shadowColor = brush.gradientEndColor ?? (isLightRays ? '#fbbf24' : '#60a5fa');
+      ctx.shadowBlur = Math.max(12, basePx * (isLightRays ? 1.25 : 0.9));
+    } else if (isGlass) {
+      ctx.shadowColor = '#e0f2fe';
+      ctx.shadowBlur = Math.max(6, basePx * 0.45);
     }
 
     if (brush.builder === 'scatter') {
@@ -1586,6 +1609,7 @@ export function CustomBrushModal({
   const [formError, setFormError] = useState<string | null>(null);
   const [tipError, setTipError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [exportFormat, setExportFormat] = useState<ExternalBrushExportFormat>('guratbrush');
 
   const profileId = useMemo(() => resolveProfileId(draft), [draft]);
   const isScatter = draft.builder === 'scatter';
@@ -1881,8 +1905,27 @@ export function CustomBrushModal({
     const validated = buildValidatedBrush();
     if (!validated) return;
     try {
-      downloadBrushFile(validated);
-      showToast(`Exported ${sanitizeBrushSlug(validated.name)}.guratbrush`);
+      if (exportFormat === 'guratbrush') {
+        downloadBrushFile(validated);
+        showToast(`Exported ${sanitizeBrushSlug(validated.name)}.guratbrush`);
+        return;
+      }
+      const exported = exportBrushToFormat(validated, exportFormat);
+      const blob = new Blob([exported.data as BlobPart], { type: exported.mimeType });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = exported.fileName;
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      try {
+        anchor.click();
+      } finally {
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+      const warnNote = exported.warnings.length > 0 ? ` (${exported.warnings[0]})` : '';
+      showToast(`Exported ${exported.fileName}${warnNote}`);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Failed to export brush file.');
     }
@@ -2140,7 +2183,7 @@ export function CustomBrushModal({
               <div
                 role="group"
                 aria-label="Material mode"
-                className="grid grid-cols-4 gap-1.5"
+                className="grid grid-cols-5 gap-1.5"
               >
                 {MATERIAL_MODES.map((mode) => {
                   const active = draft.defaultMaterialMode === mode.id;
@@ -2419,6 +2462,55 @@ export function CustomBrushModal({
                   onChange={(e) =>
                     updateDraft({ pressureOpacityInfluence: Number(e.target.value) })
                   }
+                  className="studio-slider w-full"
+                />
+              </div>
+
+              <div className="flex flex-col">
+                <div className="flex items-center justify-between text-[11.5px]">
+                  <label htmlFor={`${idPrefix}-p-curve`} className="font-medium">
+                    Pressure Curve
+                  </label>
+                  <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                    {(draft.pressureCurve ?? 1.0).toFixed(2)}
+                    {(draft.pressureCurve ?? 1.0) < 0.85
+                      ? ' Soft'
+                      : (draft.pressureCurve ?? 1.0) > 1.2
+                        ? ' Firm'
+                        : ' Linear'}
+                  </span>
+                </div>
+                <input
+                  id={`${idPrefix}-p-curve`}
+                  type="range"
+                  aria-label="Pressure Curve"
+                  min={0.35}
+                  max={2.5}
+                  step={0.05}
+                  value={draft.pressureCurve ?? 1.0}
+                  onChange={(e) => updateDraft({ pressureCurve: Number(e.target.value) })}
+                  className="studio-slider w-full"
+                />
+              </div>
+
+              <div className="flex flex-col">
+                <div className="flex items-center justify-between text-[11.5px]">
+                  <label htmlFor={`${idPrefix}-tilt-size`} className="font-medium">
+                    Stylus Tilt Width
+                  </label>
+                  <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                    {Math.round((draft.tiltSizeInfluence ?? 0) * 100)}%
+                  </span>
+                </div>
+                <input
+                  id={`${idPrefix}-tilt-size`}
+                  type="range"
+                  aria-label="Stylus Tilt Width"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={draft.tiltSizeInfluence ?? 0}
+                  onChange={(e) => updateDraft({ tiltSizeInfluence: Number(e.target.value) })}
                   className="studio-slider w-full"
                 />
               </div>
@@ -3025,14 +3117,38 @@ export function CustomBrushModal({
               <span>Import .guratbrush</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleExport}
-              className="studio-chip gap-1.5 px-3"
-            >
-              <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-              <span>Export .guratbrush</span>
-            </button>
+            <div className="flex items-center gap-1">
+              <select
+                aria-label="Brush export format"
+                value={exportFormat}
+                onChange={(e) => setExportFormat(e.target.value as ExternalBrushExportFormat)}
+                className="min-h-10 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2 text-[11.5px] font-medium text-[var(--studio-fg)]"
+              >
+                <option value="guratbrush">Gurat (.guratbrush)</option>
+                <option value="krita-kpp">Krita (.kpp, 2D lossy)</option>
+                <option value="mypaint-myb">MyPaint (.myb, 2D lossy)</option>
+                <option value="gimp-gbr">GIMP / Krita Tip (.gbr)</option>
+                <option value="png-tip">PNG Tip (CSP / Procreate)</option>
+              </select>
+              <button
+                type="button"
+                onClick={handleExport}
+                className="studio-chip gap-1.5 px-3"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span>
+                  {exportFormat === 'guratbrush'
+                    ? 'Export .guratbrush'
+                    : exportFormat === 'krita-kpp'
+                      ? 'Export .kpp'
+                      : exportFormat === 'mypaint-myb'
+                        ? 'Export .myb'
+                        : exportFormat === 'gimp-gbr'
+                          ? 'Export .gbr'
+                          : 'Export PNG Tip'}
+                </span>
+              </button>
+            </div>
 
             {isEditingExisting && onDeleteBrush ? (
               <button

@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import {
   Axis3d,
+  ChevronDown,
+  ChevronUp,
   Copy,
   FlipHorizontal2,
   FlipVertical2,
@@ -125,6 +127,30 @@ export function BottomContextDock() {
 
   const [draftBendDeg, setDraftBendDeg] = useState<{ id: string; value: number } | null>(null);
   const pendingBendRef = useRef<{ id: string; value: number } | null>(null);
+
+  const [isShortViewport, setIsShortViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerHeight <= 420 : false,
+  );
+  const [dockMinimized, setDockMinimized] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerHeight <= 420 : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => {
+      const short = window.innerHeight <= 420;
+      setIsShortViewport((prev) => {
+        if (short && !prev) {
+          setDockMinimized(true);
+        } else if (!short && prev) {
+          setDockMinimized(false);
+        }
+        return short;
+      });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const engineRef = useRef(engine);
   const modeRef = useRef(snapshot.transformMode);
@@ -370,13 +396,20 @@ export function BottomContextDock() {
     const effectivePadMode: TransformPadMode =
       disableRotate && transformPadMode === 'dial' ? 'joystick' : transformPadMode;
 
+    const effectiveBottomClass = isShortViewport ? 'bottom-2' : bottomOffsetClass;
+
     return (
       <div
         aria-label={dockTab === 'liquify' ? 'Liquify controls' : 'Transform controls'}
-        className={`pointer-events-none fixed inset-x-0 ${bottomOffsetClass} z-20 flex justify-center px-3 ${hideOnMobileDrawer}`}
+        className={`pointer-events-none fixed left-1/2 -translate-x-1/2 ${effectiveBottomClass} z-20 flex w-fit max-w-[calc(100vw-24px)] justify-center ${hideOnMobileDrawer}`}
       >
-        <div className="studio-pill studio-drawer-panel pointer-events-auto flex max-w-[calc(100vw-24px)] flex-col items-center gap-1.5 rounded-[26px] px-2.5 py-2">
-          {/* Top row: Transform | Liquify segmented toggle + selection badge */}
+        <div
+          data-testid="transform-dock-card"
+          className={`studio-pill studio-drawer-panel pointer-events-auto flex flex-col items-center gap-1.5 rounded-[26px] px-2.5 ${
+            dockMinimized ? 'max-w-[calc(100vw-160px)] py-1' : 'max-w-[calc(100vw-24px)] py-2'
+          }`}
+        >
+          {/* Top row: Transform | Liquify segmented toggle + selection badge + Minimize/Expand */}
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <div
               role="tablist"
@@ -416,8 +449,8 @@ export function BottomContextDock() {
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
-              {snapshot.activeTool === 'select' ? (
+            <div className="flex items-center gap-1.5">
+              {snapshot.activeTool === 'select' && !dockMinimized ? (
                 <div
                   role="group"
                   aria-label="Drag selection mode"
@@ -450,10 +483,25 @@ export function BottomContextDock() {
               <span className="px-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
                 {label}
               </span>
+
+              <button
+                type="button"
+                onClick={() => setDockMinimized((v) => !v)}
+                aria-label={dockMinimized ? 'Expand transform panel' : 'Minimize transform panel'}
+                aria-expanded={!dockMinimized}
+                title={dockMinimized ? 'Expand transform controls' : 'Minimize to keep 3D canvas clear'}
+                className="studio-btn h-10 w-10 shrink-0"
+              >
+                {dockMinimized ? (
+                  <ChevronUp className="h-4 w-4" strokeWidth={1.8} />
+                ) : (
+                  <ChevronDown className="h-4 w-4" strokeWidth={1.8} />
+                )}
+              </button>
             </div>
           </div>
 
-          {dockTab === 'liquify' ? (
+          {dockMinimized ? null : dockTab === 'liquify' ? (
             <div className="flex flex-wrap items-center justify-center gap-3">
               <div role="group" aria-label="Liquify mode" className="flex items-center gap-1">
                 {LIQUIFY_MODES.map((m) => (

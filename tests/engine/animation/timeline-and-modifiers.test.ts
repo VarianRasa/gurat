@@ -600,7 +600,8 @@ describe('VideoExporter animation mode & GuratEngine API surface', () => {
     expect(blob.size).toBeGreaterThan(0);
     expect(blob.type).toContain('video/webm');
     expect(modesSeen).toEqual(['animation', 'animation', 'animation', 'animation']);
-    expect(driver.renderFrame).toHaveBeenCalledTimes(4);
+    // 4 animated frames + 1 closing hold redraw so the final frame receives its full duration
+    expect(driver.renderFrame).toHaveBeenCalledTimes(5);
     expect(restoreSpy).toHaveBeenCalledTimes(1);
   });
 

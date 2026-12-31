@@ -384,11 +384,17 @@ function clampPixelateSize(value: number, fallback: number): number {
 }
 
 function isGlowMaterial(material: THREE.Material | undefined): boolean {
-  return material?.userData?.guratMode === 'glow';
+  return (
+    material?.userData?.guratMode === 'glow' ||
+    material?.userData?.guratShaderFx === 'light-rays'
+  );
 }
 
 function isGlowMesh(mesh: THREE.Mesh): boolean {
-  if (mesh.userData?.guratMode === 'glow') {
+  if (
+    mesh.userData?.guratMode === 'glow' ||
+    mesh.userData?.guratShaderFx === 'light-rays'
+  ) {
     return true;
   }
   const mat = mesh.material;

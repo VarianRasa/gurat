@@ -4,6 +4,7 @@ import {
   SAFE_CUSTOM_TIP_DATA_URL,
   type GrainTextureId,
 } from '../core/types';
+import { validateImageDataUrl } from '../utils/ImagePixelSampler';
 
 export type { GrainTextureId } from '../core/types';
 
@@ -1722,6 +1723,53 @@ export class BrushTextureFactory {
         }
       };
       img.src = dataUrl;
+    }
+
+    this.customTipCache.set(cacheKey, texture);
+    return texture;
+  }
+
+  /**
+   * Loads and caches a safe PNG/JPG/WebP image DataURL for 3D fill surface textures.
+   */
+  getFillImageTexture(dataUrl: string, repeatWrap = true): THREE.Texture | null {
+    if (!validateImageDataUrl(dataUrl).ok) {
+      return null;
+    }
+    const cacheKey = `fill:${repeatWrap ? 'r' : 'c'}:${dataUrl}`;
+    const cached = this.customTipCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    const texture = new THREE.Texture();
+    const wrap = repeatWrap ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
+    texture.wrapS = wrap;
+    texture.wrapT = wrap;
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.generateMipmaps = false;
+    texture.colorSpace = THREE.SRGBColorSpace;
+
+    if (typeof Image !== 'undefined') {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (this.customTipCache.get(cacheKey) !== texture) return;
+        texture.image = img;
+        texture.needsUpdate = true;
+      };
+      img.onerror = () => {
+        if (this.customTipCache.get(cacheKey) === texture) {
+          this.customTipCache.delete(cacheKey);
+          texture.dispose();
+        }
+      };
+      img.src = dataUrl;
+      if (img.complete && img.naturalWidth > 0) {
+        texture.image = img;
+        texture.needsUpdate = true;
+      }
     }
 
     this.customTipCache.set(cacheKey, texture);

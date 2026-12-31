@@ -42,20 +42,43 @@ function detectHingeEdge(canvas: CanvasPlaneData): HingeEdgePreset {
 }
 
 const NEW_CANVAS_OPTIONS: Array<{
-  id: 'view' | 'parallel-front' | 'parallel-back' | 'wall-x' | 'portal';
+  id: 'depth-stack' | 'view' | 'parallel-front' | 'parallel-back' | 'wall-x' | 'wall-z' | 'portal';
   label: string;
 }> = [
+  { id: 'depth-stack', label: '3-Depth Stack' },
   { id: 'view', label: 'View Plane' },
   { id: 'parallel-front', label: 'Parallel +Front' },
   { id: 'parallel-back', label: 'Parallel +Back' },
   { id: 'wall-x', label: 'Wall 90°' },
+  { id: 'wall-z', label: 'Wall Z 90°' },
   { id: 'portal', label: 'Portal Frame' },
 ];
 
+function computeCanvasNormalDepth(canvas: CanvasPlaneData): number {
+  const [rx, ry] = canvas.rotation;
+  const cx = Math.cos(rx);
+  const sx = Math.sin(rx);
+  const cy = Math.cos(ry);
+  const sy = Math.sin(ry);
+  // Facing normal for XYZ Euler rotation of (0, 0, 1)
+  const nx = sy * cx;
+  const ny = -sx;
+  const nz = cy * cx;
+  return canvas.position[0] * nx + canvas.position[1] * ny + canvas.position[2] * nz;
+}
+
 export function CanvasesRail() {
   const engine = useGuratStore((s) => s.engine);
-  const canvases = useGuratStore((s) => s.snapshot.canvases);
-  const activeCanvasId = useGuratStore((s) => s.snapshot.activeCanvasId);
+  const snapshot = useGuratStore((s) => s.snapshot);
+  const canvases = snapshot.canvases;
+  const activeCanvasId = snapshot.activeCanvasId;
+  const hasSelection =
+    snapshot.selectedStrokeIds.length > 0 ||
+    snapshot.selectedGuideId !== null ||
+    snapshot.selectedCanvasId !== null ||
+    snapshot.selectedFillIds.length > 0 ||
+    snapshot.selectedLightId !== null ||
+    snapshot.activeTool === 'liquify';
   const canvasesRailOpen = useGuratStore((s) => s.canvasesRailOpen);
   const layersCanvasId = useGuratStore((s) => s.layersCanvasId);
   const openPopover = useGuratStore((s) => s.openPopover);
@@ -159,6 +182,8 @@ export function CanvasesRail() {
   ) => {
     if (option === 'portal') {
       engine?.createPortalFrame();
+    } else if (option === 'depth-stack') {
+      engine?.createDepthStack?.();
     } else {
       engine?.createCanvasPlane(option);
     }
@@ -173,6 +198,8 @@ export function CanvasesRail() {
     <aside
       aria-label="Canvases rail"
       className={`pointer-events-none fixed top-[calc(var(--gurat-topbar-h,68px)+8px)] z-30 flex max-h-[calc(100vh-var(--gurat-topbar-h,68px)-32px)] flex-col gap-2 md:z-20 ${
+        hasSelection ? 'studio-canvases-short-with-dock' : ''
+      } ${
         isLeftHanded
           ? 'right-[74px] items-end sm:right-[78px] sm:flex-row-reverse'
           : 'left-[74px] items-start sm:left-[78px] sm:flex-row'
@@ -181,6 +208,8 @@ export function CanvasesRail() {
       {/* Expanded thumbnail rail */}
       <div
         className={`studio-popover studio-drawer-panel pointer-events-auto relative max-h-[calc(100vh-var(--gurat-topbar-h,68px)-32px)] min-h-0 w-[148px] shrink-0 flex-col gap-2 rounded-[22px] p-2 ${
+          hasSelection ? 'studio-canvases-short-with-dock' : ''
+        } ${
           layersCanvas ? 'hidden sm:flex' : 'flex'
         }`}
       >
@@ -189,16 +218,32 @@ export function CanvasesRail() {
           <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
             Canvases
           </span>
-          <button
-            type="button"
-            onClick={() => setCanvasesRailOpen(false)}
-            aria-label="Collapse Canvases"
-            aria-expanded={true}
-            title="Collapse Canvases rail"
-            className="studio-btn h-10 w-10 shrink-0"
-          >
-            <X className="h-4 w-4" strokeWidth={1.75} />
-          </button>
+          <div className="flex items-center gap-0.5">
+            {activeCanvasId !== null ? (
+              <button
+                type="button"
+                onClick={() => {
+                  engine?.setActiveCanvas(null);
+                  setLayersCanvasId(null);
+                }}
+                aria-label="Return to Free 3D"
+                title="Deactivate canvas plane and draw in free 3D"
+                className="studio-chip min-h-8 px-1.5 text-[10px]"
+              >
+                Free 3D
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => setCanvasesRailOpen(false)}
+              aria-label="Collapse Canvases"
+              aria-expanded={true}
+              title="Collapse Canvases rail"
+              className="studio-btn h-10 w-10 shrink-0"
+            >
+              <X className="h-4 w-4" strokeWidth={1.75} />
+            </button>
+          </div>
         </div>
 
         {/* Canvas cards */}
@@ -237,6 +282,10 @@ export function CanvasesRail() {
                         strokeWidth={1.6}
                       />
                     )}
+                    <span className="absolute bottom-0.5 left-1 text-[9.5px] font-medium tabular-nums text-[var(--studio-fg-muted)]">
+                      Z {computeCanvasNormalDepth(canvas) >= 0 ? '+' : ''}
+                      {computeCanvasNormalDepth(canvas).toFixed(1)}
+                    </span>
                     <span className="absolute bottom-0.5 right-1 text-[9.5px] font-medium tabular-nums text-[var(--studio-fg-muted)]">
                       {canvas.layers.length}L
                     </span>
@@ -413,6 +462,54 @@ export function CanvasesRail() {
             >
               <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
             </button>
+          </div>
+
+          <div className="studio-divider-x" aria-hidden="true" />
+
+          {/* Spatial Depth Shift (Closer / Farther along plane normal) */}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between px-0.5">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                Plane Depth
+              </span>
+              <span
+                aria-label="Canvas plane depth"
+                className="text-[11px] font-semibold tabular-nums text-[var(--studio-fg-muted)]"
+              >
+                Z {computeCanvasNormalDepth(layersCanvas) >= 0 ? '+' : ''}
+                {computeCanvasNormalDepth(layersCanvas).toFixed(2)}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                onClick={() => engine?.shiftCanvasDepth?.(layersCanvas.id, -0.6)}
+                aria-label="Push canvas farther"
+                title="Push canvas plane farther back along its facing normal"
+                className="studio-chip px-2 text-[11px]"
+              >
+                Farther (-)
+              </button>
+              <button
+                type="button"
+                onClick={() => engine?.shiftCanvasDepth?.(layersCanvas.id, 0.6)}
+                aria-label="Pull canvas closer"
+                title="Pull canvas plane closer forward along its facing normal"
+                className="studio-chip px-2 text-[11px]"
+              >
+                Closer (+)
+              </button>
+            </div>
+            {snapshot.selectedStrokeIds.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => engine?.moveSelectedStrokesToActiveCanvas?.()}
+                aria-label="Move selected strokes to this canvas"
+                className="studio-chip studio-chip-active w-full justify-center px-2 text-[11px]"
+              >
+                Move {snapshot.selectedStrokeIds.length} Selected Here
+              </button>
+            ) : null}
           </div>
 
           <div className="studio-divider-x" aria-hidden="true" />

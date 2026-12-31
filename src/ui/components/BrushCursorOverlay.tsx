@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { resolveBrushPresetForDimension } from '../../engine/brushes/BrushDimension';
 import { getBrushPreset } from '../../engine/brushes/BrushPresets';
 import type { BrushPreset, ToolId } from '../../engine/core/types';
 import { useGuratStore } from '../store/useGuratStore';
@@ -579,8 +580,12 @@ export function BrushCursorOverlay({
     publishModalOpen;
 
   const activePreset = getBrushPreset(snapshot.brushId);
+  const effectiveCursorPreset = resolveBrushPresetForDimension(
+    activePreset,
+    snapshot.brushDimensionMode,
+  ).preset;
   const spec = resolveBrushCursorSpec({
-    preset: activePreset,
+    preset: effectiveCursorPreset,
     activeTool: snapshot.activeTool,
     brushSize: snapshot.brushSize,
     liquifyRadius: snapshot.liquifyRadius,

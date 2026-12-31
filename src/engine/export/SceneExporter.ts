@@ -27,16 +27,32 @@ function clamp01(value: number): number {
   return value;
 }
 
-function createExportMaterial(materialConfig: StrokeMaterialConfig): THREE.Material {
+function createExportMaterial(
+  materialConfig: StrokeMaterialConfig,
+  sourceMaterial?: THREE.Material | THREE.Material[],
+): THREE.Material {
   const { color, mode } = materialConfig;
   const opacity = clamp01(materialConfig.opacity);
-  const transparent = opacity < 0.999;
+  const singleSource = Array.isArray(sourceMaterial) ? sourceMaterial[0] : sourceMaterial;
+  const sourceMap =
+    singleSource &&
+    'map' in singleSource &&
+    singleSource.map instanceof THREE.Texture &&
+    Boolean(singleSource.userData?.guratFillTextureUrl)
+      ? singleSource.map
+      : null;
+
+  const isGlass = mode === 'glass';
+  const effectiveOpacity = isGlass ? Math.min(opacity, 0.48) : opacity;
+  const transparent = isGlass || effectiveOpacity < 0.999;
+  const effectiveColor = sourceMap ? '#ffffff' : color;
 
   if (mode === 'shadeless') {
     return new THREE.MeshBasicMaterial({
-      color,
+      color: effectiveColor,
+      ...(sourceMap ? { map: sourceMap } : {}),
       side: THREE.DoubleSide,
-      opacity,
+      opacity: effectiveOpacity,
       transparent,
       depthWrite: !transparent,
     });
@@ -44,37 +60,53 @@ function createExportMaterial(materialConfig: StrokeMaterialConfig): THREE.Mater
 
   if (mode === 'glow') {
     return new THREE.MeshStandardMaterial({
-      color,
+      color: effectiveColor,
+      ...(sourceMap ? { map: sourceMap } : {}),
       emissive: new THREE.Color(color),
       emissiveIntensity: 1.5,
       roughness: 0.3,
       metalness: 0,
       side: THREE.DoubleSide,
-      opacity,
+      opacity: effectiveOpacity,
       transparent,
       depthWrite: !transparent,
     });
   }
 
+  if (isGlass) {
+    return new THREE.MeshStandardMaterial({
+      color: effectiveColor,
+      ...(sourceMap ? { map: sourceMap } : {}),
+      roughness: 0.08,
+      metalness: 0.14,
+      side: THREE.DoubleSide,
+      opacity: effectiveOpacity,
+      transparent: true,
+      depthWrite: false,
+    });
+  }
+
   if (mode === 'cutout') {
     return new THREE.MeshStandardMaterial({
-      color,
+      color: effectiveColor,
+      ...(sourceMap ? { map: sourceMap } : {}),
       roughness: 0.78,
       metalness: 0,
       alphaTest: CUTOUT_ALPHA_TEST,
       side: THREE.DoubleSide,
-      opacity,
+      opacity: effectiveOpacity,
       transparent,
       depthWrite: !transparent,
     });
   }
 
   return new THREE.MeshStandardMaterial({
-    color,
+    color: effectiveColor,
+    ...(sourceMap ? { map: sourceMap } : {}),
     roughness: 0.72,
     metalness: 0.04,
     side: THREE.DoubleSide,
-    opacity,
+    opacity: effectiveOpacity,
     transparent,
     depthWrite: !transparent,
   });
@@ -111,10 +143,10 @@ function appendExportMesh(
   tempGeometries: THREE.BufferGeometry[],
   tempMaterials: THREE.Material[],
 ): void {
-  // Clone geometry and attach clean PBR/Unlit material (no GLSL hooks or DataTextures)
-  // so exported .glb files open reliably across Blender, Unity, and Three.js.
+  // Clone geometry and attach clean PBR/Unlit material (preserving mapped fill image textures
+  // when present, without GLSL hooks or procedural DataTextures) so .glb files open reliably.
   const geometry = sourceMesh.geometry.clone();
-  const material = createExportMaterial(materialConfig);
+  const material = createExportMaterial(materialConfig, sourceMesh.material);
   tempGeometries.push(geometry);
   tempMaterials.push(material);
 

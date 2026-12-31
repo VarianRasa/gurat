@@ -8,7 +8,7 @@ export interface StrokePoint {
   t: number;
 }
 
-export type MaterialMode = 'shaded' | 'shadeless' | 'glow' | 'cutout';
+export type MaterialMode = 'shaded' | 'shadeless' | 'glow' | 'cutout' | 'glass';
 
 export type PatternType = 'none' | 'dot' | 'line' | 'cross' | 'terrazzo' | 'stippled';
 
@@ -151,6 +151,8 @@ export const BRUSH_GEOMETRY_KINDS = [
 
 export type BrushGeometryKind = (typeof BRUSH_GEOMETRY_KINDS)[number];
 
+export type BrushDimensionMode = '2d' | '3d';
+
 export const HULL_STYLES = ['faceted', 'diamond', 'smooth', 'ribbon-hull'] as const;
 
 export type HullStyle = (typeof HULL_STYLES)[number];
@@ -176,6 +178,8 @@ export const BRUSH_SHADER_FX_IDS = [
   'shimmer',
   'pulse-glow',
   'water-flow',
+  'glass-prism',
+  'light-rays',
 ] as const;
 
 export type BrushShaderFx = (typeof BRUSH_SHADER_FX_IDS)[number];
@@ -210,6 +214,10 @@ export interface BrushPreset {
   tubeSides?: number;
   pressureSizeInfluence?: number;
   pressureOpacityInfluence?: number;
+  /** Gamma exponent for stylus/velocity pressure response in [0.35, 2.5]; < 1 = soft, > 1 = firm. */
+  pressureCurve?: number;
+  /** Stylus tilt widening influence in [0, 1]; tilts widen stroke radius for pencil/sumi shading. */
+  tiltSizeInfluence?: number;
   spacing?: number;
   jitterScale?: number;
   jitterRotation?: number;
@@ -307,6 +315,37 @@ export interface CanvasPlaneData {
 
 export type AnimationFps = 6 | 12 | 24;
 
+export type MotionEasing = 'linear' | 'ease-in-out' | 'ease-in' | 'ease-out' | 'step';
+
+export interface MotionKeyframe {
+  frame: number;
+  position: Vec3;
+  rotation: Vec3;
+  scale: Vec3;
+  opacity: number;
+  easing: MotionEasing;
+}
+
+export interface MotionTrackData {
+  groupId: string;
+  enabled: boolean;
+  startFrame?: number;
+  endFrame?: number;
+  keyframes: MotionKeyframe[];
+}
+
+export interface AudioTrackData {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  durationSec: number;
+  startFrame: number;
+  volume: number;
+  muted: boolean;
+  waveformPeaks?: number[];
+}
+
 export interface AnimationConfig {
   enabled: boolean;
   frameCount: number;
@@ -317,6 +356,16 @@ export interface AnimationConfig {
   onionSkinBefore: number;
   onionSkinAfter: number;
   onionSkinOpacity: number;
+  /** Optional per-frame hold counts (frameIndex -> hold frames in [2..24]; omitted frames default to 1). */
+  frameHolds?: Record<number, number>;
+  /** Optional 0-based inclusive playback/export start frame. */
+  playbackStart?: number;
+  /** Optional 0-based inclusive playback/export end frame. */
+  playbackEnd?: number;
+  /** Optional per-group keyframe & clip timing motion tracks keyed by GroupData.id. */
+  tracks?: Record<string, MotionTrackData>;
+  /** Optional synchronized audio tracks (MP3/WAV/OGG/M4A data URLs). */
+  audioTracks?: AudioTrackData[];
 }
 
 export interface GroupModifiers {
@@ -328,6 +377,27 @@ export interface GroupModifiers {
   outlineEnabled: boolean;
   outlineWidth: number;
   outlineColor: string;
+}
+
+export type FillTextureFit = 'tile' | 'stretch';
+
+export interface FillTextureConfig {
+  imageDataUrl: string;
+  name?: string;
+  fit: FillTextureFit;
+  scale: number;
+  rotation: number;
+  offset: [number, number];
+}
+
+export type ReferenceSwatchKind = 'reference' | 'texture';
+
+export interface ReferenceSwatchItem {
+  id: string;
+  name: string;
+  imageDataUrl: string;
+  aspect: number;
+  kind: ReferenceSwatchKind;
 }
 
 export interface FillPolygonData {
@@ -343,6 +413,7 @@ export interface FillPolygonData {
   contour: Array<[number, number]>;
   holes?: Array<Array<[number, number]>>;
   material: StrokeMaterialConfig;
+  texture?: FillTextureConfig;
 }
 
 export interface StrokeData {
@@ -353,6 +424,7 @@ export interface StrokeData {
   canvasLayerId?: string | null;
   frameIndex?: number;
   brushId: string;
+  dimensionMode?: BrushDimensionMode;
   size: number;
   material: StrokeMaterialConfig;
   points: StrokePoint[];
@@ -537,6 +609,7 @@ export interface GuratProject {
   lights: SceneLightData[];
   strokes: StrokeData[];
   customBrushes?: CustomBrushDefinition[];
+  referenceSwatches?: ReferenceSwatchItem[];
 }
 
 export function createDefaultAnimationConfig(): AnimationConfig {

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { HullStyle, MoldingProfile, StrokeData, StrokePoint } from '../core/types';
 import { getBrushPreset, type BrushPreset, type TubeProfile } from './BrushPresets';
+import { resolveBrushPresetForDimension } from './BrushDimension';
 import {
   computeParallelTransportFrames,
   isClosedStrokeLoop,
@@ -978,6 +979,7 @@ function buildScatter(
   preset: BrushPreset,
   baseRadius: number,
   colorSampler: ColorSampler,
+  flattenStamps = false,
 ): void {
   const seed = hashStringFNV1a(strokeId || 'gurat-default-scatter');
   const rng = createMulberry32(seed);
@@ -1009,8 +1011,8 @@ function buildScatter(
     const offsetFwd = (rng() * 2 - 1) * jitterOffset * 0.35 * radius;
     const scaleFactor = Math.max(0.25, 1 + (rng() * 2 - 1) * jitterScale);
     const angle = (rng() * 2 - 1) * jitterRotation;
-    const tiltX = isFoliage ? (rng() * 2 - 1) * 0.32 : 0;
-    const tiltY = isFoliage ? (rng() * 2 - 1) * 0.32 : 0;
+    const tiltX = !flattenStamps && isFoliage ? (rng() * 2 - 1) * 0.32 : 0;
+    const tiltY = !flattenStamps && isFoliage ? (rng() * 2 - 1) * 0.32 : 0;
 
     const stampPos = pos
       .clone()
@@ -1103,6 +1105,8 @@ function buildMultiBristle(
   preset: BrushPreset,
   baseRadius: number,
   colorSampler: ColorSampler,
+  isClosed = false,
+  volumetric = false,
 ): void {
   const count = Math.round(clampRange(preset.bristleCount ?? 5, 2, 12));
   const spread = clampRange(preset.bristleSpread ?? 1.2, 0.2, 2.5);
@@ -1124,7 +1128,11 @@ function buildMultiBristle(
         position: f.position.clone().addScaledVector(side, offset),
         radius: Math.max(1e-4, f.radius * (0.28 + 0.14 * rng())),
       };
-      emitDabDisc(sink, localFrame, n, 1, op, colorSampler.sample(0.5, b));
+      if (volumetric) {
+        emitUvSphereDab(sink, localFrame, 6, op, colorSampler.sample(0.5, b));
+      } else {
+        emitDabDisc(sink, localFrame, n, 1, op, colorSampler.sample(0.5, b));
+      }
     }
     return;
   }
@@ -1147,6 +1155,13 @@ function buildMultiBristle(
     baseWidths[i] = Math.max(1e-4, baseRadius * 0.08, f.radius * nibScale);
   }
 
+  if (isClosed && frames.length >= 2) {
+    const lastIdx = frames.length - 1;
+    sides[lastIdx].copy(sides[0]);
+    baseWidths[lastIdx] = baseWidths[0];
+    guideNormals[lastIdx].copy(guideNormals[0]);
+  }
+
   const uvScale = Math.max(baseRadius * 3.0, 1e-4);
   const widthFactorBase = Math.max(0.14, (spread * 0.65) / count);
 
@@ -1156,8 +1171,78 @@ function buildMultiBristle(
     const hairWidthScale = widthFactorBase * (0.65 + 0.6 * rng());
     const uPhase = rng() * 2.5;
     const lift = SURFACE_BIAS + (b % 4) * 0.00025;
-    const startV = sink.vertexCount;
 
+    if (volumetric) {
+      const subSides = 4;
+      let prevRing = -1;
+      for (let i = 0; i < frames.length; i++) {
+        const f = frames[i];
+        const n = guideNormals[i];
+        const side = sides[i];
+        const w = baseWidths[i];
+        const centerOff = laneShift * w * 1.15;
+        const hairR = Math.max(1e-4, w * hairWidthScale * 1.15);
+        const u = f.arcLength / uvScale + uPhase;
+        const op = computePointOpacity(f.pressure, f.t, opacityInfluence, !isClosed);
+        const rgb = colorSampler.sample(f.t, b * 131 + i);
+        const hairPos = new THREE.Vector3(
+          f.position.x + side.x * centerOff + n.x * lift,
+          f.position.y + side.y * centerOff + n.y * lift,
+          f.position.z + side.z * centerOff + n.z * lift,
+        );
+        const hairFrame: TransportFrame = {
+          ...f,
+          position: hairPos,
+          radius: hairR,
+        };
+        const ring = emitTubeRing(sink, hairFrame, 'round', subSides, 1, 0, 0, u, op, rgb);
+        if (i === 0 && !isClosed) {
+          const startPole = sink.pushVertex(
+            hairPos.x - f.tangent.x * hairR * 0.5,
+            hairPos.y - f.tangent.y * hairR * 0.5,
+            hairPos.z - f.tangent.z * hairR * 0.5,
+            -f.tangent.x,
+            -f.tangent.y,
+            -f.tangent.z,
+            u,
+            0.5,
+            op,
+            rgb[0],
+            rgb[1],
+            rgb[2],
+          );
+          for (let s = 0; s < subSides; s++) {
+            sink.pushTriangle(startPole, ring + s + 1, ring + s);
+          }
+        }
+        if (prevRing >= 0) {
+          stitchTubeRings(sink, prevRing, ring, subSides);
+        }
+        if (i === frames.length - 1 && !isClosed) {
+          const endPole = sink.pushVertex(
+            hairPos.x + f.tangent.x * hairR * 0.5,
+            hairPos.y + f.tangent.y * hairR * 0.5,
+            hairPos.z + f.tangent.z * hairR * 0.5,
+            f.tangent.x,
+            f.tangent.y,
+            f.tangent.z,
+            u,
+            0.5,
+            op,
+            rgb[0],
+            rgb[1],
+            rgb[2],
+          );
+          for (let s = 0; s < subSides; s++) {
+            sink.pushTriangle(ring + s, ring + s + 1, endPole);
+          }
+        }
+        prevRing = ring;
+      }
+      continue;
+    }
+
+    const startV = sink.vertexCount;
     for (let i = 0; i < frames.length; i++) {
       const f = frames[i];
       const n = guideNormals[i];
@@ -1166,7 +1251,7 @@ function buildMultiBristle(
       const centerOff = laneShift * w * 1.15;
       const hairW = Math.max(1e-4, w * hairWidthScale);
       const u = f.arcLength / uvScale + uPhase;
-      const op = computePointOpacity(f.pressure, f.t, opacityInfluence, true);
+      const op = computePointOpacity(f.pressure, f.t, opacityInfluence, !isClosed);
       const rgb = colorSampler.sample(f.t, b * 131 + i);
       const cx = f.position.x + side.x * centerOff + n.x * lift;
       const cy = f.position.y + side.y * centerOff + n.y * lift;
@@ -1440,6 +1525,7 @@ function buildChainStamp(
   preset: BrushPreset,
   baseRadius: number,
   colorSampler: ColorSampler,
+  flattenLinks = false,
 ): void {
   const rng = createMulberry32(hashStringFNV1a(strokeId || 'gurat-chain-stamp'));
   const chainRepeat = clampRange(preset.chainRepeat ?? 0.9, 0.3, 3.0);
@@ -1468,8 +1554,9 @@ function buildChainStamp(
     const offsetSide = (rng() * 2 - 1) * jitterOffset * radius * 0.3;
     const center = pos.clone().addScaledVector(side, offsetSide);
     const rgb = colorSampler.sample(t, linkIdx);
-    // Alternate link plane by 90 degrees around the tangent axis for real interlocking 3D silhouette
-    const linkNormal = linkIdx % 2 === 0 ? orthoN : side;
+    // Alternate link plane by 90 degrees in 3D mode, or stay strictly flat on the surface in 2D mode
+    const linkNormal = flattenLinks || linkIdx % 2 === 0 ? orthoN : side;
+    const linkBias = flattenLinks ? SURFACE_BIAS + (linkIdx % 5) * 0.0002 : 0;
     emitScatterStamp(
       sink,
       center,
@@ -1479,7 +1566,7 @@ function buildChainStamp(
       0,
       0,
       0,
-      0,
+      linkBias,
       opacity,
       rgb,
       0.72,
@@ -2654,7 +2741,12 @@ function populateSink(
     return false;
   }
 
-  const resolvedPreset = preset ?? getBrushPreset(stroke.brushId);
+  const basePreset = preset ?? getBrushPreset(stroke.brushId);
+  const {
+    preset: resolvedPreset,
+    isFlatOverride,
+    isVolumetricOverride,
+  } = resolveBrushPresetForDimension(basePreset, stroke.dimensionMode);
   const baseRadius = Math.max(
     1e-4,
     Number.isFinite(stroke.size) ? Math.abs(stroke.size) : resolvedPreset.defaultSize,
@@ -2674,6 +2766,8 @@ function populateSink(
     resolvedPreset.taperStart,
     resolvedPreset.taperEnd,
     resolvedPreset.pressureSizeInfluence ?? 0.65,
+    resolvedPreset.pressureCurve ?? 1.0,
+    resolvedPreset.tiltSizeInfluence ?? 0,
   );
   if (frames.length === 0) {
     return false;
@@ -2704,16 +2798,44 @@ function populateSink(
       buildTube(sink, frames, resolvedPreset, baseRadius, colorSampler, closed);
       break;
     case 'scatter':
-      buildScatter(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
+      buildScatter(
+        sink,
+        stroke.id,
+        frames,
+        guideNormals,
+        resolvedPreset,
+        baseRadius,
+        colorSampler,
+        isFlatOverride,
+      );
       break;
     case 'multi-bristle':
-      buildMultiBristle(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
+      buildMultiBristle(
+        sink,
+        stroke.id,
+        frames,
+        guideNormals,
+        resolvedPreset,
+        baseRadius,
+        colorSampler,
+        closed,
+        isVolumetricOverride,
+      );
       break;
     case 'bevel-ribbon':
       buildBevelRibbon(sink, frames, guideNormals, resolvedPreset, baseRadius, colorSampler, closed);
       break;
     case 'chain-stamp':
-      buildChainStamp(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);
+      buildChainStamp(
+        sink,
+        stroke.id,
+        frames,
+        guideNormals,
+        resolvedPreset,
+        baseRadius,
+        colorSampler,
+        isFlatOverride,
+      );
       break;
     case 'volumetric-cluster':
       buildVolumetricCluster(sink, stroke.id, frames, guideNormals, resolvedPreset, baseRadius, colorSampler);

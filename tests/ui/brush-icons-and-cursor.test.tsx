@@ -2,6 +2,7 @@
 import { useRef } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getBrushNativeDimension } from '../../src/engine/brushes/BrushDimension';
 import { BRUSH_PACKS, BRUSH_PRESETS, getBrushPreset } from '../../src/engine/brushes/BrushPresets';
 import { EventBus } from '../../src/engine/core/EventBus';
 import {
@@ -21,8 +22,11 @@ import { useGuratStore } from '../../src/ui/store/useGuratStore';
 
 function createMockEngine(initial: Partial<EngineSnapshot> = {}) {
   const events = new EventBus<GuratEngineEvents>();
+  const base = createDefaultEngineSnapshot();
+  const initialBrushId = initial.brushId ?? base.brushId;
   let snapshot: EngineSnapshot = {
-    ...createDefaultEngineSnapshot(),
+    ...base,
+    brushDimensionMode: getBrushNativeDimension(getBrushPreset(initialBrushId)),
     ...initial,
   };
   let pxPerUnit = 130;
@@ -40,7 +44,12 @@ function createMockEngine(initial: Partial<EngineSnapshot> = {}) {
       pxPerUnit = next;
       events.emit('cameraChange', [0, 0, 0, 1]);
     },
-    setBrush: vi.fn((brushId: string) => emitSnapshot({ brushId })),
+    setBrush: vi.fn((brushId: string) =>
+      emitSnapshot({
+        brushId,
+        brushDimensionMode: getBrushNativeDimension(getBrushPreset(brushId)),
+      }),
+    ),
     setBrushSize: vi.fn((brushSize: number) => emitSnapshot({ brushSize })),
     setPressureEnabled: vi.fn((pressureEnabled: boolean) => emitSnapshot({ pressureEnabled })),
     setStabilization: vi.fn((stabilization: number) => emitSnapshot({ stabilization })),

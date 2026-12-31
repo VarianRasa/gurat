@@ -3,9 +3,11 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
+  BookmarkPlus,
   Box,
   BoxSelect,
   Copy,
+  Download,
   Eye,
   EyeOff,
   Image as ImageIcon,
@@ -13,7 +15,9 @@ import {
   Lightbulb,
   Loader2,
   Lock,
+  Maximize2,
   Merge,
+  Minimize2,
   Moon,
   Mouse,
   Move,
@@ -32,11 +36,27 @@ import {
   normalizeGroupModifiers,
   SURFACE_TEXTURES,
 } from '../../engine/stage/StageManager';
-import type { GroupModifiers, SurfaceTextureId } from '../../engine/core/types';
+import type { GroupModifiers, GuideData, SurfaceTextureId } from '../../engine/core/types';
+import {
+  createGuideTemplateFromGuide,
+  downloadGuideObjFile,
+  downloadGuideTemplateFile,
+  type GuideTemplate,
+} from '../../storage/GuideTemplateSerializer';
 import { useGuratStore } from '../store/useGuratStore';
 import { SunTrackball } from './SunTrackball';
 
-export function StageDrawer() {
+export interface StageDrawerProps {
+  onSaveGuideTemplate?: (guide: GuideData, customName?: string) => Promise<GuideTemplate | null> | void;
+  onExportGuideTemplate?: (guideOrTemplate: GuideData | GuideTemplate) => void;
+  onExportGuideObj?: (guideId: string) => void;
+}
+
+export function StageDrawer({
+  onSaveGuideTemplate,
+  onExportGuideTemplate,
+  onExportGuideObj,
+}: StageDrawerProps = {}) {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
   const stageOpen = useGuratStore((s) => s.stageOpen);
@@ -48,6 +68,9 @@ export function StageDrawer() {
   const setStageOpen = useGuratStore((s) => s.setStageOpen);
   const setStageTab = useGuratStore((s) => s.setStageTab);
   const setTheme = useGuratStore((s) => s.setTheme);
+  const setAiImageTo3DOpen = useGuratStore((s) => s.setAiImageTo3DOpen);
+  const referenceBoardOpen = useGuratStore((s) => s.referenceBoardOpen);
+  const setReferenceBoardOpen = useGuratStore((s) => s.setReferenceBoardOpen);
   const isLeftHanded = handedness === 'left';
 
   const idPrefix = useId();
@@ -81,6 +104,7 @@ export function StageDrawer() {
 
   const [importingKind, setImportingKind] = useState<'image' | 'model' | null>(null);
   const [resourceError, setResourceError] = useState<string | null>(null);
+  const [mobileExpanded, setMobileExpanded] = useState(false);
 
   const engineRef = useRef(engine);
 
@@ -248,7 +272,11 @@ export function StageDrawer() {
   return (
     <aside
       aria-label="Stage panel"
-      className={`studio-popover studio-drawer-panel fixed bottom-4 left-3 right-3 top-[calc(var(--gurat-topbar-h,68px)+8px)] z-30 flex w-auto flex-col overflow-hidden rounded-[22px] sm:bottom-[124px] sm:w-[340px] md:z-20 ${
+      className={`studio-popover studio-drawer-panel fixed bottom-3 left-3 right-3 z-30 flex w-auto flex-col overflow-hidden rounded-[22px] sm:bottom-[124px] sm:top-[calc(var(--gurat-topbar-h,68px)+8px)] sm:h-auto sm:max-h-[calc(100vh-var(--gurat-topbar-h,68px)-24px)] sm:w-[340px] md:z-20 ${
+        mobileExpanded
+          ? 'top-[calc(var(--gurat-topbar-h,68px)+8px)]'
+          : 'top-auto h-[46vh] max-h-[420px]'
+      } ${
         isLeftHanded ? 'sm:left-4 sm:right-auto' : 'sm:left-auto sm:right-4'
       } ${
         hasContextualDock
@@ -316,6 +344,21 @@ export function StageDrawer() {
             Back
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setMobileExpanded((prev) => !prev)}
+          aria-label={mobileExpanded ? 'Half-height sheet' : 'Expand sheet height'}
+          aria-expanded={mobileExpanded}
+          title={mobileExpanded ? 'Half-height sheet (show 3D canvas)' : 'Expand panel height'}
+          className="studio-btn shrink-0 sm:hidden"
+        >
+          {mobileExpanded ? (
+            <Minimize2 className="h-4 w-4" strokeWidth={1.75} />
+          ) : (
+            <Maximize2 className="h-4 w-4" strokeWidth={1.75} />
+          )}
+        </button>
 
         <button
           type="button"
@@ -877,7 +920,7 @@ export function StageDrawer() {
               ref={modelInputRef}
               type="file"
               aria-label="Upload 3D reference model"
-              accept=".glb,.gltf,.obj,model/gltf-binary,model/gltf+json"
+              accept=".glb,.gltf,.obj,.stl,model/gltf-binary,model/gltf+json,model/stl"
               className="sr-only"
               onChange={(e) => {
                 void handleImportModel(e.target.files?.[0]);
@@ -911,8 +954,31 @@ export function StageDrawer() {
                 <span>{importingKind === 'model' ? 'Loading...' : 'Import 3D Model'}</span>
               </button>
             </div>
+            <button
+              type="button"
+              onClick={() => setAiImageTo3DOpen(true)}
+              className="studio-chip w-full justify-center gap-1.5 px-2.5 text-[11.5px]"
+            >
+              <Sparkles className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <span>Image to 3D Guide (Local / External AI)</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={referenceBoardOpen}
+              onClick={() => setReferenceBoardOpen(!referenceBoardOpen)}
+              className={`studio-chip w-full justify-center gap-1.5 px-2.5 text-[11.5px] ${
+                referenceBoardOpen ? 'studio-chip-active' : ''
+              }`}
+            >
+              <ImageIcon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <span>
+                {referenceBoardOpen
+                  ? 'Hide Reference & Texture Board'
+                  : 'Open Reference & Texture Board'}
+              </span>
+            </button>
             <p className="text-[10.5px] leading-snug text-[var(--studio-fg-muted)]">
-              Supports PNG, JPG, WebP images and GLB, GLTF, or OBJ meshes.
+              Supports PNG/JPG/WebP images and GLB, GLTF, OBJ, or STL meshes (up to 25 MB, auto-converted to a blue 3D drawing guide). You can also drag &amp; drop onto canvas or press Ctrl+V (binary 3D clipboard paste depends on browser/OS).
             </p>
           </div>
 
@@ -1053,7 +1119,51 @@ export function StageDrawer() {
                           className="studio-slider w-full"
                         />
                       </div>
-                    ) : null}
+                    ) : (
+                      <div className="flex items-center justify-end gap-1 border-t border-[var(--studio-divider)] px-1 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onSaveGuideTemplate) void onSaveGuideTemplate(guide);
+                          }}
+                          aria-label={`Save ${guide.name} as template`}
+                          className="studio-chip min-h-9 gap-1 px-2 text-[10.5px]"
+                        >
+                          <BookmarkPlus className="h-3.5 w-3.5" strokeWidth={1.7} />
+                          <span>Save Template</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onExportGuideTemplate) {
+                              onExportGuideTemplate(guide);
+                            } else {
+                              downloadGuideTemplateFile(createGuideTemplateFromGuide(guide));
+                            }
+                          }}
+                          aria-label={`Export ${guide.name} template`}
+                          className="studio-chip min-h-9 gap-1 px-2 text-[10.5px]"
+                        >
+                          <Download className="h-3.5 w-3.5" strokeWidth={1.7} />
+                          <span>.guratguide</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onExportGuideObj) {
+                              onExportGuideObj(guide.id);
+                            } else if (engine) {
+                              const res = engine.exportGuideAsObj(guide.id);
+                              if (res) downloadGuideObjFile(res.name, res.objText);
+                            }
+                          }}
+                          aria-label={`Export ${guide.name} OBJ`}
+                          className="studio-chip min-h-9 px-2 text-[10.5px]"
+                        >
+                          OBJ
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}

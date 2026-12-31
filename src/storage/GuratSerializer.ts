@@ -10,6 +10,7 @@ import {
   type DefaultPlaneMode,
   type EnvironmentConfig,
   type FillPolygonData,
+  type FillTextureConfig,
   type GroupData,
   type GroupModifiers,
   type GuideData,
@@ -21,6 +22,7 @@ import {
   type PatternType,
   type PrimitiveKind,
   type RadialSymmetryConfig,
+  type ReferenceSwatchItem,
   type SceneLightData,
   type StrokeData,
   type StrokeMaterialConfig,
@@ -53,6 +55,7 @@ const VALID_MATERIAL_MODES: ReadonlySet<string> = new Set<MaterialMode>([
   'shadeless',
   'glow',
   'cutout',
+  'glass',
 ]);
 
 const VALID_PATTERNS: ReadonlySet<string> = new Set<PatternType>([
@@ -192,6 +195,23 @@ function roundCanvasPlane(c: CanvasPlaneData): CanvasPlaneData {
   return out;
 }
 
+function roundFillTexture(tex: FillTextureConfig): FillTextureConfig | undefined {
+  if (!SAFE_REFERENCE_IMAGE_DATA_URL.test(tex.imageDataUrl)) return undefined;
+  return {
+    imageDataUrl: tex.imageDataUrl,
+    ...(typeof tex.name === 'string' && tex.name.trim().length > 0
+      ? { name: tex.name.trim().slice(0, 80) }
+      : {}),
+    fit: tex.fit === 'stretch' ? 'stretch' : 'tile',
+    scale: round4(clampRange(tex.scale, 0.1, 10, 1), 1),
+    rotation: round4(tex.rotation, 0),
+    offset: [
+      round4(clampRange(tex.offset[0], -10, 10, 0), 0),
+      round4(clampRange(tex.offset[1], -10, 10, 0), 0),
+    ],
+  };
+}
+
 function roundFillPolygon(f: FillPolygonData): FillPolygonData {
   const out: FillPolygonData = {
     id: f.id,
@@ -210,6 +230,12 @@ function roundFillPolygon(f: FillPolygonData): FillPolygonData {
   }
   if (f.holes !== undefined) {
     out.holes = f.holes.map((ring) => ring.map((pt) => roundVec2(pt, [0, 0])));
+  }
+  if (f.texture !== undefined) {
+    const cleanTex = roundFillTexture(f.texture);
+    if (cleanTex) {
+      out.texture = cleanTex;
+    }
   }
   return out;
 }
@@ -230,7 +256,7 @@ function roundGroupModifiers(modifiers: GroupModifiers): GroupModifiers {
 
 function roundAnimationConfig(config: AnimationConfig): AnimationConfig {
   const normalized = normalizeAnimationConfig(config);
-  return {
+  const out: AnimationConfig = {
     enabled: normalized.enabled,
     frameCount: normalized.frameCount,
     fps: normalized.fps,
@@ -241,6 +267,22 @@ function roundAnimationConfig(config: AnimationConfig): AnimationConfig {
     onionSkinAfter: normalized.onionSkinAfter,
     onionSkinOpacity: round4(normalized.onionSkinOpacity, 0.25),
   };
+  if (normalized.frameHolds) {
+    out.frameHolds = { ...normalized.frameHolds };
+  }
+  if (normalized.playbackStart !== undefined) {
+    out.playbackStart = normalized.playbackStart;
+  }
+  if (normalized.playbackEnd !== undefined) {
+    out.playbackEnd = normalized.playbackEnd;
+  }
+  if (normalized.tracks) {
+    out.tracks = normalized.tracks;
+  }
+  if (normalized.audioTracks && normalized.audioTracks.length > 0) {
+    out.audioTracks = normalized.audioTracks;
+  }
+  return out;
 }
 
 function roundEnvironmentOverride(
@@ -519,6 +561,9 @@ export function serializeGuratProject(project: GuratProject): string {
         groupId: s.groupId,
         guideId: s.guideId,
         brushId: s.brushId,
+        ...(s.dimensionMode === '2d' || s.dimensionMode === '3d'
+          ? { dimensionMode: s.dimensionMode }
+          : {}),
         size: roundPositive4(s.size, DEFAULT_STROKE_SIZE),
         material: roundMaterial(s.material),
         points: s.points.map(roundStrokePoint),
@@ -546,6 +591,32 @@ export function serializeGuratProject(project: GuratProject): string {
     }
     if (sanitizedBrushes.length > 0) {
       compact.customBrushes = sanitizedBrushes;
+    }
+  }
+  if (Array.isArray(project.referenceSwatches) && project.referenceSwatches.length > 0) {
+    const cleanSwatches: ReferenceSwatchItem[] = [];
+    for (const sw of project.referenceSwatches) {
+      if (
+        sw &&
+        typeof sw.id === 'string' &&
+        sw.id.trim().length > 0 &&
+        typeof sw.imageDataUrl === 'string' &&
+        SAFE_REFERENCE_IMAGE_DATA_URL.test(sw.imageDataUrl)
+      ) {
+        cleanSwatches.push({
+          id: sw.id.trim().slice(0, 80),
+          name:
+            typeof sw.name === 'string' && sw.name.trim().length > 0
+              ? sw.name.trim().slice(0, 80)
+              : 'Reference',
+          imageDataUrl: sw.imageDataUrl,
+          aspect: roundPositive4(sw.aspect, 1),
+          kind: sw.kind === 'texture' ? 'texture' : 'reference',
+        });
+      }
+    }
+    if (cleanSwatches.length > 0) {
+      compact.referenceSwatches = cleanSwatches;
     }
   }
   return JSON.stringify(compact);
@@ -878,6 +949,28 @@ function parseFill(raw: unknown, index: number, defaultGroupId: string): FillPol
     fill.holes = holes;
   }
 
+  if (raw.texture !== undefined && isPlainObject(raw.texture)) {
+    const url = raw.texture.imageDataUrl;
+    if (typeof url === 'string' && SAFE_REFERENCE_IMAGE_DATA_URL.test(url)) {
+      const rawOffset = Array.isArray(raw.texture.offset) ? raw.texture.offset : [0, 0];
+      fill.texture = {
+        imageDataUrl: url,
+        ...(typeof raw.texture.name === 'string' && raw.texture.name.trim().length > 0
+          ? { name: raw.texture.name.trim().slice(0, 80) }
+          : {}),
+        fit: raw.texture.fit === 'stretch' ? 'stretch' : 'tile',
+        scale: isFiniteNumber(raw.texture.scale)
+          ? clampRange(raw.texture.scale, 0.1, 10, 1)
+          : 1,
+        rotation: isFiniteNumber(raw.texture.rotation) ? raw.texture.rotation : 0,
+        offset: [
+          isFiniteNumber(rawOffset[0]) ? clampRange(rawOffset[0], -10, 10, 0) : 0,
+          isFiniteNumber(rawOffset[1]) ? clampRange(rawOffset[1], -10, 10, 0) : 0,
+        ],
+      };
+    }
+  }
+
   return fill;
 }
 
@@ -1135,6 +1228,9 @@ function parseStroke(raw: unknown, index: number, defaultGroupId: string): Strok
     groupId: isNonEmptyString(raw.groupId) ? raw.groupId : defaultGroupId,
     guideId: typeof raw.guideId === 'string' ? raw.guideId : null,
     brushId: isNonEmptyString(raw.brushId) ? raw.brushId : DEFAULT_BRUSH_ID,
+    ...(raw.dimensionMode === '2d' || raw.dimensionMode === '3d'
+      ? { dimensionMode: raw.dimensionMode }
+      : {}),
     size: isFiniteNumber(raw.size) && raw.size > 0 ? raw.size : DEFAULT_STROKE_SIZE,
     material: hydrateMaterial(raw.material),
     points,
@@ -1210,6 +1306,32 @@ export function deserializeGuratProject(json: string): DeserializeResult {
   if (parsed.animation !== undefined) {
     if (!isPlainObject(parsed.animation)) {
       return { ok: false, error: 'Invalid field "animation": expected an object.' };
+    }
+    const rawHolds = parsed.animation.frameHolds;
+    if (rawHolds !== undefined) {
+      if (!isPlainObject(rawHolds)) {
+        return { ok: false, error: 'Invalid field "animation.frameHolds": expected an object.' };
+      }
+      for (const key of Object.keys(rawHolds)) {
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+          return { ok: false, error: 'Invalid key in "animation.frameHolds".' };
+        }
+      }
+    }
+    const rawTracks = parsed.animation.tracks;
+    if (rawTracks !== undefined) {
+      if (!isPlainObject(rawTracks)) {
+        return { ok: false, error: 'Invalid field "animation.tracks": expected an object.' };
+      }
+      for (const key of Object.keys(rawTracks)) {
+        if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+          return { ok: false, error: 'Invalid key in "animation.tracks".' };
+        }
+      }
+    }
+    const rawAudioTracks = parsed.animation.audioTracks;
+    if (rawAudioTracks !== undefined && !Array.isArray(rawAudioTracks)) {
+      return { ok: false, error: 'Invalid field "animation.audioTracks": expected an array.' };
     }
     animation = normalizeAnimationConfig(parsed.animation as Partial<AnimationConfig>);
   }
@@ -1307,6 +1429,30 @@ export function deserializeGuratProject(json: string): DeserializeResult {
     }
   }
 
+  const referenceSwatches: ReferenceSwatchItem[] = [];
+  if (Array.isArray(parsed.referenceSwatches)) {
+    for (const rawSw of parsed.referenceSwatches) {
+      if (!isPlainObject(rawSw)) continue;
+      if (
+        typeof rawSw.id === 'string' &&
+        rawSw.id.trim().length > 0 &&
+        typeof rawSw.imageDataUrl === 'string' &&
+        SAFE_REFERENCE_IMAGE_DATA_URL.test(rawSw.imageDataUrl)
+      ) {
+        referenceSwatches.push({
+          id: rawSw.id.trim().slice(0, 80),
+          name:
+            typeof rawSw.name === 'string' && rawSw.name.trim().length > 0
+              ? rawSw.name.trim().slice(0, 80)
+              : 'Reference',
+          imageDataUrl: rawSw.imageDataUrl,
+          aspect: isFiniteNumber(rawSw.aspect) && rawSw.aspect > 0 ? rawSw.aspect : 1,
+          kind: rawSw.kind === 'texture' ? 'texture' : 'reference',
+        });
+      }
+    }
+  }
+
   const radialSymmetry =
     parsed.radialSymmetry !== undefined
       ? hydrateRadialSymmetry(parsed.radialSymmetry)
@@ -1336,6 +1482,7 @@ export function deserializeGuratProject(json: string): DeserializeResult {
     mirror: hydrateMirror(parsed.mirror, defaults.mirror),
     ...(radialSymmetry ? { radialSymmetry } : {}),
     ...(animation !== undefined ? { animation } : {}),
+    ...(referenceSwatches.length > 0 ? { referenceSwatches } : {}),
     groups,
     guides,
     canvases,

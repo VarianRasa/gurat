@@ -402,6 +402,8 @@ export function computeParallelTransportFrames(
   taperStart: number,
   taperEnd: number,
   pressureSizeInfluence = 0.65,
+  pressureCurve = 1.0,
+  tiltSizeInfluence = 0,
 ): TransportFrame[] {
   if (points.length === 0) {
     return [];
@@ -409,18 +411,28 @@ export function computeParallelTransportFrames(
 
   const safeBaseRadius = Math.max(1e-4, Math.abs(finiteOr(baseRadius, 0.05)));
   const sizeInfluence = clamp(finiteOr(pressureSizeInfluence, 0.65), 0, 1);
+  const safePressureCurve = clamp(finiteOr(pressureCurve, 1.0), 0.35, 2.5);
+  const tiltInfluence = clamp(finiteOr(tiltSizeInfluence, 0), 0, 1);
   const deduped = deduplicateStrokePoints(points);
+
+  const evalDynamicRadiusScale = (pt: StrokePoint): { shapedPressure: number; scale: number } => {
+    const shapedPressure = Math.pow(clamp(pt.pressure, 0, 1), safePressureCurve);
+    const pressureFactor = 1 - sizeInfluence + sizeInfluence * shapedPressure;
+    const tiltMag = clamp(Math.hypot(pt.tilt[0], pt.tilt[1]), 0, 1);
+    const tiltFactor = 1 + tiltInfluence * tiltMag * 1.15;
+    return { shapedPressure, scale: pressureFactor * tiltFactor };
+  };
 
   if (deduped.length === 1) {
     const pt = deduped[0];
-    const pressureFactor = 1 - sizeInfluence + sizeInfluence * pt.pressure;
-    const radius = Math.max(safeBaseRadius * 0.08, 1e-4, safeBaseRadius * pressureFactor);
+    const { shapedPressure, scale } = evalDynamicRadiusScale(pt);
+    const radius = Math.max(safeBaseRadius * 0.08, 1e-4, safeBaseRadius * scale);
     return [
       buildFallbackFrame(
         sanitizePosition(pt.position),
         sanitizeNormal(pt.normal),
         radius,
-        pt.pressure,
+        shapedPressure,
       ),
     ];
   }
@@ -538,8 +550,8 @@ export function computeParallelTransportFrames(
     const endSmooth = te > 1e-5 ? smoothstep01(0, te, 1 - t) : 1;
     const minTip = 0.14;
     const taper = minTip + (1 - minTip) * startSmooth * endSmooth;
-    const pressureFactor = 1 - sizeInfluence + sizeInfluence * deduped[i].pressure;
-    const radius = Math.max(safeBaseRadius * 0.08, 1e-4, safeBaseRadius * pressureFactor * taper);
+    const { shapedPressure, scale } = evalDynamicRadiusScale(deduped[i]);
+    const radius = Math.max(safeBaseRadius * 0.08, 1e-4, safeBaseRadius * scale * taper);
 
     frames[i] = {
       position: positions[i],
@@ -547,7 +559,7 @@ export function computeParallelTransportFrames(
       normal: currN,
       binormal: currB,
       radius,
-      pressure: deduped[i].pressure,
+      pressure: shapedPressure,
       t,
       arcLength: arc,
     };

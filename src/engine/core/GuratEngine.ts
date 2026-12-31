@@ -5,9 +5,31 @@ import {
 } from 'three/examples/jsm/controls/TransformControls.js';
 import {
   TimelineManager,
+  clampFrameHold,
   computePopulatedFrames,
   evaluateFrameVisibility,
+  expandAnimationPlaybackFrames,
+  getFrameHold,
+  normalizeFrameHolds,
 } from '../animation/TimelineManager';
+import {
+  collectMotionActiveFrames,
+  createDefaultMotionKeyframe,
+  createDefaultMotionTrack,
+  evaluateMotionTrackAtFrame,
+  removeMotionKeyframe,
+  upsertMotionKeyframe,
+  type EvaluatedMotionPose,
+} from '../animation/MotionTrackEvaluator';
+import {
+  AudioTrackManager,
+  loadAudioTrackFile,
+  sanitizeAudioTrack,
+} from '../animation/AudioTrackManager';
+import {
+  getBrushDimensionSupport,
+  getBrushNativeDimension,
+} from '../brushes/BrushDimension';
 import { getBrushPreset, type BrushPreset } from '../brushes/BrushPresets';
 import { brushRegistry } from '../brushes/BrushRegistry';
 import {
@@ -27,6 +49,7 @@ import {
 import { CanvasPlaneManager, type HingeEdgePreset } from '../canvases/CanvasPlaneManager';
 import {
   buildFillGeometry,
+  computeCoplanarFillLayerMap,
   computePlaneBasis,
   createPortalFrameArtwork,
   isPointInFillPolygon,
@@ -46,7 +69,9 @@ import { GuideManager, type GuideHit } from '../guides/GuideManager';
 import {
   loadReferenceImageFile,
   loadReferenceModelFile,
+  type LoadedReferenceMesh,
 } from '../guides/ReferenceLoader';
+import { exportGuideGeometryToObj } from '../../storage/GuideTemplateSerializer';
 import { StrokeStabilizer } from '../input/StrokeStabilizer';
 import {
   UniversalInputManager,
@@ -88,7 +113,10 @@ import {
 } from './CameraRig';
 import { CommandHistory } from './CommandHistory';
 import { EventBus } from './EventBus';
-import { exportSceneToOBJ } from '../export/ObjExporter';
+import {
+  exportSceneToOBJPackage,
+  type ObjExportPackage,
+} from '../export/ObjExporter';
 import {
   exportCanvasToImage,
   exportSceneToGLB,
@@ -99,12 +127,18 @@ import {
   type VideoExportOptions,
 } from '../export/VideoExporter';
 import {
+  sampleHexFromImageDataUrl,
+  sampleHexFromTextureAtUv,
+  validateImageDataUrl,
+} from '../utils/ImagePixelSampler';
+import {
   createDefaultAnimationConfig,
   createDefaultMaterial,
   createDefaultProject,
   createDefaultRadialSymmetry,
   type AnimationConfig,
   type AnimationFps,
+  type AudioTrackData,
   type CameraBookmark,
   type CameraProjection,
   type CanvasPlaneData,
@@ -112,17 +146,23 @@ import {
   type DefaultPlaneMode,
   type EnvironmentConfig,
   type FillPolygonData,
+  type FillTextureConfig,
   type GrainTextureId,
   type GroupData,
   type GroupModifiers,
   type GuideData,
   type GuratProject,
   type MirrorPlaneConfig,
+  type MotionKeyframe,
+  type MotionTrackData,
   type NavigationMode,
   type PrimitiveKind,
   type RadialSymmetryConfig,
+  type ReferenceSwatchItem,
+  type ReferenceSwatchKind,
   type SceneLightData,
   type ShapeKind,
+  type BrushDimensionMode,
   type StrokeData,
   type StrokeMaterialConfig,
   type StrokePoint,
@@ -136,6 +176,7 @@ export interface EngineSnapshot {
   activeTool: ToolId;
   shapeKind: ShapeKind;
   brushId: string;
+  brushDimensionMode: BrushDimensionMode;
   brushSize: number;
   brushOpacity: number;
   stabilization: number;
@@ -145,6 +186,7 @@ export interface EngineSnapshot {
   radialSymmetry: RadialSymmetryConfig;
   animation: AnimationConfig;
   isPlayingAnimation: boolean;
+  performRecordingGroupId: string | null;
   populatedFrames: number[];
   editingCurveStrokeId: string | null;
   cameraProjection: CameraProjection;
@@ -188,6 +230,10 @@ export interface EngineSnapshot {
   strokeCount: number;
   fillCount: number;
   customBrushes: CustomBrushDefinition[];
+  activeFillTexture: FillTextureConfig | null;
+  activeEditFillId: string | null;
+  activeEditFillTexture: FillTextureConfig | null;
+  referenceSwatches: ReferenceSwatchItem[];
 }
 
 export type GuratEngineEvents = {
@@ -275,6 +321,7 @@ function cloneStroke(stroke: StrokeData): StrokeData {
     ...(stroke.canvasLayerId !== undefined ? { canvasLayerId: stroke.canvasLayerId } : {}),
     ...(stroke.frameIndex !== undefined ? { frameIndex: stroke.frameIndex } : {}),
     brushId: stroke.brushId,
+    ...(stroke.dimensionMode !== undefined ? { dimensionMode: stroke.dimensionMode } : {}),
     size: stroke.size,
     material: { ...stroke.material },
     points: stroke.points.map((pt) => ({
@@ -284,6 +331,20 @@ function cloneStroke(stroke: StrokeData): StrokeData {
       tilt: [pt.tilt[0], pt.tilt[1]],
       t: pt.t,
     })),
+  };
+}
+
+function cloneFillTexture(tex: FillTextureConfig): FillTextureConfig {
+  return {
+    imageDataUrl: tex.imageDataUrl,
+    ...(tex.name !== undefined ? { name: tex.name } : {}),
+    fit: tex.fit === 'stretch' ? 'stretch' : 'tile',
+    scale: Number.isFinite(tex.scale) ? Math.max(0.1, Math.min(10, tex.scale)) : 1,
+    rotation: Number.isFinite(tex.rotation) ? tex.rotation : 0,
+    offset: [
+      Number.isFinite(tex.offset[0]) ? Math.max(-10, Math.min(10, tex.offset[0])) : 0,
+      Number.isFinite(tex.offset[1]) ? Math.max(-10, Math.min(10, tex.offset[1])) : 0,
+    ],
   };
 }
 
@@ -303,6 +364,7 @@ function cloneFill(fill: FillPolygonData): FillPolygonData {
       ? { holes: fill.holes.map((h) => h.map(([u, v]) => [u, v] as [number, number])) }
       : {}),
     material: { ...fill.material },
+    ...(fill.texture ? { texture: cloneFillTexture(fill.texture) } : {}),
   };
 }
 
@@ -366,6 +428,7 @@ export function createDefaultEngineSnapshot(): EngineSnapshot {
     activeTool: 'draw',
     shapeKind: 'line',
     brushId: defaultBrush.id,
+    brushDimensionMode: getBrushNativeDimension(defaultBrush),
     brushSize: defaultBrush.defaultSize,
     brushOpacity: defaultBrush.defaultOpacity,
     stabilization: DEFAULT_STABILIZATION,
@@ -380,6 +443,7 @@ export function createDefaultEngineSnapshot(): EngineSnapshot {
     radialSymmetry: createDefaultRadialSymmetry(),
     animation: createDefaultAnimationConfig(),
     isPlayingAnimation: false,
+    performRecordingGroupId: null,
     populatedFrames: [],
     editingCurveStrokeId: null,
     cameraProjection: 'perspective',
@@ -423,6 +487,10 @@ export function createDefaultEngineSnapshot(): EngineSnapshot {
     strokeCount: 0,
     fillCount: 0,
     customBrushes: brushRegistry.getUserBrushes(),
+    activeFillTexture: null,
+    activeEditFillId: null,
+    activeEditFillTexture: null,
+    referenceSwatches: [],
   };
 }
 
@@ -461,6 +529,12 @@ export class GuratEngine {
   private readonly postProcessing: PostProcessingPipeline;
   private readonly bookmarks = new BookmarkSequencer();
   private readonly timeline = new TimelineManager();
+  private readonly audio = new AudioTrackManager();
+  private performRecordingGroupId: string | null = null;
+  private performMode: 'translate' | 'shake' | 'rotate' = 'translate';
+  private performBeforeAnim: AnimationConfig | null = null;
+  private performRecordedFrames = 0;
+  private performLivePose: EvaluatedMotionPose | null = null;
   private readonly history = new CommandHistory(100);
   private readonly stage = new StageManager();
   private readonly guides = new GuideManager();
@@ -548,6 +622,9 @@ export class GuratEngine {
   private projectId = 'default';
   private projectName = 'Untitled Sketch';
   private brushId = DEFAULT_BRUSH_ID;
+  private brushDimensionMode: BrushDimensionMode = getBrushNativeDimension(
+    getBrushPreset(DEFAULT_BRUSH_ID),
+  );
   private brushSize: number;
   private brushOpacity: number;
   private pressureEnabled = true;
@@ -575,6 +652,10 @@ export class GuratEngine {
   private showGizmo = false;
   private stylusDetected = false;
   private previousToolBeforeEyedropper: ToolId | null = null;
+  private activeFillTexture: FillTextureConfig | null = null;
+  private activeEditFillId: string | null = null;
+  private referenceSwatches: ReferenceSwatchItem[] = [];
+  private swatchIdSeq = 1;
   private editingCurveStrokeId: string | null = null;
   private snapToEndpoint = false;
   private pendingModifierSnapshots = new Map<string, GroupModifiers | null>();
@@ -1015,6 +1096,7 @@ export class GuratEngine {
       activeTool: this.tools.getTool(),
       shapeKind: this.tools.getShapeKind(),
       brushId: this.brushId,
+      brushDimensionMode: this.brushDimensionMode,
       brushSize: this.brushSize,
       brushOpacity: this.brushOpacity,
       stabilization: this.stabilizer.getLevel(),
@@ -1027,11 +1109,15 @@ export class GuratEngine {
           : createDefaultRadialSymmetry(),
       animation: this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig(),
       isPlayingAnimation: this.timeline ? this.timeline.isPlaying() : false,
+      performRecordingGroupId: this.performRecordingGroupId ?? null,
       populatedFrames: this.timeline
-        ? computePopulatedFrames(
-            this.strokes.values(),
-            this.fills.values(),
-            this.timeline.getConfig().frameCount,
+        ? collectMotionActiveFrames(
+            this.timeline.getConfig(),
+            computePopulatedFrames(
+              this.strokes.values(),
+              this.fills.values(),
+              this.timeline.getConfig().frameCount,
+            ),
           )
         : [],
       editingCurveStrokeId: this.editingCurveStrokeId ?? null,
@@ -1079,6 +1165,17 @@ export class GuratEngine {
       strokeCount: this.strokes.size,
       fillCount: this.fills.size,
       customBrushes: brushRegistry.getUserBrushes(),
+      activeFillTexture: this.activeFillTexture ? cloneFillTexture(this.activeFillTexture) : null,
+      activeEditFillId:
+        this.activeEditFillId && this.fills.has(this.activeEditFillId)
+          ? this.activeEditFillId
+          : null,
+      activeEditFillTexture: (() => {
+        if (!this.activeEditFillId) return null;
+        const f = this.fills.get(this.activeEditFillId);
+        return f?.texture ? cloneFillTexture(f.texture) : null;
+      })(),
+      referenceSwatches: (this.referenceSwatches ?? []).map((s) => ({ ...s })),
     };
   }
 
@@ -1161,11 +1258,30 @@ export class GuratEngine {
   setBrush(brushId: string): void {
     const preset = getBrushPreset(brushId);
     this.brushId = preset.id;
+    this.brushDimensionMode = getBrushNativeDimension(preset);
     this.brushSize = preset.defaultSize;
     this.brushOpacity = preset.defaultOpacity;
     this.material.mode = preset.defaultMaterialMode;
     this.material.opacity = preset.defaultOpacity;
     brushRegistry.recordRecent(preset.id);
+    this.emitSnapshot();
+  }
+
+  setBrushDimensionMode(mode: BrushDimensionMode): void {
+    if (mode !== '2d' && mode !== '3d') return;
+    const preset = getBrushPreset(this.brushId);
+    const support = getBrushDimensionSupport(preset);
+    if (!support.canToggle && mode !== support.nativeMode) {
+      this.brushDimensionMode = support.nativeMode;
+      this.emitToast(
+        support.unsupportedReason ??
+          `${preset.name} only supports ${support.nativeMode.toUpperCase()} mode.`,
+      );
+      this.emitSnapshot();
+      return;
+    }
+    if (this.brushDimensionMode === mode) return;
+    this.brushDimensionMode = mode;
     this.emitSnapshot();
   }
 
@@ -1265,25 +1381,283 @@ export class GuratEngine {
     const ray = this.sampleToRay(clientX, clientY);
     const strokeHit = this.pickAccessibleStrokeMesh(ray);
     const fillHit = this.pickAccessibleFillMesh(ray);
+    const refHit =
+      typeof this.guides?.pickReferenceImageAtRay === 'function'
+        ? this.guides.pickReferenceImageAtRay(ray)
+        : null;
+
+    type PickCandidate = { kind: 'stroke' | 'fill' | 'ref'; distance: number };
+    const candidates: PickCandidate[] = [];
+    if (strokeHit) candidates.push({ kind: 'stroke', distance: strokeHit.distance });
+    if (fillHit) candidates.push({ kind: 'fill', distance: fillHit.distance });
+    if (refHit) candidates.push({ kind: 'ref', distance: refHit.distance });
+    candidates.sort((a, b) => a.distance - b.distance);
 
     let color: string | null = null;
-    if (strokeHit && (!fillHit || strokeHit.distance <= fillHit.distance)) {
-      const id = strokeHit.object.userData.strokeId as string | undefined;
-      color = id ? (this.strokes.get(id)?.material.color ?? null) : null;
-    } else if (fillHit) {
-      const id = fillHit.object.userData.fillId as string | undefined;
-      color = id ? (this.fills.get(id)?.material.color ?? null) : null;
+    const applyPickedColor = (picked: string) => {
+      this.setMaterialConfig({ color: picked });
+      this.emitToast(`Picked color ${picked}`);
+      if (this.tools.getTool() === 'eyedropper') {
+        const prev = this.previousToolBeforeEyedropper ?? 'draw';
+        this.previousToolBeforeEyedropper = null;
+        this.setTool(prev);
+      }
+    };
+
+    for (const candidate of candidates) {
+      if (candidate.kind === 'stroke' && strokeHit) {
+        const id = strokeHit.object.userData.strokeId as string | undefined;
+        color = id ? (this.strokes.get(id)?.material.color ?? null) : null;
+        if (color) break;
+      } else if (candidate.kind === 'fill' && fillHit) {
+        const id = fillHit.object.userData.fillId as string | undefined;
+        const fill = id ? this.fills.get(id) : undefined;
+        if (fill) {
+          if (fill.texture && fillHit.uv) {
+            const mat = (fillHit.object as THREE.Mesh).material as
+              | THREE.MeshStandardMaterial
+              | THREE.MeshBasicMaterial
+              | undefined;
+            const sampled = sampleHexFromTextureAtUv(
+              mat?.map ?? null,
+              fillHit.uv.x,
+              fillHit.uv.y,
+              fill.texture.imageDataUrl,
+              fill.texture.fit !== 'stretch',
+            );
+            color = sampled ?? fill.material.color;
+          } else {
+            color = fill.material.color;
+          }
+          if (color) break;
+        }
+      } else if (candidate.kind === 'ref' && refHit) {
+        const sampled = sampleHexFromTextureAtUv(
+          refHit.texture,
+          refHit.uv.x,
+          refHit.uv.y,
+          refHit.dataUrl,
+          false,
+        );
+        if (sampled) {
+          color = sampled;
+          break;
+        }
+        void sampleHexFromImageDataUrl(refHit.dataUrl, refHit.uv.x, 1 - refHit.uv.y).then(
+          (asyncHex) => {
+            if (asyncHex && !this.disposed) {
+              applyPickedColor(asyncHex);
+            }
+          },
+        );
+        return null;
+      }
     }
 
     if (!color) return null;
-    this.setMaterialConfig({ color });
-    this.emitToast(`Picked color ${color}`);
-    if (this.tools.getTool() === 'eyedropper') {
-      const prev = this.previousToolBeforeEyedropper ?? 'draw';
-      this.previousToolBeforeEyedropper = null;
-      this.setTool(prev);
-    }
+    applyPickedColor(color);
     return color;
+  }
+
+  async pickColorFromReferenceSwatch(
+    imageDataUrl: string,
+    nx: number,
+    ny: number,
+  ): Promise<string | null> {
+    const picked = await sampleHexFromImageDataUrl(imageDataUrl, nx, ny);
+    if (!picked) {
+      this.emitToast('Could not sample color from that pixel.');
+      return null;
+    }
+    this.setMaterialConfig({ color: picked });
+    this.emitToast(`Picked color ${picked}`);
+    return picked;
+  }
+
+  setActiveFillTexture(texture: FillTextureConfig | null): void {
+    if (texture === null) {
+      this.activeFillTexture = null;
+      this.emitSnapshot();
+      return;
+    }
+    const valid = validateImageDataUrl(texture.imageDataUrl);
+    if (!valid.ok) {
+      this.emitToast(valid.error);
+      return;
+    }
+    this.activeFillTexture = cloneFillTexture(texture);
+    this.emitSnapshot();
+  }
+
+  getActiveFillTexture(): FillTextureConfig | null {
+    return this.activeFillTexture ? cloneFillTexture(this.activeFillTexture) : null;
+  }
+
+  selectEditFill(fillId: string | null): void {
+    this.activeEditFillId = fillId && this.fills.has(fillId) ? fillId : null;
+    this.emitSnapshot();
+  }
+
+  getFillById(fillId: string): FillPolygonData | null {
+    const fill = this.fills.get(fillId);
+    return fill ? cloneFill(fill) : null;
+  }
+
+  updateFillTexture(fillId: string, texture: FillTextureConfig | null): boolean {
+    const existing = this.fills.get(fillId);
+    if (!existing) return false;
+    if (texture !== null) {
+      const valid = validateImageDataUrl(texture.imageDataUrl);
+      if (!valid.ok) {
+        this.emitToast(valid.error);
+        return false;
+      }
+    }
+    const before = cloneFill(existing);
+    const after = cloneFill(existing);
+    if (texture === null) {
+      delete after.texture;
+    } else {
+      after.texture = cloneFillTexture(texture);
+    }
+
+    this.history.execute({
+      label: texture ? 'Update Fill Texture' : 'Remove Fill Texture',
+      execute: () => {
+        this.replaceFillInternal(after);
+        this.activeEditFillId = after.id;
+      },
+      undo: () => {
+        this.replaceFillInternal(before);
+        this.activeEditFillId = before.id;
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  addReferenceSwatch(input: {
+    name: string;
+    imageDataUrl: string;
+    aspect: number;
+    kind: ReferenceSwatchKind;
+  }): ReferenceSwatchItem {
+    const valid = validateImageDataUrl(input.imageDataUrl);
+    if (!valid.ok) {
+      throw new Error(valid.error);
+    }
+    const item: ReferenceSwatchItem = {
+      id: `swatch-${this.swatchIdSeq++}`,
+      name: input.name.trim().slice(0, 80) || 'Reference',
+      imageDataUrl: input.imageDataUrl,
+      aspect: Number.isFinite(input.aspect) && input.aspect > 0 ? input.aspect : 1,
+      kind: input.kind === 'texture' ? 'texture' : 'reference',
+    };
+    const before = this.referenceSwatches.map((s) => ({ ...s }));
+    const after = [...before, item];
+    this.history.execute({
+      label: item.kind === 'texture' ? 'Add Material Texture' : 'Add Reference Image',
+      execute: () => {
+        this.referenceSwatches = after.map((s) => ({ ...s }));
+      },
+      undo: () => {
+        this.referenceSwatches = before.map((s) => ({ ...s }));
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return { ...item };
+  }
+
+  deleteReferenceSwatch(id: string): boolean {
+    const idx = this.referenceSwatches.findIndex((s) => s.id === id);
+    if (idx < 0) return false;
+    const removed = this.referenceSwatches[idx];
+    const before = this.referenceSwatches.map((s) => ({ ...s }));
+    const after = before.filter((s) => s.id !== id);
+    this.history.execute({
+      label: 'Delete Reference Swatch',
+      execute: () => {
+        this.referenceSwatches = after.map((s) => ({ ...s }));
+        if (this.activeFillTexture?.imageDataUrl === removed.imageDataUrl) {
+          this.activeFillTexture = null;
+        }
+      },
+      undo: () => {
+        this.referenceSwatches = before.map((s) => ({ ...s }));
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  addReferenceImageGuide(
+    dataUrl: string,
+    aspect: number,
+    name?: string,
+    opacity = 0.85,
+  ): GuideData | null {
+    const valid = validateImageDataUrl(dataUrl);
+    if (!valid.ok) {
+      this.emitToast(valid.error);
+      return null;
+    }
+    const target = this.cameraRig.getTarget();
+    const before = this.guides.serialize();
+    const prevCanvasId = this.canvases.getActiveCanvasId();
+    const prevSelectedGuideId = this.selectedGuideId;
+    const prevSelectedCanvasId = this.selectedCanvasId;
+    const prevSelectedLightId = this.selectedLightId;
+    const created = this.guides.createReferenceImageGuide(
+      dataUrl,
+      aspect,
+      [target.x, target.y, target.z],
+      name,
+      opacity,
+    );
+    const after = this.guides.serialize();
+
+    this.canvases.setActiveCanvas(null);
+    this.selectedCanvasId = null;
+    this.clearSelectedLight();
+    this.selectedGuideId = created.id;
+    this.tools.clearSelection();
+    this.history.pushExecuted({
+      label: 'Add Reference Image',
+      execute: () => {
+        this.canvases.setActiveCanvas(null);
+        this.selectedCanvasId = null;
+        this.clearSelectedLight();
+        this.restoreGuideSnapshot(after);
+        this.selectedGuideId = created.id;
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+      undo: () => {
+        this.restoreGuideSnapshot(before);
+        this.selectedGuideId = prevSelectedGuideId;
+        this.canvases.setActiveCanvas(prevCanvasId);
+        this.selectedCanvasId = prevSelectedCanvasId;
+        this.selectedLightId = prevSelectedLightId;
+        this.lights?.setSelectedLightId(prevSelectedLightId);
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+    });
+    this.syncArtworkRenderStates(false);
+    this.updateSelectionOverlay();
+    this.emitToast('Reference image added');
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return created;
+  }
+
+  placeReferenceSwatchIn3D(id: string): GuideData | null {
+    const swatch = this.referenceSwatches.find((s) => s.id === id);
+    if (!swatch) return null;
+    return this.addReferenceImageGuide(swatch.imageDataUrl, swatch.aspect, swatch.name, 0.85);
   }
 
   smoothSelectedStrokes(strength = 0.5): boolean {
@@ -1624,7 +1998,7 @@ export class GuratEngine {
   }
 
   async importReferenceModel(file: File): Promise<boolean> {
-    let loaded: Awaited<ReturnType<typeof loadReferenceModelFile>>;
+    let loaded: LoadedReferenceMesh;
     try {
       loaded = await loadReferenceModelFile(file);
     } catch (err) {
@@ -1633,7 +2007,10 @@ export class GuratEngine {
       return false;
     }
     if (this.disposed) return false;
+    return this.addImportedMeshGuide(loaded) !== null;
+  }
 
+  addImportedMeshGuide(loaded: LoadedReferenceMesh): GuideData | null {
     const target = this.cameraRig.getTarget();
     const before = this.guides.serialize();
     const prevCanvasId = this.canvases.getActiveCanvasId();
@@ -1648,7 +2025,7 @@ export class GuratEngine {
     );
     if (!created) {
       this.emitToast('Model has no valid mesh geometry');
-      return false;
+      return null;
     }
     const after = this.guides.serialize();
 
@@ -1681,10 +2058,77 @@ export class GuratEngine {
     });
     this.syncArtworkRenderStates(false);
     this.updateSelectionOverlay();
-    this.emitToast('3D guide imported');
+    this.emitToast(`3D guide active: ${created.name}`);
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
-    return true;
+    return created;
+  }
+
+  addGuideFromTemplate(
+    template: Omit<GuideData, 'id'>,
+    nameOverride?: string,
+  ): GuideData | null {
+    const target = this.cameraRig.getTarget();
+    const before = this.guides.serialize();
+    const prevCanvasId = this.canvases.getActiveCanvasId();
+    const prevSelectedGuideId = this.selectedGuideId;
+    const prevSelectedCanvasId = this.selectedCanvasId;
+    const prevSelectedLightId = this.selectedLightId;
+    const created = this.guides.createGuideFromData(
+      template,
+      [target.x, target.y, target.z],
+      nameOverride,
+    );
+    if (!created) {
+      this.emitToast('Guide template has no valid geometry');
+      return null;
+    }
+    const after = this.guides.serialize();
+
+    this.canvases.setActiveCanvas(null);
+    this.selectedCanvasId = null;
+    this.clearSelectedLight();
+    this.selectedGuideId = created.id;
+    this.tools.clearSelection();
+    this.history.pushExecuted({
+      label: `Insert Guide Template: ${created.name}`,
+      execute: () => {
+        this.canvases.setActiveCanvas(null);
+        this.selectedCanvasId = null;
+        this.clearSelectedLight();
+        this.restoreGuideSnapshot(after);
+        this.selectedGuideId = created.id;
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+      undo: () => {
+        this.restoreGuideSnapshot(before);
+        this.selectedGuideId = prevSelectedGuideId;
+        this.canvases.setActiveCanvas(prevCanvasId);
+        this.selectedCanvasId = prevSelectedCanvasId;
+        this.selectedLightId = prevSelectedLightId;
+        this.lights?.setSelectedLightId(prevSelectedLightId);
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+    });
+    this.syncArtworkRenderStates(false);
+    this.updateSelectionOverlay();
+    this.emitToast(`Guide template added: ${created.name}`);
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return created;
+  }
+
+  exportGuideAsObj(guideId: string): { name: string; objText: string } | null {
+    const guide = this.guides.getGuide(guideId);
+    const mesh = this.guides.getGuideMesh(guideId);
+    if (!guide || !mesh || !mesh.geometry) {
+      return null;
+    }
+    mesh.updateMatrixWorld(true);
+    const objText = exportGuideGeometryToObj(guide.name, mesh.geometry, mesh.matrixWorld);
+    return { name: guide.name, objText };
   }
 
   setReferenceGuideOpacity(id: string, opacity: number): void {
@@ -2142,6 +2586,136 @@ export class GuratEngine {
     this.recordCanvasCommand('Toggle Canvas Clip Bounds', before, after);
   }
 
+  shiftCanvasDepth(canvasId: string, delta: number): boolean {
+    if (!this.canvases.getCanvas(canvasId) || !Number.isFinite(delta) || Math.abs(delta) < 1e-6) {
+      return false;
+    }
+    const before = this.canvases.serialize();
+    if (!this.canvases.shiftCanvasDepth(canvasId, delta)) return false;
+    const after = this.canvases.serialize();
+    this.recordCanvasCommand('Shift Canvas Depth', before, after);
+    return true;
+  }
+
+  /**
+   * Creates a 3-plane spatial depth stack (Background, Midground, Foreground) aligned
+   * to the current view so artists can sketch architectural layers with immediate 3D parallax.
+   */
+  createDepthStack(spacing = 1.8): boolean {
+    const step = Number.isFinite(spacing) && spacing > 0.1 ? spacing : 1.8;
+    const target = this.cameraRig.getTarget();
+    const beforeCanvases = this.canvases.serialize();
+    const prevGuideId = this.guides.getActiveGuideId();
+
+    this.cameraRig.camera.getWorldDirection(_camDir).normalize();
+    const backTarget = target.clone().addScaledVector(_camDir, step);
+    const frontTarget = target.clone().addScaledVector(_camDir, -step);
+
+    this.canvases.createViewAlignedCanvas(this.cameraRig.camera, backTarget, 'Background');
+    const mid = this.canvases.createViewAlignedCanvas(this.cameraRig.camera, target, 'Midground');
+    this.canvases.createViewAlignedCanvas(this.cameraRig.camera, frontTarget, 'Foreground');
+    this.canvases.setActiveCanvas(mid.id);
+
+    const afterCanvases = this.canvases.serialize();
+    this.guides.setActiveGuide(null);
+    this.selectedGuideId = null;
+    this.clearSelectedLight();
+    this.selectedCanvasId = null;
+    this.tools.clearSelection();
+
+    this.history.pushExecuted({
+      label: 'Create 3-Depth Spatial Stack',
+      execute: () => {
+        this.restoreCanvasSnapshot(afterCanvases);
+        this.guides.setActiveGuide(null);
+        this.selectedGuideId = null;
+        this.selectedCanvasId = null;
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+      undo: () => {
+        this.restoreCanvasSnapshot(beforeCanvases);
+        this.guides.setActiveGuide(prevGuideId);
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+    });
+    this.syncArtworkRenderStates(false);
+    this.updateSelectionOverlay();
+    this.emitToast('3-depth stack ready (Background, Midground, Foreground)');
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  /**
+   * Moves currently selected strokes onto the active canvas plane (projected into
+   * the canvas's local coordinate space) so elements can be reorganized across depths.
+   */
+  moveSelectedStrokesToActiveCanvas(): number {
+    const activeCanvasId = this.canvases.getActiveCanvasId();
+    if (!activeCanvasId) return 0;
+    const canvas = this.canvases.getCanvas(activeCanvasId);
+    if (!canvas || canvas.locked) return 0;
+    const targetLayerId = canvas.activeLayerId;
+
+    const selectedIds = this.tools.getSelection();
+    if (selectedIds.length === 0) return 0;
+
+    const beforeSnaps: StrokeData[] = [];
+    const afterSnaps: StrokeData[] = [];
+
+    for (const id of selectedIds) {
+      const stroke = this.strokes.get(id);
+      if (!stroke) continue;
+      if (stroke.canvasId === activeCanvasId && stroke.canvasLayerId === targetLayerId) continue;
+
+      const worldPositions = this.getStrokeWorldPositions(stroke);
+      const nextPoints = stroke.points.map((pt, idx) => {
+        const wPos = worldPositions[idx] ?? pt.position;
+        const local = this.canvases.worldToCanvasLocal(activeCanvasId, wPos) ?? [0, 0, 0];
+        return {
+          ...pt,
+          position: [local[0], local[1], 0] as Vec3,
+          normal: [0, 0, 1] as Vec3,
+        };
+      });
+
+      beforeSnaps.push(cloneStroke(stroke));
+      afterSnaps.push({
+        ...cloneStroke(stroke),
+        canvasId: activeCanvasId,
+        canvasLayerId: targetLayerId,
+        guideId: null,
+        points: nextPoints,
+      });
+    }
+
+    if (afterSnaps.length === 0) return 0;
+
+    const applyBatch = (snaps: StrokeData[]) => {
+      for (const s of snaps) {
+        this.removeStrokeInternal(s.id);
+        this.addStrokeInternal(cloneStroke(s));
+      }
+      this.syncArtworkRenderStates(false);
+      this.updateSelectionOverlay();
+    };
+
+    applyBatch(afterSnaps);
+    this.history.pushExecuted({
+      label: `Move Strokes to ${canvas.name}`,
+      execute: () => applyBatch(afterSnaps),
+      undo: () => applyBatch(beforeSnaps),
+    });
+    this.emitToast(
+      `Moved ${afterSnaps.length} ${afterSnaps.length === 1 ? 'stroke' : 'strokes'} to ${canvas.name}`,
+    );
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return afterSnaps.length;
+  }
+
   renameCanvas(id: string, name: string): void {
     const existing = this.canvases.getCanvas(id);
     if (!existing || !name.trim() || existing.name === name.trim()) return;
@@ -2410,6 +2984,7 @@ export class GuratEngine {
     const before = this.stage.serialize();
     this.stage.reorderGroup(id, targetIndex);
     const after = this.stage.serialize();
+    this.syncCoplanarFillLayering();
     this.recordStageCommand('Reorder Group', before, after);
   }
 
@@ -2568,17 +3143,647 @@ export class GuratEngine {
 
   playAnimation(): void {
     if (this.timeline.isPlaying()) return;
-    this.timeline.play();
+    const animCfg = this.timeline.getConfig();
+    const populated = collectMotionActiveFrames(
+      animCfg,
+      computePopulatedFrames(
+        this.strokes.values(),
+        this.fills.values(),
+        animCfg.frameCount,
+      ),
+    );
+    this.timeline.play(populated);
+    const updatedCfg = this.timeline.getConfig();
+    if (updatedCfg.audioTracks && updatedCfg.audioTracks.length > 0) {
+      const startSec = updatedCfg.currentFrame / Math.max(1, updatedCfg.fps);
+      void this.audio?.startPlayback(updatedCfg.audioTracks, startSec, updatedCfg.fps);
+    }
     this.syncArtworkRenderStates(false);
     this.syncGroupModifiers(false);
     this.emitSnapshot();
   }
 
   pauseAnimation(): void {
+    this.audio?.stopPlayback();
     if (!this.timeline.isPlaying()) return;
     this.timeline.pause();
     this.syncArtworkRenderStates(false);
     this.emitSnapshot();
+  }
+
+  /**
+   * Adds or updates a keyframe on a Stage Group's Motion Track (undoable unless recordHistory=false).
+   */
+  setGroupMotionKeyframe(
+    groupId: string,
+    frame: number,
+    patch: Partial<Omit<MotionKeyframe, 'frame'>>,
+    opts?: { recordHistory?: boolean },
+  ): boolean {
+    if (!this.stage.getGroup(groupId)) return false;
+    const beforeAnim = this.timeline.serialize();
+    const clampedFrame = Math.max(0, Math.min(beforeAnim.frameCount - 1, Math.round(frame)));
+    const existingTrack = beforeAnim.tracks?.[groupId] ?? createDefaultMotionTrack(groupId);
+    const currentPose = evaluateMotionTrackAtFrame(existingTrack, clampedFrame);
+    const existingKf = existingTrack.keyframes.find((k) => k.frame === clampedFrame);
+
+    const nextKf: MotionKeyframe = {
+      ...createDefaultMotionKeyframe(clampedFrame),
+      position: patch.position ? ([...patch.position] as Vec3) : ([...currentPose.position] as Vec3),
+      rotation: patch.rotation ? ([...patch.rotation] as Vec3) : ([...currentPose.rotation] as Vec3),
+      scale: patch.scale ? ([...patch.scale] as Vec3) : ([...currentPose.scale] as Vec3),
+      opacity: patch.opacity !== undefined ? patch.opacity : currentPose.opacity,
+      easing: patch.easing ?? existingKf?.easing ?? 'ease-in-out',
+    };
+    const nextTrack = upsertMotionKeyframe(existingTrack, nextKf);
+    const nextTracks: Record<string, MotionTrackData> = {
+      ...(beforeAnim.tracks ?? {}),
+      [groupId]: nextTrack,
+    };
+    this.timeline.setConfig({ tracks: nextTracks });
+    const afterAnim = this.timeline.serialize();
+
+    if (opts?.recordHistory !== false) {
+      this.history.pushExecuted({
+        label: 'Set Motion Keyframe',
+        execute: () => {
+          this.timeline.hydrate(afterAnim);
+          this.syncArtworkRenderStates(false);
+          this.syncGroupModifiers(false);
+        },
+        undo: () => {
+          this.timeline.hydrate(beforeAnim);
+          this.syncArtworkRenderStates(false);
+          this.syncGroupModifiers(false);
+        },
+      });
+    }
+    this.syncArtworkRenderStates(false);
+    this.syncGroupModifiers(false);
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  deleteGroupMotionKeyframe(groupId: string, frame: number): boolean {
+    const beforeAnim = this.timeline.serialize();
+    const existing = beforeAnim.tracks?.[groupId];
+    if (!existing) return false;
+    const targetFrame = Math.round(frame);
+    if (!existing.keyframes.some((k) => k.frame === targetFrame)) return false;
+
+    const nextTrack = removeMotionKeyframe(existing, targetFrame);
+    const nextTracks: Record<string, MotionTrackData> = { ...(beforeAnim.tracks ?? {}) };
+    if (
+      nextTrack.keyframes.length === 0 &&
+      nextTrack.startFrame === undefined &&
+      nextTrack.endFrame === undefined &&
+      nextTrack.enabled
+    ) {
+      delete nextTracks[groupId];
+    } else {
+      nextTracks[groupId] = nextTrack;
+    }
+
+    this.timeline.setConfig({
+      tracks: Object.keys(nextTracks).length > 0 ? nextTracks : undefined,
+    });
+    const afterAnim = this.timeline.serialize();
+    this.history.pushExecuted({
+      label: 'Delete Motion Keyframe',
+      execute: () => {
+        this.timeline.hydrate(afterAnim);
+        this.syncArtworkRenderStates(false);
+      },
+      undo: () => {
+        this.timeline.hydrate(beforeAnim);
+        this.syncArtworkRenderStates(false);
+      },
+    });
+    this.syncArtworkRenderStates(false);
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  setGroupMotionClipRange(
+    groupId: string,
+    startFrame: number | null,
+    endFrame: number | null,
+  ): boolean {
+    if (!this.stage.getGroup(groupId)) return false;
+    const beforeAnim = this.timeline.serialize();
+    const maxIdx = Math.max(0, beforeAnim.frameCount - 1);
+    const existing = beforeAnim.tracks?.[groupId] ?? createDefaultMotionTrack(groupId);
+    const nextTrack: MotionTrackData = {
+      ...existing,
+      ...(startFrame !== null && Number.isFinite(startFrame)
+        ? { startFrame: Math.max(0, Math.min(maxIdx, Math.round(startFrame))) }
+        : {}),
+      ...(endFrame !== null && Number.isFinite(endFrame)
+        ? { endFrame: Math.max(0, Math.min(maxIdx, Math.round(endFrame))) }
+        : {}),
+    };
+    if (startFrame === null) delete nextTrack.startFrame;
+    if (endFrame === null) delete nextTrack.endFrame;
+
+    const nextTracks: Record<string, MotionTrackData> = {
+      ...(beforeAnim.tracks ?? {}),
+      [groupId]: nextTrack,
+    };
+    this.timeline.setConfig({ tracks: nextTracks });
+    const afterAnim = this.timeline.serialize();
+    this.history.pushExecuted({
+      label: 'Set Track Clip Range',
+      execute: () => {
+        this.timeline.hydrate(afterAnim);
+        this.syncArtworkRenderStates(false);
+      },
+      undo: () => {
+        this.timeline.hydrate(beforeAnim);
+        this.syncArtworkRenderStates(false);
+      },
+    });
+    this.syncArtworkRenderStates(false);
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  setGroupMotionTrackEnabled(groupId: string, enabled: boolean): void {
+    const beforeAnim = this.timeline.serialize();
+    const existing = beforeAnim.tracks?.[groupId] ?? createDefaultMotionTrack(groupId);
+    if (existing.enabled === enabled) return;
+    const nextTracks: Record<string, MotionTrackData> = {
+      ...(beforeAnim.tracks ?? {}),
+      [groupId]: { ...existing, enabled },
+    };
+    this.timeline.setConfig({ tracks: nextTracks });
+    const afterAnim = this.timeline.serialize();
+    this.history.pushExecuted({
+      label: enabled ? 'Enable Motion Track' : 'Mute Motion Track',
+      execute: () => {
+        this.timeline.hydrate(afterAnim);
+        this.syncArtworkRenderStates(false);
+      },
+      undo: () => {
+        this.timeline.hydrate(beforeAnim);
+        this.syncArtworkRenderStates(false);
+      },
+    });
+    this.syncArtworkRenderStates(false);
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  clearGroupMotionTrack(groupId: string): boolean {
+    const beforeAnim = this.timeline.serialize();
+    if (!beforeAnim.tracks?.[groupId]) return false;
+    const nextTracks: Record<string, MotionTrackData> = { ...(beforeAnim.tracks ?? {}) };
+    delete nextTracks[groupId];
+    this.timeline.setConfig({
+      tracks: Object.keys(nextTracks).length > 0 ? nextTracks : undefined,
+    });
+    const afterAnim = this.timeline.serialize();
+    this.history.pushExecuted({
+      label: 'Clear Motion Track',
+      execute: () => {
+        this.timeline.hydrate(afterAnim);
+        this.syncArtworkRenderStates(false);
+      },
+      undo: () => {
+        this.timeline.hydrate(beforeAnim);
+        this.syncArtworkRenderStates(false);
+      },
+    });
+    this.syncArtworkRenderStates(false);
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  /**
+   * Starts Live "Perform" gesture recording on a Stage Group while the timeline plays
+   * (e.g. stylus/mouse shaking or sliding a train car in real time, baked to editable keyframes).
+   */
+  startPerformRecording(
+    groupId: string,
+    mode: 'translate' | 'shake' | 'rotate' = 'translate',
+  ): boolean {
+    if (!this.stage.getGroup(groupId)) return false;
+    if (this.performRecordingGroupId !== null) {
+      this.stopPerformRecording();
+    }
+    const anim = this.timeline.serialize();
+    this.performRecordingGroupId = groupId;
+    this.performMode = mode;
+    this.performBeforeAnim = anim;
+    this.performRecordedFrames = 0;
+    this.performLivePose = evaluateMotionTrackAtFrame(anim.tracks?.[groupId], anim.currentFrame);
+
+    const cfg = this.timeline.getConfig();
+    if (cfg.frameCount < 2) {
+      this.timeline.setConfig({ frameCount: 24 });
+    }
+    this.timeline.play();
+    const playingCfg = this.timeline.getConfig();
+    if (playingCfg.audioTracks && playingCfg.audioTracks.length > 0) {
+      const startSec = playingCfg.currentFrame / Math.max(1, playingCfg.fps);
+      void this.audio?.startPlayback(playingCfg.audioTracks, startSec, playingCfg.fps);
+    }
+    this.emitSnapshot();
+    return true;
+  }
+
+  applyPerformGesture(dxScreen: number, dyScreen: number): boolean {
+    const groupId = this.performRecordingGroupId;
+    if (!groupId || !this.performLivePose) return false;
+    if (!Number.isFinite(dxScreen) || !Number.isFinite(dyScreen)) return false;
+
+    const pose = this.performLivePose;
+    if (this.performMode === 'rotate') {
+      pose.rotation[2] = clamp(pose.rotation[2] - dxScreen * 0.012, -Math.PI * 2, Math.PI * 2);
+      pose.rotation[0] = clamp(pose.rotation[0] + dyScreen * 0.008, -Math.PI, Math.PI);
+    } else if (this.performMode === 'shake') {
+      pose.position[0] = clamp(pose.position[0] + dxScreen * 0.014, -40, 40);
+      pose.position[1] = clamp(pose.position[1] - dyScreen * 0.014, -40, 40);
+      pose.rotation[2] = clamp(pose.rotation[2] - dxScreen * 0.006, -0.85, 0.85);
+    } else {
+      pose.position[0] = clamp(pose.position[0] + dxScreen * 0.015, -40, 40);
+      pose.position[1] = clamp(pose.position[1] - dyScreen * 0.015, -40, 40);
+    }
+
+    const frame = this.timeline.getConfig().currentFrame;
+    this.setGroupMotionKeyframe(
+      groupId,
+      frame,
+      {
+        position: [...pose.position] as Vec3,
+        rotation: [...pose.rotation] as Vec3,
+        scale: [...pose.scale] as Vec3,
+        opacity: pose.opacity,
+        easing: 'linear',
+      },
+      { recordHistory: false },
+    );
+    this.performRecordedFrames += 1;
+    return true;
+  }
+
+  stopPerformRecording(): number {
+    const groupId = this.performRecordingGroupId;
+    const beforeAnim = this.performBeforeAnim;
+    const recorded = this.performRecordedFrames;
+    this.performRecordingGroupId = null;
+    this.performBeforeAnim = null;
+    this.performLivePose = null;
+    this.performRecordedFrames = 0;
+    this.pauseAnimation();
+
+    if (groupId && beforeAnim && recorded > 0) {
+      const afterAnim = this.timeline.serialize();
+      const groupName = this.stage.getGroup(groupId)?.name ?? 'Track';
+      this.history.pushExecuted({
+        label: `Perform Motion: ${groupName}`,
+        execute: () => {
+          this.timeline.hydrate(afterAnim);
+          this.syncArtworkRenderStates(false);
+        },
+        undo: () => {
+          this.timeline.hydrate(beforeAnim);
+          this.syncArtworkRenderStates(false);
+        },
+      });
+      this.emitToast(`Recorded live motion on ${groupName}`);
+      this.events.emit('mutated', undefined);
+    }
+    this.emitSnapshot();
+    return recorded;
+  }
+
+  async importAudioTrack(file: File): Promise<boolean> {
+    try {
+      const startFrame = this.timeline.getConfig().currentFrame;
+      const track = await loadAudioTrackFile(file, startFrame);
+      if (this.disposed) return false;
+      this.addAudioTrack(track);
+      return true;
+    } catch (err) {
+      this.emitToast(err instanceof Error ? err.message : 'Failed to load audio file.');
+      return false;
+    }
+  }
+
+  addAudioTrack(track: AudioTrackData): void {
+    const beforeAnim = this.timeline.serialize();
+    const clean = sanitizeAudioTrack(track, beforeAnim.frameCount - 1);
+    if (!clean) {
+      this.emitToast('Unsupported or invalid audio track data.');
+      return;
+    }
+    const existing = beforeAnim.audioTracks ?? [];
+    const nextAudio = [...existing.filter((t) => t.id !== clean.id), clean];
+    this.timeline.setConfig({ audioTracks: nextAudio });
+    const afterAnim = this.timeline.serialize();
+    this.history.pushExecuted({
+      label: `Add Audio: ${clean.name}`,
+      execute: () => {
+        this.timeline.hydrate(afterAnim);
+      },
+      undo: () => {
+        this.audio?.stopPlayback();
+        this.timeline.hydrate(beforeAnim);
+      },
+    });
+    this.emitToast(`Audio added: ${clean.name}`);
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  updateAudioTrack(
+    id: string,
+    patch: Partial<Pick<AudioTrackData, 'volume' | 'muted' | 'startFrame' | 'name'>>,
+  ): boolean {
+    const beforeAnim = this.timeline.serialize();
+    const existing = beforeAnim.audioTracks ?? [];
+    const idx = existing.findIndex((t) => t.id === id);
+    if (idx === -1) return false;
+    const updated = sanitizeAudioTrack({ ...existing[idx], ...patch }, beforeAnim.frameCount - 1);
+    if (!updated) return false;
+    const nextAudio = existing.map((t, i) => (i === idx ? updated : t));
+    this.timeline.setConfig({ audioTracks: nextAudio });
+    const afterAnim = this.timeline.serialize();
+    this.history.pushExecuted({
+      label: 'Update Audio Track',
+      execute: () => {
+        this.timeline.hydrate(afterAnim);
+      },
+      undo: () => {
+        this.audio?.stopPlayback();
+        this.timeline.hydrate(beforeAnim);
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  deleteAudioTrack(id: string): boolean {
+    const beforeAnim = this.timeline.serialize();
+    const existing = beforeAnim.audioTracks ?? [];
+    if (!existing.some((t) => t.id === id)) return false;
+    const nextAudio = existing.filter((t) => t.id !== id);
+    this.audio?.stopPlayback();
+    this.timeline.setConfig({ audioTracks: nextAudio.length > 0 ? nextAudio : undefined });
+    const afterAnim = this.timeline.serialize();
+    this.history.pushExecuted({
+      label: 'Delete Audio Track',
+      execute: () => {
+        this.audio?.stopPlayback();
+        this.timeline.hydrate(afterAnim);
+      },
+      undo: () => {
+        this.timeline.hydrate(beforeAnim);
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    return true;
+  }
+
+  setAnimationLoop(loop: boolean): void {
+    const next = Boolean(loop);
+    if (this.timeline.getConfig().loop === next) return;
+    this.timeline.setConfig({ loop: next });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  setAnimationRange(start: number | null, end: number | null): void {
+    const beforeAnim = this.timeline.serialize();
+    this.timeline.setPlaybackRange(start, end);
+    const afterAnim = this.timeline.serialize();
+    if (
+      beforeAnim.playbackStart === afterAnim.playbackStart &&
+      beforeAnim.playbackEnd === afterAnim.playbackEnd
+    ) {
+      return;
+    }
+    this.history.pushExecuted({
+      label: 'Set Playback Range',
+      execute: () => {
+        this.timeline.hydrate(afterAnim);
+        this.syncArtworkRenderStates(false);
+      },
+      undo: () => {
+        this.timeline.hydrate(beforeAnim);
+        this.syncArtworkRenderStates(false);
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  setFrameHold(frameIndex: number, hold: number): void {
+    const beforeAnim = this.timeline.serialize();
+    if (!Number.isInteger(frameIndex) || frameIndex < 0 || frameIndex >= beforeAnim.frameCount) {
+      return;
+    }
+    const clamped = clampFrameHold(hold, 1);
+    if (getFrameHold(beforeAnim, frameIndex) === clamped) return;
+
+    this.timeline.setFrameHold(frameIndex, clamped);
+    const afterAnim = this.timeline.serialize();
+
+    this.history.pushExecuted({
+      label: 'Set Frame Hold',
+      execute: () => {
+        this.timeline.hydrate(afterAnim);
+        this.syncArtworkRenderStates(false);
+      },
+      undo: () => {
+        this.timeline.hydrate(beforeAnim);
+        this.syncArtworkRenderStates(false);
+      },
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  deleteCurrentFrame(): void {
+    const beforeAnim = this.timeline.serialize();
+    if (beforeAnim.frameCount <= 1) {
+      this.clearCurrentFrame();
+      return;
+    }
+
+    const delIdx = beforeAnim.currentFrame;
+    const removedStrokes: StrokeData[] = [];
+    const shiftedStrokeIds: string[] = [];
+    for (const s of this.strokes.values()) {
+      if (s.frameIndex === delIdx) {
+        removedStrokes.push(cloneStroke(s));
+      } else if (s.frameIndex !== undefined && s.frameIndex > delIdx) {
+        shiftedStrokeIds.push(s.id);
+      }
+    }
+    const removedFills: FillPolygonData[] = [];
+    const shiftedFillIds: string[] = [];
+    for (const f of this.fills.values()) {
+      if (f.frameIndex === delIdx) {
+        removedFills.push(cloneFill(f));
+      } else if (f.frameIndex !== undefined && f.frameIndex > delIdx) {
+        shiftedFillIds.push(f.id);
+      }
+    }
+
+    const nextCount = Math.max(1, beforeAnim.frameCount - 1);
+    const nextHoldsRaw: Record<number, number> = {};
+    if (beforeAnim.frameHolds) {
+      for (const [k, v] of Object.entries(beforeAnim.frameHolds)) {
+        const idx = Number(k);
+        if (idx < delIdx) nextHoldsRaw[idx] = v;
+        else if (idx > delIdx) nextHoldsRaw[idx - 1] = v;
+      }
+    }
+    const nextHolds = normalizeFrameHolds(nextHoldsRaw, nextCount);
+    const afterAnim: AnimationConfig = {
+      ...beforeAnim,
+      frameCount: nextCount,
+      currentFrame: Math.min(delIdx, nextCount - 1),
+      ...(nextHolds ? { frameHolds: nextHolds } : { frameHolds: undefined }),
+      ...(beforeAnim.playbackStart !== undefined
+        ? { playbackStart: Math.min(beforeAnim.playbackStart, nextCount - 1) }
+        : {}),
+      ...(beforeAnim.playbackEnd !== undefined
+        ? {
+            playbackEnd: Math.min(
+              beforeAnim.playbackEnd > delIdx
+                ? beforeAnim.playbackEnd - 1
+                : beforeAnim.playbackEnd,
+              nextCount - 1,
+            ),
+          }
+        : {}),
+    };
+
+    const prevStrokeSel = this.tools.getSelection();
+    const prevFillSel = this.tools.getSelectedFillIds();
+
+    const doDelete = () => {
+      for (const s of removedStrokes) this.removeStrokeInternal(s.id);
+      for (const f of removedFills) this.removeFillInternal(f.id);
+      for (const id of shiftedStrokeIds) {
+        const s = this.strokes.get(id);
+        if (s && s.frameIndex !== undefined) s.frameIndex -= 1;
+      }
+      for (const id of shiftedFillIds) {
+        const f = this.fills.get(id);
+        if (f && f.frameIndex !== undefined) f.frameIndex -= 1;
+      }
+      this.timeline.hydrate(afterAnim);
+      this.pruneSelection();
+      this.syncArtworkRenderStates(false);
+      this.syncGroupModifiers(false);
+      this.updateSelectionOverlay();
+    };
+
+    const doUndo = () => {
+      for (const id of shiftedStrokeIds) {
+        const s = this.strokes.get(id);
+        if (s && s.frameIndex !== undefined) s.frameIndex += 1;
+      }
+      for (const id of shiftedFillIds) {
+        const f = this.fills.get(id);
+        if (f && f.frameIndex !== undefined) f.frameIndex += 1;
+      }
+      for (const s of removedStrokes) this.addStrokeInternal(cloneStroke(s));
+      for (const f of removedFills) this.addFillInternal(cloneFill(f));
+      this.timeline.hydrate(beforeAnim);
+      this.tools.setSelection(prevStrokeSel);
+      this.tools.setSelectedFills(prevFillSel);
+      this.syncArtworkRenderStates(false);
+      this.syncGroupModifiers(false);
+      this.updateSelectionOverlay();
+    };
+
+    doDelete();
+    this.history.pushExecuted({
+      label: 'Delete Frame',
+      execute: doDelete,
+      undo: doUndo,
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  moveCurrentFrame(dir: 'left' | 'right'): void {
+    const beforeAnim = this.timeline.serialize();
+    const fromIdx = beforeAnim.currentFrame;
+    const toIdx = dir === 'left' ? fromIdx - 1 : fromIdx + 1;
+    if (toIdx < 0 || toIdx >= beforeAnim.frameCount) return;
+
+    const fromStrokeIds: string[] = [];
+    const toStrokeIds: string[] = [];
+    for (const s of this.strokes.values()) {
+      if (s.frameIndex === fromIdx) fromStrokeIds.push(s.id);
+      else if (s.frameIndex === toIdx) toStrokeIds.push(s.id);
+    }
+    const fromFillIds: string[] = [];
+    const toFillIds: string[] = [];
+    for (const f of this.fills.values()) {
+      if (f.frameIndex === fromIdx) fromFillIds.push(f.id);
+      else if (f.frameIndex === toIdx) toFillIds.push(f.id);
+    }
+
+    const nextHoldsRaw: Record<number, number> = { ...(beforeAnim.frameHolds ?? {}) };
+    const holdFrom = getFrameHold(beforeAnim, fromIdx);
+    const holdTo = getFrameHold(beforeAnim, toIdx);
+    if (holdTo > 1) nextHoldsRaw[fromIdx] = holdTo;
+    else delete nextHoldsRaw[fromIdx];
+    if (holdFrom > 1) nextHoldsRaw[toIdx] = holdFrom;
+    else delete nextHoldsRaw[toIdx];
+    const nextHolds = normalizeFrameHolds(nextHoldsRaw, beforeAnim.frameCount);
+
+    const afterAnim: AnimationConfig = {
+      ...beforeAnim,
+      currentFrame: toIdx,
+      ...(nextHolds ? { frameHolds: nextHolds } : { frameHolds: undefined }),
+    };
+
+    const applySwap = (forward: boolean) => {
+      const a = forward ? toIdx : fromIdx;
+      const b = forward ? fromIdx : toIdx;
+      for (const id of fromStrokeIds) {
+        const s = this.strokes.get(id);
+        if (s) s.frameIndex = a;
+      }
+      for (const id of toStrokeIds) {
+        const s = this.strokes.get(id);
+        if (s) s.frameIndex = b;
+      }
+      for (const id of fromFillIds) {
+        const f = this.fills.get(id);
+        if (f) f.frameIndex = a;
+      }
+      for (const id of toFillIds) {
+        const f = this.fills.get(id);
+        if (f) f.frameIndex = b;
+      }
+      this.timeline.hydrate(forward ? afterAnim : beforeAnim);
+      this.syncArtworkRenderStates(false);
+      this.syncGroupModifiers(false);
+      this.updateSelectionOverlay();
+    };
+
+    applySwap(true);
+    this.history.pushExecuted({
+      label: dir === 'left' ? 'Move Frame Earlier' : 'Move Frame Later',
+      execute: () => applySwap(true),
+      undo: () => applySwap(false),
+    });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
   }
 
   addAnimationFrame(): void {
@@ -2617,10 +3822,23 @@ export class GuratEngine {
       }
     }
 
+    const shiftedHoldsRaw: Record<number, number> = {};
+    if (beforeAnim.frameHolds) {
+      for (const [k, v] of Object.entries(beforeAnim.frameHolds)) {
+        const idx = Number(k);
+        shiftedHoldsRaw[idx > beforeAnim.currentFrame ? idx + 1 : idx] = v;
+      }
+    }
+    const nextAddCount = Math.min(240, beforeAnim.frameCount + 1);
+    const shiftedHolds = normalizeFrameHolds(shiftedHoldsRaw, nextAddCount);
     const afterAnim: AnimationConfig = {
       ...beforeAnim,
-      frameCount: Math.min(240, beforeAnim.frameCount + 1),
+      frameCount: nextAddCount,
       currentFrame: beforeAnim.currentFrame + 1,
+      ...(shiftedHolds ? { frameHolds: shiftedHolds } : { frameHolds: undefined }),
+      ...(beforeAnim.playbackEnd !== undefined && beforeAnim.playbackEnd >= beforeAnim.currentFrame
+        ? { playbackEnd: Math.min(nextAddCount - 1, beforeAnim.playbackEnd + 1) }
+        : {}),
     };
 
     const applyShift = (delta: 1 | -1, targetAnim: AnimationConfig) => {
@@ -2699,10 +3917,27 @@ export class GuratEngine {
       return copy;
     });
 
+    const dupHoldsRaw: Record<number, number> = {};
+    if (beforeAnim.frameHolds) {
+      for (const [k, v] of Object.entries(beforeAnim.frameHolds)) {
+        const idx = Number(k);
+        dupHoldsRaw[idx > beforeAnim.currentFrame ? idx + 1 : idx] = v;
+      }
+      const curHold = getFrameHold(beforeAnim, beforeAnim.currentFrame);
+      if (curHold > 1) {
+        dupHoldsRaw[nextFrame] = curHold;
+      }
+    }
+    const nextDupCount = Math.min(240, beforeAnim.frameCount + 1);
+    const dupHolds = normalizeFrameHolds(dupHoldsRaw, nextDupCount);
     const afterAnim: AnimationConfig = {
       ...beforeAnim,
-      frameCount: Math.min(240, beforeAnim.frameCount + 1),
+      frameCount: nextDupCount,
       currentFrame: nextFrame,
+      ...(dupHolds ? { frameHolds: dupHolds } : { frameHolds: undefined }),
+      ...(beforeAnim.playbackEnd !== undefined && beforeAnim.playbackEnd >= beforeAnim.currentFrame
+        ? { playbackEnd: Math.min(nextDupCount - 1, beforeAnim.playbackEnd + 1) }
+        : {}),
     };
 
     const doApply = () => {
@@ -2985,6 +4220,26 @@ export class GuratEngine {
 
   reorderBookmark(id: string, targetIndex: number): void {
     this.bookmarks.reorderBookmark(id, targetIndex);
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
+  setBookmarkTransitionMs(id: string, transitionMs: number): void {
+    const existing = this.bookmarks.getBookmark(id);
+    if (!existing || !Number.isFinite(transitionMs)) return;
+    const clampedMs = Math.max(200, Math.min(10_000, Math.round(transitionMs)));
+    if (existing.transitionMs === clampedMs) return;
+    const beforeMs = existing.transitionMs;
+    this.bookmarks.updateBookmark(id, { transitionMs: clampedMs });
+    this.history.pushExecuted({
+      label: 'Set Shot Transition Duration',
+      execute: () => {
+        this.bookmarks.updateBookmark(id, { transitionMs: clampedMs });
+      },
+      undo: () => {
+        this.bookmarks.updateBookmark(id, { transitionMs: beforeMs });
+      },
+    });
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
   }
@@ -3879,9 +5134,11 @@ export class GuratEngine {
     let wasBookmarksFlying = false;
     let prevAnimConfig: AnimationConfig | null = null;
     let wasPlayingAnimation = false;
-    let animExportFrame = 0;
-    let animLastFrame = 0;
+    let animExportStep = 0;
+    let animExportFrames: number[] = [0];
     let animExportFps = 12;
+    let animWithCamera = false;
+    let exportAudioStop: (() => void) | null = null;
     let savedShaderTime = this.materialFactory?.getTime?.() ?? this.shaderClockSec ?? 0;
     let videoShaderElapsedSec = 0;
     let prevVisibilities: Array<{ obj: THREE.Object3D; visible: boolean }> = [];
@@ -3896,6 +5153,14 @@ export class GuratEngine {
       if (restored) return;
       restored = true;
       this.videoRecordingActive = false;
+      if (exportAudioStop) {
+        try {
+          exportAudioStop();
+        } catch {
+          // ignore audio teardown errors
+        }
+        exportAudioStop = null;
+      }
       if (this.disposed) return;
       for (const entry of prevVisibilities) {
         entry.obj.visible = entry.visible;
@@ -3912,9 +5177,9 @@ export class GuratEngine {
           this.timeline.play();
         }
       }
-      const resetForSequence = preparedBookmarks && opts.mode === 'sequence';
+      const resetForSequence = preparedBookmarks && (opts.mode === 'sequence' || animWithCamera);
       if (preparedBookmarks) {
-        if (opts.mode === 'sequence') {
+        if (opts.mode === 'sequence' || animWithCamera) {
           this.bookmarks.hydrate(savedBookmarks);
           this.bookmarks.setSpeed(savedSpeed);
         } else if (wasBookmarksFlying) {
@@ -3946,27 +5211,53 @@ export class GuratEngine {
     const effectiveOpts: VideoExportOptions =
       opts.mode === 'animation'
         ? (() => {
-            const populated = computePopulatedFrames(
-              this.strokes.values(),
-              this.fills.values(),
-              effectiveAnimConfig.frameCount,
+            const populated = collectMotionActiveFrames(
+              effectiveAnimConfig,
+              computePopulatedFrames(
+                this.strokes.values(),
+                this.fills.values(),
+                effectiveAnimConfig.frameCount,
+              ),
             );
-            animLastFrame =
-              populated.length > 0
-                ? populated[populated.length - 1]
-                : Math.max(0, effectiveAnimConfig.frameCount - 1);
+            animExportFrames = expandAnimationPlaybackFrames(
+              effectiveAnimConfig,
+              populated,
+              effectiveAnimConfig.playbackEnd === undefined,
+            );
             animExportFps = effectiveAnimConfig.fps;
             return {
               ...opts,
               fps: animExportFps,
-              durationSec: (animLastFrame + 1) / animExportFps,
+              durationSec: animExportFrames.length / animExportFps,
             };
           })()
         : opts;
 
-    let recordingPromise: Promise<Blob>;
-    try {
-      recordingPromise = recordCanvasVideo(
+    const startRecordingWithOptionalAudio = async (): Promise<Blob> => {
+      let audioStream: MediaStream | null = null;
+      if (
+        opts.mode === 'animation' &&
+        effectiveAnimConfig.audioTracks &&
+        effectiveAnimConfig.audioTracks.length > 0
+      ) {
+        try {
+          const rangeStartSec = (animExportFrames[0] ?? 0) / Math.max(1, animExportFps);
+          const totalDurSec = animExportFrames.length / Math.max(1, animExportFps);
+          const created = await this.audio?.createExportAudioStream(
+            effectiveAnimConfig.audioTracks,
+            rangeStartSec,
+            totalDurSec,
+            animExportFps,
+          );
+          if (created) {
+            audioStream = created.stream;
+            exportAudioStop = created.stop;
+          }
+        } catch {
+          audioStream = null;
+        }
+      }
+      return recordCanvasVideo(
         {
           canvas: this.renderer.domElement,
           getBookmarkCount: () => this.bookmarks.getBookmarks().length,
@@ -4002,9 +5293,40 @@ export class GuratEngine {
               }
 
               if (opts.mode === 'animation') {
-                animExportFrame = 0;
+                animExportStep = 0;
                 this.timeline.pause();
-                this.timeline.setCurrentFrame(0);
+                this.timeline.setCurrentFrame(animExportFrames[0] ?? 0);
+                animWithCamera = Boolean(opts.includeCameraMotion && savedBookmarks.length >= 2);
+                if (animWithCamera) {
+                  const targetTotalMs = Math.max(
+                    100,
+                    Math.round((animExportFrames.length / animExportFps) * 1000),
+                  );
+                  let rawTotalMs = 0;
+                  for (let i = 1; i < savedBookmarks.length; i++) {
+                    rawTotalMs += Math.max(1, savedBookmarks[i].transitionMs || 1200);
+                  }
+                  const scale = rawTotalMs > 0 ? targetTotalMs / rawTotalMs : 1;
+                  const scaledBookmarks = savedBookmarks.map((bm, idx) =>
+                    idx === 0
+                      ? { ...bm }
+                      : {
+                          ...bm,
+                          transitionMs: Math.max(
+                            1,
+                            Math.round(Math.max(1, bm.transitionMs || 1200) * scale),
+                          ),
+                        },
+                  );
+                  this.bookmarks.hydrate(scaledBookmarks);
+                  this.bookmarks.setSpeed(1);
+                  this.cameraRig.setState(scaledBookmarks[0].camera);
+                  this.bookmarks.play(
+                    scaledBookmarks[0].camera,
+                    this.stage.getEnvironment(),
+                    scaledBookmarks[0].hingeAngles ?? prevHinges,
+                  );
+                }
               }
 
               // Suppress Context Fade and Onion Skinning across all exported video frames.
@@ -4048,12 +5370,38 @@ export class GuratEngine {
               }
 
               if (opts.mode === 'sequence' && savedBookmarks.length >= 2) {
-                this.bookmarks.hydrate(savedBookmarks);
-                this.bookmarks.setSpeed(savedSpeed);
+                let exportBookmarks = savedBookmarks;
+                let exportSpeed: PlaybackSpeed = savedSpeed;
+                if (
+                  opts.durationSec !== undefined &&
+                  Number.isFinite(opts.durationSec) &&
+                  opts.durationSec > 0
+                ) {
+                  const targetTotalMs = Math.max(100, opts.durationSec * 1000);
+                  let rawTotalMs = 0;
+                  for (let i = 1; i < savedBookmarks.length; i++) {
+                    rawTotalMs += Math.max(1, savedBookmarks[i].transitionMs || 1200);
+                  }
+                  const scale = rawTotalMs > 0 ? targetTotalMs / rawTotalMs : 1;
+                  exportBookmarks = savedBookmarks.map((bm, idx) =>
+                    idx === 0
+                      ? { ...bm }
+                      : {
+                          ...bm,
+                          transitionMs: Math.max(
+                            1,
+                            Math.round(Math.max(1, bm.transitionMs || 1200) * scale),
+                          ),
+                        },
+                  );
+                  exportSpeed = 1;
+                }
+                this.bookmarks.hydrate(exportBookmarks);
+                this.bookmarks.setSpeed(exportSpeed);
                 this.bookmarks.play(
-                  savedBookmarks[0].camera,
+                  exportBookmarks[0].camera,
                   this.stage.getEnvironment(),
-                  savedBookmarks[0].hingeAngles ?? prevHinges,
+                  exportBookmarks[0].hingeAngles ?? prevHinges,
                 );
               }
 
@@ -4067,13 +5415,35 @@ export class GuratEngine {
           stepFrame: (mode, dtSec, progress) => {
             if (!prevCamera) return false;
             if (mode === 'animation') {
-              const frameTimeSec = animExportFrame / animExportFps;
+              const targetFrameIdx =
+                animExportFrames[Math.min(animExportStep, animExportFrames.length - 1)] ?? 0;
+              const frameTimeSec = animExportStep / animExportFps;
               this.materialFactory?.updateTime?.(frameTimeSec);
-              this.timeline.setCurrentFrame(animExportFrame);
+              this.timeline.setCurrentFrame(targetFrameIdx);
+              if (animWithCamera && animExportStep > 0) {
+                const camFrame = this.bookmarks.tick(1 / animExportFps);
+                if (camFrame) {
+                  this.cameraRig.setState(camFrame.camera);
+                  if (camFrame.transientEnv !== null) {
+                    this.hadTransientBookmarkEnv = true;
+                    this.applyEnvironmentToScene(camFrame.transientEnv, true);
+                  } else if (this.hadTransientBookmarkEnv) {
+                    this.hadTransientBookmarkEnv = false;
+                    this.applyEnvironmentToScene(null, true);
+                  }
+                  if (camFrame.transientHingeAngles !== null) {
+                    this.hadTransientBookmarkHinges = true;
+                    this.canvases.applyTransientHingeAngles(camFrame.transientHingeAngles);
+                  } else if (this.hadTransientBookmarkHinges) {
+                    this.hadTransientBookmarkHinges = false;
+                    this.canvases.applyTransientHingeAngles(null);
+                  }
+                }
+              }
               this.syncArtworkRenderStates(true);
               this.syncGroupModifiers(false, frameTimeSec, true);
-              const hasMore = animExportFrame < animLastFrame;
-              animExportFrame += 1;
+              const hasMore = animExportStep < animExportFrames.length - 1;
+              animExportStep += 1;
               return hasMore;
             }
             videoShaderElapsedSec += Math.max(0, dtSec);
@@ -4130,8 +5500,13 @@ export class GuratEngine {
             this.postProcessing.render(this.scene, this.cameraRig.camera);
           },
         },
-        effectiveOpts,
+        { ...effectiveOpts, audioStream },
       );
+    };
+
+    let recordingPromise: Promise<Blob>;
+    try {
+      recordingPromise = startRecordingWithOptionalAudio();
     } catch (error) {
       this.videoRecordingActive = false;
       return Promise.reject(error);
@@ -4144,23 +5519,28 @@ export class GuratEngine {
     });
   }
 
-  exportOBJ(): string {
+  exportOBJPackage(fileBaseName?: string): ObjExportPackage {
     this.syncArtworkRenderStates(true);
     try {
       const groupsWithEffectiveVisibility = this.stage.getGroups().map((group) => ({
         ...group,
         visible: this.stage.isGroupVisible(group.id),
       }));
-      return exportSceneToOBJ(
+      return exportSceneToOBJPackage(
         Array.from(this.strokes.values()),
         groupsWithEffectiveVisibility,
         (id) => this.strokeMeshes.get(id),
         Array.from(this.fills.values()),
         (id) => this.fillMeshes.get(id),
+        fileBaseName ?? this.projectName,
       );
     } finally {
       this.syncArtworkRenderStates(false);
     }
+  }
+
+  exportOBJ(): string {
+    return this.exportOBJPackage().obj;
   }
 
   async exportGLB(): Promise<ArrayBuffer> {
@@ -4238,10 +5618,18 @@ export class GuratEngine {
     if (customBrushes.length > 0) {
       project.customBrushes = customBrushes;
     }
+    if (Array.isArray(this.referenceSwatches) && this.referenceSwatches.length > 0) {
+      project.referenceSwatches = this.referenceSwatches.map((s) => ({ ...s }));
+    }
     return project;
   }
 
   hydrateProject(project: GuratProject): void {
+    this.audio?.stopPlayback();
+    this.performRecordingGroupId = null;
+    this.performBeforeAnim = null;
+    this.performLivePose = null;
+    this.performRecordedFrames = 0;
     this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
     this.finalizeLiquifySession(false);
@@ -4256,6 +5644,10 @@ export class GuratEngine {
     this.pendingModifierSnapshots?.clear();
     this.selectedGuideId = null;
     this.selectedCanvasId = null;
+    this.activeFillTexture = null;
+    this.activeEditFillId = null;
+    this.referenceSwatches = (project.referenceSwatches ?? []).map((s) => ({ ...s }));
+    this.swatchIdSeq = this.referenceSwatches.length + 1;
     this.clearSelectedLight();
     this.tools.clearClipboard();
     this.tools.clearSelection();
@@ -4337,6 +5729,7 @@ export class GuratEngine {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.audio?.dispose();
 
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
@@ -4534,7 +5927,7 @@ export class GuratEngine {
 
     const tool = this.tools.getTool();
     if (tool === 'draw') {
-      this.endStrokeDraw();
+      this.endStrokeDraw(sample);
     } else if (tool === 'shape') {
       this.endShapeDraw(sample);
     } else if (tool === 'fill') {
@@ -4670,6 +6063,7 @@ export class GuratEngine {
         canvasLayerId: canvasHit.layerId,
         ...(canvasAnim.enabled ? { frameIndex: canvasAnim.currentFrame } : {}),
         brushId: this.brushId,
+        dimensionMode: this.brushDimensionMode,
         size: this.brushSize,
         material: { ...this.material, opacity: this.brushOpacity },
         points: [
@@ -4713,6 +6107,7 @@ export class GuratEngine {
       guideId: hit.guideId,
       ...(worldAnim.enabled ? { frameIndex: worldAnim.currentFrame } : {}),
       brushId: this.brushId,
+      dimensionMode: this.brushDimensionMode,
       size: this.brushSize,
       material: { ...this.material, opacity: this.brushOpacity },
       points: [
@@ -4729,52 +6124,57 @@ export class GuratEngine {
     this.updatePreviewStroke(this.activeStroke);
   }
 
-  private moveStrokeDraw(sample: DrawPointerSample): void {
-    if (!this.activeStroke) return;
-    const filtered = this.stabilizer.filter2D(sample.clientX, sample.clientY, sample.timestamp);
-    const ray = this.sampleToRay(filtered.x, filtered.y);
-
-    let nextPos: Vec3;
-    let nextNorm: Vec3;
+  private projectActiveStrokeScreenPoint(
+    clientX: number,
+    clientY: number,
+  ): { position: Vec3; normal: Vec3 } | null {
+    if (!this.activeStroke) return null;
+    const ray = this.sampleToRay(clientX, clientY);
     if (this.activeStrokeCanvasId !== null) {
       const canvasHit = this.canvases.raycastActiveCanvas(ray);
-      if (!canvasHit || canvasHit.canvasId !== this.activeStrokeCanvasId) return;
-      nextPos =
+      if (!canvasHit || canvasHit.canvasId !== this.activeStrokeCanvasId) return null;
+      const nextPos =
         this.resolveEndpointSnap(
           canvasHit.localPos,
           this.activeStrokeCanvasId,
           this.activeStroke.id,
         ) ?? canvasHit.localPos;
-      nextNorm = [0, 0, 1];
-    } else {
-      const hit = this.guides.raycastSurface(
-        ray,
-        this.cameraRig.camera,
-        this.activeStrokePlaneAnchor ?? this.cameraRig.getTarget(),
-        true,
-        this.activeStrokeStartedOnGuideId,
-      );
-      if (!hit) return;
-      nextPos =
-        this.resolveEndpointSnap(hit.position, null, this.activeStroke.id) ?? hit.position;
-      nextNorm = hit.normal;
+      return { position: nextPos, normal: [0, 0, 1] };
     }
+    const hit = this.guides.raycastSurface(
+      ray,
+      this.cameraRig.camera,
+      this.activeStrokePlaneAnchor ?? this.cameraRig.getTarget(),
+      true,
+      this.activeStrokeStartedOnGuideId,
+    );
+    if (!hit) return null;
+    const nextPos =
+      this.resolveEndpointSnap(hit.position, null, this.activeStroke.id) ?? hit.position;
+    return { position: nextPos, normal: hit.normal };
+  }
+
+  private moveStrokeDraw(sample: DrawPointerSample): void {
+    if (!this.activeStroke) return;
+    const filtered = this.stabilizer.filter2D(sample.clientX, sample.clientY, sample.timestamp);
+    const projected = this.projectActiveStrokeScreenPoint(filtered.x, filtered.y);
+    if (!projected) return;
 
     const pts = this.activeStroke.points;
     const last = pts[pts.length - 1];
     const minSpacing = Math.max(0.004, this.brushSize * 0.15);
     const dist = Math.hypot(
-      nextPos[0] - last.position[0],
-      nextPos[1] - last.position[1],
-      nextPos[2] - last.position[2],
+      projected.position[0] - last.position[0],
+      projected.position[1] - last.position[1],
+      projected.position[2] - last.position[2],
     );
     if (dist < minSpacing) return;
 
     const pressure = this.computePressure(sample, this.prevDrawSample);
     this.prevDrawSample = sample;
     pts.push({
-      position: cloneVec3(nextPos),
-      normal: cloneVec3(nextNorm),
+      position: cloneVec3(projected.position),
+      normal: cloneVec3(projected.normal),
       pressure,
       tilt: [sample.tiltX / 90, sample.tiltY / 90],
       t: 1,
@@ -4783,8 +6183,39 @@ export class GuratEngine {
     this.updatePreviewStroke(this.activeStroke);
   }
 
-  private endStrokeDraw(): void {
+  private endStrokeDraw(sample?: DrawPointerSample): void {
     const stroke = this.activeStroke;
+    if (stroke && sample && stroke.points.length > 0) {
+      const tailPoints = this.stabilizer.flushToEndpoint(sample.clientX, sample.clientY, 5);
+      if (tailPoints.length > 0) {
+        const pts = stroke.points;
+        const startPressure = pts[pts.length - 1].pressure;
+        const endPressure = this.computePressure(sample, this.prevDrawSample);
+        const tilt: [number, number] = [sample.tiltX / 90, sample.tiltY / 90];
+        const minSpacing = Math.max(0.004, this.brushSize * 0.12);
+        for (let i = 0; i < tailPoints.length; i++) {
+          const isFinal = i === tailPoints.length - 1;
+          const projected = this.projectActiveStrokeScreenPoint(tailPoints[i].x, tailPoints[i].y);
+          if (!projected) continue;
+          const last = pts[pts.length - 1];
+          const dist = Math.hypot(
+            projected.position[0] - last.position[0],
+            projected.position[1] - last.position[1],
+            projected.position[2] - last.position[2],
+          );
+          if (dist < (isFinal ? 1e-4 : minSpacing)) continue;
+          const frac = (i + 1) / tailPoints.length;
+          pts.push({
+            position: cloneVec3(projected.position),
+            normal: cloneVec3(projected.normal),
+            pressure: startPressure + (endPressure - startPressure) * frac,
+            tilt: [tilt[0], tilt[1]],
+            t: 1,
+          });
+        }
+      }
+    }
+
     this.activeStroke = null;
     this.activeStrokeStartedOnGuideId = null;
     this.activeStrokeCanvasId = null;
@@ -4914,6 +6345,7 @@ export class GuratEngine {
       ...(canvasId !== null ? { canvasId, canvasLayerId } : {}),
       ...(shapeAnim.enabled ? { frameIndex: shapeAnim.currentFrame } : {}),
       brushId: this.brushId,
+      dimensionMode: this.brushDimensionMode,
       size: this.brushSize,
       material: { ...this.material, opacity: this.brushOpacity },
       points: points.map((pt) => ({
@@ -4970,6 +6402,7 @@ export class GuratEngine {
         ? { canvasId: this.shapeCanvasId, canvasLayerId: this.shapeCanvasLayerId }
         : {}),
       brushId: this.brushId,
+      dimensionMode: this.brushDimensionMode,
       size: this.brushSize,
       material: { ...this.material, opacity: this.brushOpacity },
       points,
@@ -5142,8 +6575,10 @@ export class GuratEngine {
         planeTangent: [1, 0, 0],
         contour: projected.contour,
         material: { ...this.material, opacity: this.brushOpacity },
+        ...(this.activeFillTexture ? { texture: cloneFillTexture(this.activeFillTexture) } : {}),
       };
       this.tools.commitFillPolygon(fill);
+      this.activeEditFillId = fill.id;
     } else {
       const projected = projectWorldPointsToPlane2D(
         worldPts,
@@ -5165,8 +6600,10 @@ export class GuratEngine {
         planeTangent: projected.tangent,
         contour: projected.contour,
         material: { ...this.material, opacity: this.brushOpacity },
+        ...(this.activeFillTexture ? { texture: cloneFillTexture(this.activeFillTexture) } : {}),
       };
       this.tools.commitFillPolygon(fill);
+      this.activeEditFillId = fill.id;
     }
 
     this.emitSnapshot();
@@ -5176,8 +6613,37 @@ export class GuratEngine {
   private recolorExistingFill(fillId: string): boolean {
     const existing = this.fills.get(fillId);
     if (!existing) return false;
+
+    if (this.activeFillTexture) {
+      const nextTex = cloneFillTexture(this.activeFillTexture);
+      const before = cloneFill(existing);
+      const after: FillPolygonData = {
+        ...cloneFill(existing),
+        material: { ...this.material, opacity: this.brushOpacity },
+        texture: nextTex,
+      };
+      this.history.execute({
+        label: 'Apply Fill Texture',
+        execute: () => {
+          this.replaceFillInternal(after);
+          this.activeEditFillId = after.id;
+        },
+        undo: () => {
+          this.replaceFillInternal(before);
+          this.activeEditFillId = before.id;
+        },
+      });
+      this.emitToast(
+        nextTex.name ? `Applied texture "${nextTex.name}"` : 'Applied texture to region',
+      );
+      this.emitSnapshot();
+      this.events.emit('mutated', undefined);
+      return true;
+    }
+
     const nextMaterial = { ...this.material, opacity: this.brushOpacity };
     if (
+      !existing.texture &&
       existing.material.color === nextMaterial.color &&
       existing.material.mode === nextMaterial.mode &&
       Math.abs(existing.material.opacity - nextMaterial.opacity) < 1e-4 &&
@@ -5185,6 +6651,8 @@ export class GuratEngine {
       Math.abs(existing.material.patternIntensity - nextMaterial.patternIntensity) < 1e-4 &&
       Math.abs(existing.material.patternScale - nextMaterial.patternScale) < 1e-4
     ) {
+      this.activeEditFillId = existing.id;
+      this.emitSnapshot();
       this.emitToast('Region already uses the selected color');
       return true;
     }
@@ -5193,13 +6661,16 @@ export class GuratEngine {
       ...cloneFill(existing),
       material: nextMaterial,
     };
+    delete after.texture;
     this.history.execute({
       label: 'Recolor Fill',
       execute: () => {
         this.replaceFillInternal(after);
+        this.activeEditFillId = after.id;
       },
       undo: () => {
         this.replaceFillInternal(before);
+        this.activeEditFillId = before.id;
       },
     });
     this.emitSnapshot();
@@ -5332,8 +6803,10 @@ export class GuratEngine {
           contour: solved.contour,
           ...(solved.holes.length > 0 ? { holes: solved.holes } : {}),
           material: { ...this.material, opacity: this.brushOpacity },
+          ...(this.activeFillTexture ? { texture: cloneFillTexture(this.activeFillTexture) } : {}),
         };
         this.tools.commitFillPolygon(fill);
+        this.activeEditFillId = fill.id;
         this.emitSnapshot();
         this.events.emit('mutated', undefined);
         return true;
@@ -5548,8 +7021,10 @@ export class GuratEngine {
         contour: bestSolution.contour,
         ...(bestSolution.holes.length > 0 ? { holes: bestSolution.holes } : {}),
         material: { ...this.material, opacity: this.brushOpacity },
+        ...(this.activeFillTexture ? { texture: cloneFillTexture(this.activeFillTexture) } : {}),
       };
       this.tools.commitFillPolygon(fill);
+      this.activeEditFillId = fill.id;
       this.emitSnapshot();
       this.events.emit('mutated', undefined);
       return true;
@@ -7010,7 +8485,11 @@ export class GuratEngine {
     this.fills.set(cloned.id, cloned);
 
     const geometry = buildFillGeometry(cloned);
-    const material = this.materialFactory.createFillMaterial(cloned.material);
+    const material = this.materialFactory.createFillMaterial(
+      cloned.material,
+      cloned.texture?.imageDataUrl,
+      cloned.texture ? cloned.texture.fit !== 'stretch' : true,
+    );
     const mesh = new THREE.Mesh(geometry, material);
     mesh.name = cloned.id;
     mesh.userData.fillId = cloned.id;
@@ -7041,6 +8520,7 @@ export class GuratEngine {
       false,
       cloned.frameIndex,
     );
+    this.syncCoplanarFillLayering();
   }
 
   private removeFillInternal(id: string): void {
@@ -7056,6 +8536,7 @@ export class GuratEngine {
       this.materialFactory.releaseMaterial(mat);
     }
     this.fillMeshes.delete(id);
+    this.syncCoplanarFillLayering();
   }
 
   private replaceFillInternal(fill: FillPolygonData): void {
@@ -7074,12 +8555,25 @@ export class GuratEngine {
     existingMesh.renderOrder = -1;
 
     const currentMat = existingMesh.material as THREE.Material;
-    if (currentMat.userData.guratMode !== cloned.material.mode) {
-      const nextMat = this.materialFactory.createFillMaterial(cloned.material);
+    const nextTexUrl = cloned.texture?.imageDataUrl;
+    const nextTexRepeat = cloned.texture ? cloned.texture.fit !== 'stretch' : undefined;
+    if (
+      currentMat.userData.guratMode !== cloned.material.mode ||
+      currentMat.userData.guratFillTextureUrl !== nextTexUrl ||
+      currentMat.userData.guratFillTextureRepeat !== nextTexRepeat
+    ) {
+      const nextMat = this.materialFactory.createFillMaterial(
+        cloned.material,
+        nextTexUrl,
+        nextTexRepeat ?? true,
+      );
       this.materialFactory.releaseMaterial(currentMat);
       existingMesh.material = nextMat;
     } else {
-      this.materialFactory.updateMaterial(currentMat, cloned.material);
+      const effectiveMatConfig = nextTexUrl
+        ? { ...cloned.material, color: '#ffffff' }
+        : cloned.material;
+      this.materialFactory.updateMaterial(currentMat, effectiveMatConfig);
     }
 
     const targetParent =
@@ -7102,6 +8596,35 @@ export class GuratEngine {
       false,
       cloned.frameIndex,
     );
+    this.syncCoplanarFillLayering();
+  }
+
+  private syncCoplanarFillLayering(): void {
+    if (!this.fills || !this.fillMeshes || this.fills.size === 0) return;
+    const groupOrder = new Map<string, number>();
+    if (this.stage && typeof this.stage.getGroups === 'function') {
+      const groups = this.stage.getGroups();
+      for (let i = 0; i < groups.length; i++) {
+        groupOrder.set(groups[i].id, i);
+      }
+    }
+    const placements = computeCoplanarFillLayerMap(this.fills.values(), groupOrder);
+    for (const [id, placement] of placements) {
+      const mesh = this.fillMeshes.get(id);
+      if (!mesh) continue;
+      mesh.position.set(
+        placement.normalOffset[0],
+        placement.normalOffset[1],
+        placement.normalOffset[2],
+      );
+      mesh.renderOrder = placement.renderOrder;
+      const mat = mesh.material;
+      if (!Array.isArray(mat) && mat) {
+        mat.polygonOffset = true;
+        mat.polygonOffsetFactor = placement.polygonOffsetFactor;
+        mat.polygonOffsetUnits = placement.polygonOffsetUnits;
+      }
+    }
   }
 
   private reparentAllCanvasArtwork(): void {
@@ -7153,9 +8676,13 @@ export class GuratEngine {
     });
     const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
     const frameVis = evaluateFrameVisibility(frameIndex, animConfig, forExport);
-    mesh.visible = state.visible && frameVis.visible;
+    const trackPose = evaluateMotionTrackAtFrame(
+      animConfig.tracks?.[groupId],
+      animConfig.currentFrame,
+    );
+    mesh.visible = state.visible && frameVis.visible && trackPose.visible;
     const isOnion = frameVis.onionTint !== null;
-    const effectiveOpacityMul = state.opacityMultiplier * frameVis.opacityMul;
+    const effectiveOpacityMul = state.opacityMultiplier * frameVis.opacityMul * trackPose.opacity;
     const effectiveRefTinted = isOnion || state.refTinted;
     const tintColorOverride = isOnion ? frameVis.onionTint : null;
     const tintMixOverride = isOnion ? 0.65 : undefined;
@@ -7389,8 +8916,79 @@ export class GuratEngine {
     this.syncGroupModifiers(false, this.boilClockSec);
   }
 
+  private computeMotionGroupCentroids(
+    animConfig: AnimationConfig,
+  ): Map<string, THREE.Vector3> {
+    const centroids = new Map<string, THREE.Vector3>();
+    if (!animConfig.tracks) return centroids;
+
+    const boxes = new Map<string, THREE.Box3>();
+    for (const [groupId, track] of Object.entries(animConfig.tracks)) {
+      const pose = evaluateMotionTrackAtFrame(track, animConfig.currentFrame);
+      if (pose.hasMotion) {
+        boxes.set(groupId, new THREE.Box3());
+      }
+    }
+    if (boxes.size === 0) return centroids;
+
+    const pt = new THREE.Vector3();
+    for (const stroke of this.strokes.values()) {
+      const box = boxes.get(stroke.groupId);
+      if (!box) continue;
+      for (const p of stroke.points) {
+        box.expandByPoint(pt.set(p.position[0], p.position[1], p.position[2]));
+      }
+    }
+    for (const fill of this.fills.values()) {
+      const box = boxes.get(fill.groupId);
+      if (!box) continue;
+      box.expandByPoint(pt.set(fill.planeOrigin[0], fill.planeOrigin[1], fill.planeOrigin[2]));
+    }
+
+    for (const [groupId, box] of boxes) {
+      if (!box.isEmpty()) {
+        centroids.set(groupId, box.getCenter(new THREE.Vector3()));
+      } else {
+        centroids.set(groupId, new THREE.Vector3(0, 0, 0));
+      }
+    }
+    return centroids;
+  }
+
+  private applyMotionTransformToMesh(
+    mesh: THREE.Object3D,
+    pose: EvaluatedMotionPose,
+    centroid: THREE.Vector3 | undefined,
+    baseZOffset: number,
+  ): void {
+    if (!pose.hasMotion) {
+      mesh.position.set(0, 0, baseZOffset);
+      mesh.rotation.set(0, 0, 0);
+      mesh.scale.set(1, 1, 1);
+      return;
+    }
+    const cx = centroid?.x ?? 0;
+    const cy = centroid?.y ?? 0;
+    const cz = centroid?.z ?? 0;
+    const sx = pose.scale[0];
+    const sy = pose.scale[1];
+    const sz = pose.scale[2];
+
+    const euler = new THREE.Euler(pose.rotation[0], pose.rotation[1], pose.rotation[2], 'XYZ');
+    const rotatedScaledCenter = new THREE.Vector3(cx * sx, cy * sy, cz * sz).applyEuler(euler);
+
+    mesh.rotation.copy(euler);
+    mesh.scale.set(sx, sy, sz);
+    mesh.position.set(
+      cx + pose.position[0] - rotatedScaledCenter.x,
+      cy + pose.position[1] - rotatedScaledCenter.y,
+      cz + pose.position[2] - rotatedScaledCenter.z + baseZOffset,
+    );
+  }
+
   private syncArtworkRenderStates(forExport = false): void {
     const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
+    const motionCentroids = this.computeMotionGroupCentroids(animConfig);
     for (const [id, mesh] of this.strokeMeshes) {
       const stroke = this.strokes.get(id);
       if (!stroke) {
@@ -7399,10 +8997,20 @@ export class GuratEngine {
         if (outline) outline.visible = false;
         continue;
       }
-      mesh.position.z =
+      const baseZ =
         stroke.canvasId && this.canvases.getCanvasGroup(stroke.canvasId)
           ? this.canvases.getLayerZOffset(stroke.canvasId, stroke.canvasLayerId ?? '', false)
           : 0;
+      const trackPose = evaluateMotionTrackAtFrame(
+        animConfig.tracks?.[stroke.groupId],
+        animConfig.currentFrame,
+      );
+      this.applyMotionTransformToMesh(
+        mesh,
+        trackPose,
+        motionCentroids.get(stroke.groupId),
+        baseZ,
+      );
       this.applyRenderStateToMesh(
         mesh,
         stroke.groupId,
@@ -7415,7 +9023,12 @@ export class GuratEngine {
       const outline = this.outlineMeshes?.get(id);
       if (outline) {
         const frameVis = evaluateFrameVisibility(stroke.frameIndex, animConfig, forExport);
-        outline.position.z = stroke.canvasId ? mesh.position.z - 0.0005 : 0;
+        this.applyMotionTransformToMesh(
+          outline,
+          trackPose,
+          motionCentroids.get(stroke.groupId),
+          stroke.canvasId ? baseZ - 0.0005 : 0,
+        );
         outline.visible = mesh.visible && frameVis.onionTint === null;
       }
     }
@@ -7425,10 +9038,20 @@ export class GuratEngine {
         mesh.visible = false;
         continue;
       }
-      mesh.position.z =
+      const baseZ =
         fill.canvasId && this.canvases.getCanvasGroup(fill.canvasId)
           ? this.canvases.getLayerZOffset(fill.canvasId, fill.canvasLayerId ?? '', true)
           : 0;
+      const trackPose = evaluateMotionTrackAtFrame(
+        animConfig.tracks?.[fill.groupId],
+        animConfig.currentFrame,
+      );
+      this.applyMotionTransformToMesh(
+        mesh,
+        trackPose,
+        motionCentroids.get(fill.groupId),
+        baseZ,
+      );
       this.applyRenderStateToMesh(
         mesh,
         fill.groupId,
@@ -7501,6 +9124,7 @@ export class GuratEngine {
   private syncStrokeVisibility(): void {
     this.syncArtworkRenderStates(false);
     this.syncGroupModifiers(false);
+    this.syncCoplanarFillLayering();
   }
 
   private applyEnvironmentToScene(
@@ -8344,10 +9968,39 @@ export class GuratEngine {
         }
 
         this.emitCameraChangeIfNeeded();
-        if (this.timeline.tick(dtSec)) {
-          this.syncArtworkRenderStates(false);
-          this.syncGroupModifiers(false);
-          this.emitSnapshot();
+        if (this.timeline.isPlaying()) {
+          const animCfg = this.timeline.getConfig();
+          const populated = collectMotionActiveFrames(
+            animCfg,
+            computePopulatedFrames(
+              this.strokes.values(),
+              this.fills.values(),
+              animCfg.frameCount,
+            ),
+          );
+          if (this.timeline.tick(dtSec, populated)) {
+            if (this.performRecordingGroupId && this.performLivePose) {
+              this.setGroupMotionKeyframe(
+                this.performRecordingGroupId,
+                this.timeline.getConfig().currentFrame,
+                {
+                  position: [...this.performLivePose.position] as Vec3,
+                  rotation: [...this.performLivePose.rotation] as Vec3,
+                  scale: [...this.performLivePose.scale] as Vec3,
+                  opacity: this.performLivePose.opacity,
+                  easing: 'linear',
+                },
+                { recordHistory: false },
+              );
+              this.performRecordedFrames += 1;
+            }
+            if (!this.timeline.isPlaying()) {
+              this.audio?.stopPlayback();
+            }
+            this.syncArtworkRenderStates(false);
+            this.syncGroupModifiers(false);
+            this.emitSnapshot();
+          }
         }
         this.updateLineBoil(dtSec);
         if (this.hasAnimatedShaderStrokes()) {

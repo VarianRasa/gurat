@@ -527,6 +527,41 @@ export class CanvasPlaneManager {
     entry.outerGroup.updateMatrixWorld(true);
   }
 
+  /**
+   * Moves a canvas plane along its own facing normal (+Z in plane-local space) by `delta` units.
+   * All strokes and fills attached to the canvas move cleanly in 3D space together.
+   */
+  shiftCanvasDepth(id: string, delta: number): boolean {
+    const entry = this.entries.get(id);
+    if (!entry || !Number.isFinite(delta) || Math.abs(delta) < 1e-6) return false;
+    _euler.set(...entry.data.rotation, 'XYZ');
+    _camQuat.setFromEuler(_euler);
+    _normal.set(0, 0, 1).applyQuaternion(_camQuat).normalize();
+    const nextPos: Vec3 = [
+      entry.data.position[0] + _normal.x * delta,
+      entry.data.position[1] + _normal.y * delta,
+      entry.data.position[2] + _normal.z * delta,
+    ];
+    this.transformCanvas(id, nextPos, entry.data.rotation, entry.data.scale);
+    return true;
+  }
+
+  /**
+   * Computes signed depth of a canvas plane along its own facing normal from the world origin.
+   */
+  getCanvasDepthAlongNormal(id: string): number {
+    const entry = this.entries.get(id);
+    if (!entry) return 0;
+    _euler.set(...entry.data.rotation, 'XYZ');
+    _camQuat.setFromEuler(_euler);
+    _normal.set(0, 0, 1).applyQuaternion(_camQuat).normalize();
+    return (
+      entry.data.position[0] * _normal.x +
+      entry.data.position[1] * _normal.y +
+      entry.data.position[2] * _normal.z
+    );
+  }
+
   deleteCanvas(id: string): boolean {
     const entry = this.entries.get(id);
     if (!entry) return false;

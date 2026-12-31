@@ -14,6 +14,14 @@ import type { PlaybackSpeed } from '../../engine/camera/BookmarkSequencer';
 import { useGuratStore } from '../store/useGuratStore';
 
 const PLAYBACK_SPEEDS: PlaybackSpeed[] = [0.5, 1, 2];
+const SHOT_TRANSITION_PRESETS_MS = [600, 1200, 2000, 3000, 5000] as const;
+
+function nextShotTransitionMs(currentMs: number): number {
+  for (const ms of SHOT_TRANSITION_PRESETS_MS) {
+    if (ms > currentMs + 50) return ms;
+  }
+  return SHOT_TRANSITION_PRESETS_MS[0];
+}
 
 export function BookmarksBar() {
   const engine = useGuratStore((s) => s.engine);
@@ -60,7 +68,7 @@ export function BookmarksBar() {
     activeTool === 'liquify';
 
   const visibilityClass = hasSelection
-    ? 'hidden md:flex'
+    ? 'hidden md:flex studio-hide-short-selection'
     : stageOpen
       ? 'hidden sm:flex'
       : 'flex';
@@ -242,6 +250,17 @@ export function BookmarksBar() {
                     <span className="absolute bottom-0.5 left-0.5 rounded bg-black/65 px-1 text-[9.5px] font-semibold leading-tight text-white tabular-nums">
                       [{index + 1}]
                     </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      engine?.setBookmarkTransitionMs?.(bm.id, nextShotTransitionMs(bm.transitionMs))
+                    }
+                    aria-label={`Transition duration for ${bm.name}`}
+                    title={`Shot transition duration: ${(bm.transitionMs / 1000).toFixed(1)}s (click to cycle)`}
+                    className="studio-btn h-10 min-w-10 shrink-0 px-1.5 text-[10.5px] font-semibold tabular-nums text-[var(--studio-fg-muted)]"
+                  >
+                    {(bm.transitionMs / 1000).toFixed(1)}s
                   </button>
                   <button
                     type="button"

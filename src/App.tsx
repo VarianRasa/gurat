@@ -6,8 +6,33 @@ import {
   STARTER_TEMPLATES,
   type StarterTemplateId,
 } from './engine/core/StarterTemplates';
-import { createDefaultProject, type CustomBrushDefinition, type GuratProject } from './engine/core/types';
-import type { VideoExportMode } from './engine/export/VideoExporter';
+import {
+  createDefaultProject,
+  type CustomBrushDefinition,
+  type GuideData,
+  type GuratProject,
+} from './engine/core/types';
+import { computeAnimationDurationSec } from './engine/animation/TimelineManager';
+import {
+  validateExportedVideoBlob,
+  type VideoExportMode,
+} from './engine/export/VideoExporter';
+import {
+  isSupportedReferenceImageFile,
+  isSupportedReferenceModelFile,
+  looksLikeObjText,
+  parseObjToReferenceMesh,
+  type LoadedReferenceMesh,
+} from './engine/guides/ReferenceLoader';
+import {
+  createGuideTemplateFromGuide,
+  deserializeGuideTemplate,
+  downloadGuideObjFile,
+  downloadGuideTemplateFile,
+  looksLikeGuideTemplateText,
+  type GuideTemplate,
+} from './storage/GuideTemplateSerializer';
+import { AiImageTo3DModal } from './ui/components/AiImageTo3DModal';
 import {
   fetchAuthProviders,
   fetchMe,
@@ -28,6 +53,7 @@ import { CanvasesRail } from './ui/components/CanvasesRail';
 import { BottomContextDock } from './ui/components/BottomContextDock';
 import { BookmarksBar } from './ui/components/BookmarksBar';
 import { TimelineBar } from './ui/components/TimelineBar';
+import { ReferenceBoardTray } from './ui/components/ReferenceBoardTray';
 import { StageDrawer } from './ui/components/StageDrawer';
 import { CameraCubeWidget } from './ui/components/CameraCubeWidget';
 import { ProjectGalleryModal } from './ui/components/ProjectGalleryModal';
@@ -125,6 +151,7 @@ export default function App() {
   const authModalOpen = useGuratStore((s) => s.authModalOpen);
   const communityOpen = useGuratStore((s) => s.communityOpen);
   const publishModalOpen = useGuratStore((s) => s.publishModalOpen);
+  const aiImageTo3DOpen = useGuratStore((s) => s.aiImageTo3DOpen);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const setLayersCanvasId = useGuratStore((s) => s.setLayersCanvasId);
   const setSettingsOpen = useGuratStore((s) => s.setSettingsOpen);
@@ -136,9 +163,12 @@ export default function App() {
   const setAuthProviders = useGuratStore((s) => s.setAuthProviders);
   const setCurrentUser = useGuratStore((s) => s.setCurrentUser);
   const openPublishModal = useGuratStore((s) => s.openPublishModal);
+  const setGuideTemplates = useGuratStore((s) => s.setGuideTemplates);
+  const setAiImageTo3DOpen = useGuratStore((s) => s.setAiImageTo3DOpen);
 
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [communityRefreshSignal, setCommunityRefreshSignal] = useState(0);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [saveStatus, setSaveStatus] = useState<string>('Saved');
@@ -314,6 +344,14 @@ export default function App() {
           engine.refreshBrushes();
         } catch {
           // Built-in brushes remain available if custom brush hydration fails.
+        }
+
+        try {
+          const templates = await store.listGuideTemplates();
+          if (cancelled) return;
+          setGuideTemplates(templates);
+        } catch {
+          // Guide templates remain optional if store hydration fails.
         }
 
         const summaries = await store.listProjects();
@@ -796,11 +834,31 @@ export default function App() {
     if (!engine) return;
     setExportError(null);
     try {
-      const objText = engine.exportOBJ();
-      const blob = new Blob([objText], { type: 'text/plain; charset=utf-8' });
-      const name = sanitizeDownloadName(engine.getSnapshot().projectName, 'obj');
-      triggerBlobDownload(blob, name);
-      useGuratStore.getState().showToast('OBJ exported');
+      const projectName = engine.getSnapshot().projectName;
+      if (typeof engine.exportOBJPackage === 'function') {
+        const pkg = engine.exportOBJPackage(projectName);
+        const objBlob = new Blob([pkg.obj], { type: 'text/plain; charset=utf-8' });
+        triggerBlobDownload(objBlob, pkg.objFileName);
+        if (pkg.materialCount > 0) {
+          const mtlBlob = new Blob([pkg.mtl], { type: 'text/plain; charset=utf-8' });
+          window.setTimeout(() => {
+            triggerBlobDownload(mtlBlob, pkg.mtlFileName);
+          }, 180);
+          useGuratStore
+            .getState()
+            .showToast(
+              `Exported ${pkg.objFileName} + ${pkg.mtlFileName}. Keep both in the same folder for colors, or use GLB for a single file.`,
+            );
+        } else {
+          useGuratStore.getState().showToast(`Exported ${pkg.objFileName}`);
+        }
+      } else {
+        const objText = engine.exportOBJ();
+        const blob = new Blob([objText], { type: 'text/plain; charset=utf-8' });
+        const name = sanitizeDownloadName(projectName, 'obj');
+        triggerBlobDownload(blob, name);
+        useGuratStore.getState().showToast('OBJ exported');
+      }
       setExportOpen(false);
     } catch (err) {
       setSaveStatus('Export failed');
@@ -811,7 +869,11 @@ export default function App() {
   }, [engine]);
 
   const handleExportVideo = useCallback(
-    async (opts: { mode: VideoExportMode; durationSec: 3 | 5 | 8 }) => {
+    async (opts: {
+      mode: VideoExportMode;
+      durationSec: 3 | 5 | 8;
+      includeCameraMotion?: boolean;
+    }) => {
       if (!engine || videoAbortRef.current) return;
       const controller = new AbortController();
       videoAbortRef.current = controller;
@@ -822,6 +884,7 @@ export default function App() {
         const blob = await engine.recordVideo({
           mode: opts.mode,
           durationSec: opts.durationSec,
+          includeCameraMotion: opts.includeCameraMotion,
           fps: 30,
           signal: controller.signal,
           onProgress: (progress) => {
@@ -831,9 +894,14 @@ export default function App() {
           },
         });
         if (!controller.signal.aborted) {
+          const check = await validateExportedVideoBlob(blob);
+          if (!check.ok) {
+            throw new Error(check.error);
+          }
           const name = sanitizeDownloadName(engine.getSnapshot().projectName, 'webm');
           triggerBlobDownload(blob, name);
-          useGuratStore.getState().showToast('Video saved');
+          const kb = (blob.size / 1024).toFixed(1);
+          useGuratStore.getState().showToast(`Video saved (${kb} KB)`);
         }
       } catch (err) {
         const isAbort =
@@ -1081,6 +1149,265 @@ export default function App() {
     [engine, setOpenPopover],
   );
 
+  const refreshGuideTemplates = useCallback(async () => {
+    const store = projectStoreRef.current;
+    if (!store || !storageAvailableRef.current) return;
+    try {
+      const list = await store.listGuideTemplates();
+      setGuideTemplates(list);
+    } catch {
+      // ignore storage refresh error
+    }
+  }, [setGuideTemplates]);
+
+  const handleSaveGuideTemplate = useCallback(
+    async (guide: GuideData, customName?: string): Promise<GuideTemplate | null> => {
+      try {
+        const template = createGuideTemplateFromGuide(guide, customName);
+        const store = projectStoreRef.current;
+        if (store && storageAvailableRef.current) {
+          const saved = await store.saveGuideTemplate(template);
+          await refreshGuideTemplates();
+          useGuratStore.getState().showToast(`Saved guide template: ${saved.name}`);
+          return saved;
+        }
+        const current = useGuratStore.getState().guideTemplates;
+        setGuideTemplates([template, ...current.filter((t) => t.id !== template.id)]);
+        useGuratStore.getState().showToast(`Saved guide template: ${template.name}`);
+        return template;
+      } catch (err) {
+        useGuratStore
+          .getState()
+          .showToast(err instanceof Error ? err.message : 'Failed to save guide template.');
+        return null;
+      }
+    },
+    [refreshGuideTemplates, setGuideTemplates],
+  );
+
+  const handleDeleteGuideTemplate = useCallback(
+    async (id: string) => {
+      const store = projectStoreRef.current;
+      try {
+        if (store && storageAvailableRef.current) {
+          await store.deleteGuideTemplate(id);
+          await refreshGuideTemplates();
+        } else {
+          const current = useGuratStore.getState().guideTemplates;
+          setGuideTemplates(current.filter((t) => t.id !== id));
+        }
+        useGuratStore.getState().showToast('Deleted guide template');
+      } catch (err) {
+        useGuratStore
+          .getState()
+          .showToast(err instanceof Error ? err.message : 'Failed to delete guide template.');
+      }
+    },
+    [refreshGuideTemplates, setGuideTemplates],
+  );
+
+  const handleExportGuideTemplate = useCallback((guideOrTemplate: GuideData | GuideTemplate) => {
+    try {
+      const template: GuideTemplate =
+        'guide' in guideOrTemplate
+          ? guideOrTemplate
+          : createGuideTemplateFromGuide(guideOrTemplate);
+      const fileName = downloadGuideTemplateFile(template);
+      useGuratStore.getState().showToast(`Exported ${fileName}`);
+    } catch (err) {
+      useGuratStore
+        .getState()
+        .showToast(err instanceof Error ? err.message : 'Failed to export guide template.');
+    }
+  }, []);
+
+  const handleExportGuideObj = useCallback(
+    (guideId: string) => {
+      if (!engine) return;
+      try {
+        const exported = engine.exportGuideAsObj(guideId);
+        if (!exported) {
+          useGuratStore.getState().showToast('This guide has no exportable 3D mesh.');
+          return;
+        }
+        const fileName = downloadGuideObjFile(exported.name, exported.objText);
+        useGuratStore.getState().showToast(`Exported ${fileName}`);
+      } catch (err) {
+        useGuratStore
+          .getState()
+          .showToast(err instanceof Error ? err.message : 'Failed to export guide OBJ.');
+      }
+    },
+    [engine],
+  );
+
+  const handleImportGuideOrModelFile = useCallback(
+    async (file: File, saveToTemplates = false): Promise<boolean> => {
+      if (!engine) return false;
+      const lowerName = file.name.trim().toLowerCase();
+
+      if (lowerName.endsWith('.guratguide') || lowerName.endsWith('.json')) {
+        try {
+          const text = await file.text();
+          const parsed = deserializeGuideTemplate(text);
+          if (!parsed.ok) {
+            useGuratStore.getState().showToast(parsed.error);
+            return false;
+          }
+          const created = engine.addGuideFromTemplate(parsed.template.guide, parsed.template.name);
+          if (!created) return false;
+          const store = projectStoreRef.current;
+          if (store && storageAvailableRef.current) {
+            await store.saveGuideTemplate(parsed.template);
+            await refreshGuideTemplates();
+          } else {
+            const current = useGuratStore.getState().guideTemplates;
+            setGuideTemplates([
+              parsed.template,
+              ...current.filter((t) => t.id !== parsed.template.id),
+            ]);
+          }
+          return true;
+        } catch (err) {
+          useGuratStore
+            .getState()
+            .showToast(err instanceof Error ? err.message : 'Failed to import guide template.');
+          return false;
+        }
+      }
+
+      if (isSupportedReferenceModelFile(file)) {
+        const ok = await engine.importReferenceModel(file);
+        if (ok && saveToTemplates) {
+          const activeId = engine.getSnapshot().activeGuideId;
+          const createdGuide = engine
+            .getSnapshot()
+            .guides.find((g) => g.id === activeId);
+          if (createdGuide) {
+            await handleSaveGuideTemplate(createdGuide);
+          }
+        }
+        return ok;
+      }
+
+      if (isSupportedReferenceImageFile(file)) {
+        return engine.importReferenceImage(file);
+      }
+
+      useGuratStore
+        .getState()
+        .showToast(
+          `Unsupported file "${file.name}". Use .glb, .gltf, .obj, .stl, .guratguide, or PNG/JPG/WebP.`,
+        );
+      return false;
+    },
+    [engine, handleSaveGuideTemplate, refreshGuideTemplates, setGuideTemplates],
+  );
+
+  const handleApplyAiGuide = useCallback(
+    async (mesh: LoadedReferenceMesh, saveAsTemplate: boolean) => {
+      if (!engine) return;
+      const created = engine.addImportedMeshGuide(mesh);
+      if (created && saveAsTemplate) {
+        await handleSaveGuideTemplate(created);
+      }
+    },
+    [engine, handleSaveGuideTemplate],
+  );
+
+  // Global clipboard paste for 3D models (.glb/.gltf/.obj/.stl), .guratguide, OBJ text, and reference images
+  useEffect(() => {
+    if (!engine) return;
+
+    const onPaste = (e: ClipboardEvent) => {
+      if (
+        pendingExternalImport ||
+        exportOpen ||
+        galleryOpen ||
+        settingsOpen ||
+        customBrushModalOpen ||
+        authModalOpen ||
+        publishModalOpen ||
+        communityOpen ||
+        aiImageTo3DOpen
+      ) {
+        return;
+      }
+      if (isEditableTarget(e.target)) return;
+
+      const dt = e.clipboardData;
+      if (!dt) return;
+
+      const files: File[] = [];
+      if (dt.files && dt.files.length > 0) {
+        for (let i = 0; i < dt.files.length; i++) {
+          files.push(dt.files[i]);
+        }
+      } else if (dt.items && dt.items.length > 0) {
+        for (let i = 0; i < dt.items.length; i++) {
+          const item = dt.items[i];
+          if (item.kind === 'file') {
+            const f = item.getAsFile();
+            if (f) files.push(f);
+          }
+        }
+      }
+
+      const guideOrModel = files.find(
+        (f) =>
+          isSupportedReferenceModelFile(f) ||
+          f.name.toLowerCase().endsWith('.guratguide'),
+      );
+      if (guideOrModel) {
+        e.preventDefault();
+        void handleImportGuideOrModelFile(guideOrModel, false);
+        return;
+      }
+
+      const imgFile = files.find((f) => isSupportedReferenceImageFile(f));
+      if (imgFile) {
+        e.preventDefault();
+        void engine.importReferenceImage(imgFile);
+        return;
+      }
+
+      const text = dt.getData('text/plain');
+      if (text && looksLikeGuideTemplateText(text)) {
+        const parsed = deserializeGuideTemplate(text);
+        if (parsed.ok) {
+          e.preventDefault();
+          engine.addGuideFromTemplate(parsed.template.guide, parsed.template.name);
+        }
+        return;
+      }
+
+      if (text && looksLikeObjText(text)) {
+        try {
+          const mesh = parseObjToReferenceMesh(text, 'Pasted 3D Model');
+          e.preventDefault();
+          engine.addImportedMeshGuide(mesh);
+        } catch {
+          // Ignore non-OBJ plain text pastes
+        }
+      }
+    };
+
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [
+    engine,
+    pendingExternalImport,
+    exportOpen,
+    galleryOpen,
+    settingsOpen,
+    customBrushModalOpen,
+    authModalOpen,
+    publishModalOpen,
+    communityOpen,
+    aiImageTo3DOpen,
+    handleImportGuideOrModelFile,
+  ]);
+
   // Global keyboard shortcuts
   useEffect(() => {
     if (!engine) return;
@@ -1089,6 +1416,10 @@ export default function App() {
       if (e.key === 'Escape') {
         if (pendingExternalImport) {
           handleCloseExternalImport();
+          return;
+        }
+        if (aiImageTo3DOpen) {
+          setAiImageTo3DOpen(false);
           return;
         }
         if (authModalOpen) {
@@ -1137,7 +1468,8 @@ export default function App() {
           !customBrushModalOpen &&
           !authModalOpen &&
           !publishModalOpen &&
-          !communityOpen
+          !communityOpen &&
+          !aiImageTo3DOpen
         ) {
           e.preventDefault();
           setSettingsOpen(!useGuratStore.getState().settingsOpen);
@@ -1153,7 +1485,8 @@ export default function App() {
         customBrushModalOpen ||
         authModalOpen ||
         publishModalOpen ||
-        communityOpen
+        communityOpen ||
+        aiImageTo3DOpen
       )
         return;
       if (isEditableTarget(e.target)) return;
@@ -1271,6 +1604,7 @@ export default function App() {
     authModalOpen,
     publishModalOpen,
     communityOpen,
+    aiImageTo3DOpen,
     customBrushModalOpen,
     exportOpen,
     galleryOpen,
@@ -1279,6 +1613,7 @@ export default function App() {
     closeAuthModal,
     closePublishModal,
     closeCommunity,
+    setAiImageTo3DOpen,
     closeCustomBrushStudio,
     handleCloseExport,
     handleQuickSave,
@@ -1288,8 +1623,47 @@ export default function App() {
   ]);
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-[var(--studio-canvas)] text-[var(--studio-fg)]">
+    <main
+      className="relative h-screen w-screen overflow-hidden bg-[var(--studio-canvas)] text-[var(--studio-fg)]"
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          e.preventDefault();
+          if (!isDraggingFile) setIsDraggingFile(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsDraggingFile(false);
+        }
+      }}
+      onDrop={(e) => {
+        setIsDraggingFile(false);
+        const files = e.dataTransfer?.files;
+        if (!files || files.length === 0) return;
+        e.preventDefault();
+        const file = files[0];
+        if (file) {
+          void handleImportGuideOrModelFile(file, false);
+        }
+      }}
+    >
       <ViewportCanvas />
+
+      {isDraggingFile ? (
+        <div
+          aria-live="polite"
+          className="pointer-events-none fixed inset-4 z-50 flex items-center justify-center rounded-[28px] border-2 border-dashed border-[var(--studio-accent)] bg-[var(--studio-surface-elevated)]/80 backdrop-blur-xs"
+        >
+          <div className="flex flex-col items-center gap-1 text-center">
+            <span className="text-[15px] font-semibold tracking-tight">
+              Drop 3D Model, Guide Template, or Reference Image
+            </span>
+            <span className="text-[12px] text-[var(--studio-fg-muted)]">
+              .glb, .gltf, .obj, .stl automatically become a blue 3D drawing guide
+            </span>
+          </div>
+        </div>
+      ) : null}
 
       <TopBar
         onOpenGallery={() => {
@@ -1305,7 +1679,13 @@ export default function App() {
         saveStatus={saveStatus}
       />
 
-      <BrushSidebar />
+      <BrushSidebar
+        onSaveGuideTemplate={handleSaveGuideTemplate}
+        onDeleteGuideTemplate={handleDeleteGuideTemplate}
+        onImportGuideFile={(file) => handleImportGuideOrModelFile(file, false)}
+        onExportGuideTemplate={handleExportGuideTemplate}
+        onExportGuideObj={handleExportGuideObj}
+      />
       <BrushLibraryPopover
         onImportBrushFile={handleImportCustomBrushFile}
         onDeleteCustomBrush={handleDeleteCustomBrush}
@@ -1315,8 +1695,18 @@ export default function App() {
       <CanvasesRail />
       <BottomContextDock />
       <BookmarksBar />
-      <TimelineBar />
-      <StageDrawer />
+      <TimelineBar
+        onOpenExport={() => {
+          setExportError(null);
+          setExportOpen(true);
+        }}
+      />
+      <ReferenceBoardTray />
+      <StageDrawer
+        onSaveGuideTemplate={handleSaveGuideTemplate}
+        onExportGuideTemplate={handleExportGuideTemplate}
+        onExportGuideObj={handleExportGuideObj}
+      />
       <CameraCubeWidget />
 
       <ProjectGalleryModal
@@ -1356,6 +1746,12 @@ export default function App() {
         fillCount={snapshot.fillCount}
         populatedFrameCount={snapshot.populatedFrames.length}
         animationFps={snapshot.animation.fps}
+        audioTrackCount={(snapshot.animation.audioTracks ?? []).filter((t) => !t.muted).length}
+        animationDurationSec={computeAnimationDurationSec(
+          snapshot.animation,
+          snapshot.populatedFrames,
+          snapshot.animation.playbackEnd === undefined && snapshot.populatedFrames.length > 0,
+        )}
         isRecordingVideo={isRecordingVideo}
         videoProgress={videoProgress}
         exportError={exportError}
@@ -1407,6 +1803,12 @@ export default function App() {
 
       <PublishCommunityModal
         onPublished={() => setCommunityRefreshSignal((v) => v + 1)}
+      />
+
+      <AiImageTo3DModal
+        open={aiImageTo3DOpen}
+        onClose={() => setAiImageTo3DOpen(false)}
+        onApplyGuide={handleApplyAiGuide}
       />
 
       <AuthModal />

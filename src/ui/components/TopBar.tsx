@@ -12,6 +12,7 @@ import {
   FlipHorizontal2,
   FolderOpen,
   Globe,
+  Image as ImageIcon,
   Layers,
   Magnet,
   Menu,
@@ -79,6 +80,7 @@ export function TopBar({
   const handedness = useGuratStore((s) => s.handedness);
   const bookmarksOpen = useGuratStore((s) => s.bookmarksOpen);
   const timelineOpen = useGuratStore((s) => s.timelineOpen);
+  const referenceBoardOpen = useGuratStore((s) => s.referenceBoardOpen);
   const toastMessage = useGuratStore((s) => s.toastMessage);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const togglePopover = useGuratStore((s) => s.togglePopover);
@@ -86,6 +88,7 @@ export function TopBar({
   const toggleTheme = useGuratStore((s) => s.toggleTheme);
   const toggleBookmarks = useGuratStore((s) => s.toggleBookmarks);
   const toggleTimeline = useGuratStore((s) => s.toggleTimeline);
+  const toggleReferenceBoard = useGuratStore((s) => s.toggleReferenceBoard);
   const openSettings = useGuratStore((s) => s.openSettings);
   const currentUser = useGuratStore((s) => s.currentUser);
   const openCommunity = useGuratStore((s) => s.openCommunity);
@@ -165,7 +168,7 @@ export function TopBar({
     <>
       <header
         ref={headerRef}
-        className={`pointer-events-none fixed inset-x-0 top-0 z-40 flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-2 sm:gap-2 sm:p-3 md:flex-nowrap md:items-start md:gap-3 md:p-4 ${
+        className={`pointer-events-none fixed inset-x-0 top-0 z-40 flex flex-wrap items-center justify-between gap-1 px-2 py-1.5 sm:gap-2 sm:p-3 md:flex-nowrap md:items-start md:gap-3 md:p-4 ${
           isLeftHanded ? 'md:flex-row-reverse' : ''
         }`}
       >
@@ -530,13 +533,48 @@ export function TopBar({
 
             <button
               type="button"
+              onClick={toggleReferenceBoard}
+              aria-label="Reference Board"
+              aria-pressed={referenceBoardOpen}
+              title="Reference & Texture Board (upload photos, sample colors, pour 3D fill textures)"
+              className={`studio-btn hidden shrink-0 gap-1.5 md:inline-flex xl:px-2.5 ${
+                referenceBoardOpen || snapshot.activeFillTexture ? 'studio-btn-active' : ''
+              }`}
+            >
+              <ImageIcon className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+              <span className="hidden text-[11.5px] font-medium tracking-tight xl:inline">
+                Refs
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleTimeline}
+              aria-label="Timeline"
+              aria-pressed={timelineOpen || snapshot.animation.enabled}
+              title="Animation Timeline (Alt+A)"
+              className={`studio-btn hidden shrink-0 gap-1.5 md:inline-flex xl:px-2.5 ${
+                timelineOpen || snapshot.animation.enabled ? 'studio-btn-active' : ''
+              }`}
+            >
+              <Clapperboard className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+              <span className="hidden text-[11.5px] font-medium tracking-tight xl:inline">
+                Animate
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setStageOpen(!stageOpen)}
               aria-label="Stage"
               aria-pressed={stageOpen}
-              title="Stage (Groups, Resources & Back)"
-              className={`studio-btn shrink-0 ${stageOpen ? 'studio-btn-active' : ''}`}
+              title="Stage (Groups, 3D Resources & Backdrop)"
+              className={`studio-btn shrink-0 gap-1.5 lg:px-2.5 ${stageOpen ? 'studio-btn-active' : ''}`}
             >
-              <Layers className="h-4 w-4" strokeWidth={1.7} />
+              <Layers className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+              <span className="hidden text-[11.5px] font-medium tracking-tight lg:inline">
+                Stage
+              </span>
             </button>
 
             <button
@@ -782,6 +820,21 @@ export function TopBar({
                   <kbd className="font-mono text-[10px] text-[var(--studio-fg-muted)]">
                     I
                   </kbd>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleReferenceBoard();
+                    setOpenPopover('none');
+                  }}
+                  aria-label="Reference and Texture Board"
+                  aria-pressed={referenceBoardOpen}
+                  className={`studio-chip w-full justify-start gap-2 px-3 ${
+                    referenceBoardOpen ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  <ImageIcon className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                  <span>Reference &amp; Texture Board</span>
                 </button>
               </div>
 

@@ -1,9 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
+  Box,
   Clock,
   Copy,
   Download,
+  Minus,
   Pencil,
   PenLine,
   Plus,
@@ -14,6 +16,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { getBrushDimensionSupport } from '../../engine/brushes/BrushDimension';
 import {
   BRUSH_PACKS,
   BRUSH_PRESETS,
@@ -1170,7 +1173,7 @@ export function BrushLibraryPopover({
             <input
               ref={importInputRef}
               type="file"
-              accept=".guratbrush,.json,.myb,.gbr,.abr,.brush,.brushset"
+              accept=".guratbrush,.json,.kpp,.myb,.gbr,.abr,.brush,.brushset,.sut"
               aria-label="Import brush file"
               onChange={(e) => {
                 void handleImportChange(e);
@@ -1180,7 +1183,7 @@ export function BrushLibraryPopover({
             <button
               type="button"
               onClick={() => importInputRef.current?.click()}
-              title="Import .guratbrush, Procreate (.brush/.brushset), Photoshop (.abr), GIMP (.gbr), or MyPaint (.myb)"
+              title="Import .guratbrush, Krita (.kpp), Procreate (.brush/.brushset), Photoshop (.abr), GIMP (.gbr), or MyPaint (.myb)"
               className="studio-chip gap-1.5 whitespace-nowrap px-3 text-[11.5px]"
             >
               <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
@@ -1456,8 +1459,73 @@ export function BrushLibraryPopover({
         </div>
       </div>
 
-      {/* Quick stroke feel controls */}
-      <div className="flex shrink-0 flex-col gap-1.5 border-t border-[var(--studio-divider)] px-3 py-2.5">
+      {/* Quick stroke feel & 2D/3D dimension controls */}
+      <div className="flex shrink-0 flex-col gap-2 border-t border-[var(--studio-divider)] px-3 py-2.5">
+        {(() => {
+          const activeBrushPreset = getBrushPreset(snapshot.brushId);
+          const dimSupport = getBrushDimensionSupport(activeBrushPreset);
+          const is2D = snapshot.brushDimensionMode === '2d';
+          const is3D = snapshot.brushDimensionMode === '3d';
+          return (
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                <span className="font-medium text-[var(--studio-fg-muted)]">
+                  Stroke Dimension
+                </span>
+                <span className="text-[10px] text-[var(--studio-fg-muted)]">
+                  {dimSupport.canToggle
+                    ? `Default: ${dimSupport.nativeMode === '3d' ? '3D Volume' : '2D Flat'}`
+                    : '2D only'}
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="Brush stroke dimension"
+                className="grid grid-cols-2 gap-1 rounded-xl bg-[var(--studio-surface-subtle)] p-1"
+              >
+                <button
+                  type="button"
+                  onClick={() => engine?.setBrushDimensionMode?.('2d')}
+                  aria-label="2D Flat stroke mode"
+                  aria-pressed={is2D}
+                  className={`flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-2 text-[11px] font-semibold transition-colors ${
+                    is2D
+                      ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)] shadow-xs'
+                      : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
+                  }`}
+                >
+                  <Minus className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
+                  <span>2D Flat</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => engine?.setBrushDimensionMode?.('3d')}
+                  disabled={!dimSupport.canToggle}
+                  aria-label="3D Volume stroke mode"
+                  aria-pressed={is3D}
+                  title={
+                    dimSupport.canToggle
+                      ? 'Draw strokes with 3D volume'
+                      : dimSupport.unsupportedReason ?? 'This brush stays 2D flat'
+                  }
+                  className={`flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-2 text-[11px] font-semibold transition-colors ${
+                    is3D
+                      ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)] shadow-xs'
+                      : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
+                  } ${!dimSupport.canToggle ? 'cursor-not-allowed opacity-45' : ''}`}
+                >
+                  <Box className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+                  <span>3D Volume</span>
+                </button>
+              </div>
+              {!dimSupport.canToggle && dimSupport.unsupportedReason ? (
+                <p className="text-[10px] leading-snug text-[var(--studio-fg-muted)]">
+                  {dimSupport.unsupportedReason}
+                </p>
+              ) : null}
+            </div>
+          );
+        })()}
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"

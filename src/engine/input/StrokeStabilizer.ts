@@ -99,6 +99,68 @@ export class StrokeStabilizer {
   }
 
   /**
+   * Generates a smooth catch-up tail from the stabilizer's lagging filtered position
+   * to the exact pointer-up release position so fast strokes never terminate short.
+   */
+  flushToEndpoint(targetX: number, targetY: number, maxSteps = 5): Array<{ x: number; y: number }> {
+    if (!Number.isFinite(targetX) || !Number.isFinite(targetY)) {
+      return [];
+    }
+    if (!this.initialized) {
+      return [{ x: targetX, y: targetY }];
+    }
+
+    const startX = this.lastFilteredX;
+    const startY = this.lastFilteredY;
+    const dx = targetX - startX;
+    const dy = targetY - startY;
+    const dist = Math.hypot(dx, dy);
+
+    this.lastRawX = targetX;
+    this.lastRawY = targetY;
+    this.lastFilteredX = targetX;
+    this.lastFilteredY = targetY;
+
+    if (dist < 0.35) {
+      return [];
+    }
+    if (this.level === 0 || dist < 3) {
+      return [{ x: targetX, y: targetY }];
+    }
+
+    const steps = Math.max(
+      2,
+      Math.min(Math.max(2, Math.round(maxSteps)), Math.ceil(dist / 10)),
+    );
+
+    // Project a gentle tangent control point along the filtered velocity so fast arcs
+    // finish smoothly without kinks or overshoot.
+    let ctrlX = startX + dx * 0.5;
+    let ctrlY = startY + dy * 0.5;
+    const velMag = Math.hypot(this.lastDx, this.lastDy);
+    if (velMag > 1e-3) {
+      const vx = this.lastDx / velMag;
+      const vy = this.lastDy / velMag;
+      const forwardAlign = (vx * dx + vy * dy) / dist;
+      if (forwardAlign > 0.15) {
+        const handleLen = Math.min(dist * 0.42, dist * 0.5 * forwardAlign);
+        ctrlX = startX + vx * handleLen;
+        ctrlY = startY + vy * handleLen;
+      }
+    }
+
+    const out: Array<{ x: number; y: number }> = [];
+    for (let i = 1; i <= steps; i++) {
+      const u = i / steps;
+      const inv = 1 - u;
+      const x = inv * inv * startX + 2 * inv * u * ctrlX + u * u * targetX;
+      const y = inv * inv * startY + 2 * inv * u * ctrlY + u * u * targetY;
+      out.push({ x, y });
+    }
+    return out;
+  }
+
+  /**
    * Maps pointer speed (px/s) onto an inverse pressure curve clamped to
    * [minPressure, maxPressure]: slower strokes produce heavier pressure.
    */

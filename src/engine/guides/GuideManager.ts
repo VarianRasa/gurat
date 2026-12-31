@@ -434,6 +434,44 @@ export class GuideManager {
     return true;
   }
 
+  /**
+   * Raycasts all visible 3D `reference-image` guide planes so the Eyedropper can
+   * sample exact pixel colors from reference photos placed in 3D space.
+   */
+  pickReferenceImageAtRay(ray: THREE.Ray): {
+    guideId: string;
+    distance: number;
+    uv: THREE.Vector2;
+    dataUrl: string;
+    texture: THREE.Texture | null;
+  } | null {
+    const meshes: THREE.Mesh[] = [];
+    for (const entry of this.entries.values()) {
+      if (entry.data.type !== 'reference-image' || !entry.data.visible) continue;
+      if (!entry.mesh || !entry.mesh.visible) continue;
+      entry.mesh.updateMatrixWorld(true);
+      meshes.push(entry.mesh);
+    }
+    if (meshes.length === 0) return null;
+
+    const raycaster = new THREE.Raycaster(ray.origin.clone(), ray.direction.clone().normalize());
+    const hits = raycaster.intersectObjects(meshes, false);
+    for (const hit of hits) {
+      const guideId = hit.object.userData.guideId as string | undefined;
+      if (!guideId || !hit.uv) continue;
+      const entry = this.entries.get(guideId);
+      if (!entry || !entry.data.referenceImageDataUrl) continue;
+      return {
+        guideId,
+        distance: hit.distance,
+        uv: hit.uv.clone(),
+        dataUrl: entry.data.referenceImageDataUrl,
+        texture: entry.texture,
+      };
+    }
+    return null;
+  }
+
   createImportedMeshGuide(
     positions: number[],
     indices: number[] | undefined,
@@ -464,6 +502,41 @@ export class GuideManager {
     this.registerEntry(data);
     this.setActiveGuide(data.id);
     return cloneGuideData(data);
+  }
+
+  /**
+   * Instantiates any saved or imported GuideData template as a fresh active blue drawing guide.
+   */
+  createGuideFromData(
+    template: Omit<GuideData, 'id'>,
+    positionOverride?: Vec3,
+    nameOverride?: string,
+  ): GuideData | null {
+    const seq = this.allocateGuideSeq();
+    const id = `guide-${seq}`;
+    const trimmed = (nameOverride ?? template.name).trim();
+    const candidate = cloneGuideData({
+      ...template,
+      id,
+      name: trimmed.length > 0 ? trimmed : `Guide ${seq}`,
+      visible: true,
+      position: positionOverride
+        ? sanitizeVec3Tuple(positionOverride, [0, 0, 0])
+        : sanitizeVec3Tuple(template.position, [0, 0, 0]),
+      rotation: sanitizeVec3Tuple(template.rotation, [0, 0, 0]),
+      scale: sanitizeVec3Tuple(template.scale, [1, 1, 1]),
+    });
+
+    const testGeo = this.buildGeometryForGuide(candidate);
+    if (!testGeo || !hasValidMeshGeometry(testGeo)) {
+      testGeo?.dispose();
+      return null;
+    }
+    testGeo.dispose();
+
+    this.registerEntry(candidate);
+    this.setActiveGuide(candidate.id);
+    return cloneGuideData(candidate);
   }
 
   getGuides(): GuideData[] {

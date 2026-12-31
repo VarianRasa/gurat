@@ -427,6 +427,28 @@
   }
 }
 
+@media (max-height: 640px) {
+  .studio-brush-rail {
+    top: calc(var(--gurat-topbar-h, 82px) + 8px) !important;
+    translate: none !important;
+    transform: none !important;
+  }
+
+  .studio-brush-rail-inner {
+    max-height: calc(100vh - var(--gurat-topbar-h, 82px) - 78px) !important;
+  }
+}
+
+@media (max-height: 460px) {
+  .studio-hide-short-selection {
+    display: none !important;
+  }
+
+  .studio-canvases-short-with-dock {
+    max-height: calc(100vh - var(--gurat-topbar-h, 82px) - 82px) !important;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

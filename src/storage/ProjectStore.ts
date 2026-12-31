@@ -1,6 +1,10 @@
 import type { CustomBrushDefinition, GuratProject } from '../engine/core/types';
 import { parseCustomBrushDefinition } from './BrushSerializer';
 import {
+  deserializeGuideTemplate,
+  type GuideTemplate,
+} from './GuideTemplateSerializer';
+import {
   deserializeGuratProject,
   serializeGuratProject,
   type DeserializeResult,
@@ -46,9 +50,10 @@ interface WindowWithFileSystemAccess extends Window {
   }) => Promise<FileSystemFileHandleLike[]>;
 }
 
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_NAME = 'projects';
 const CUSTOM_BRUSHES_STORE_NAME = 'custom-brushes';
+const GUIDE_TEMPLATES_STORE_NAME = 'guide-templates';
 const GURAT_FILE_TYPES = [
   {
     description: 'Gurat Project',
@@ -138,6 +143,9 @@ export class ProjectStore {
         }
         if (!db.objectStoreNames.contains(CUSTOM_BRUSHES_STORE_NAME)) {
           db.createObjectStore(CUSTOM_BRUSHES_STORE_NAME, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(GUIDE_TEMPLATES_STORE_NAME)) {
+          db.createObjectStore(GUIDE_TEMPLATES_STORE_NAME, { keyPath: 'id' });
         }
       };
 
@@ -421,6 +429,83 @@ export class ProjectStore {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error(`Failed to delete custom brush "${id}".`));
       tx.onabort = () => reject(tx.error ?? new Error(`Deleting custom brush "${id}" aborted.`));
+    });
+  }
+
+  async listGuideTemplates(): Promise<GuideTemplate[]> {
+    const db = await this.getDb();
+    return new Promise<GuideTemplate[]>((resolve, reject) => {
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction(GUIDE_TEMPLATES_STORE_NAME, 'readonly');
+      } catch (err) {
+        this.resetConnectionOnError(db, err);
+        reject(err);
+        return;
+      }
+      const req = tx.objectStore(GUIDE_TEMPLATES_STORE_NAME).getAll();
+      req.onsuccess = () => {
+        const rawList = Array.isArray(req.result) ? req.result : [];
+        const templates: GuideTemplate[] = [];
+        for (const item of rawList) {
+          const parsed = deserializeGuideTemplate(item);
+          if (parsed.ok) {
+            templates.push(parsed.template);
+          }
+        }
+        templates.sort((a, b) => {
+          const diff = b.updatedAt - a.updatedAt;
+          return diff !== 0 ? diff : a.name.localeCompare(b.name);
+        });
+        resolve(templates);
+      };
+      req.onerror = () => reject(req.error ?? new Error('Failed to list guide templates.'));
+    });
+  }
+
+  async saveGuideTemplate(template: GuideTemplate): Promise<GuideTemplate> {
+    const parsed = deserializeGuideTemplate(template);
+    if (!parsed.ok) {
+      throw new Error(parsed.error);
+    }
+    const validated: GuideTemplate = {
+      ...parsed.template,
+      updatedAt: Date.now(),
+    };
+    const db = await this.getDb();
+    return new Promise<GuideTemplate>((resolve, reject) => {
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction(GUIDE_TEMPLATES_STORE_NAME, 'readwrite');
+      } catch (err) {
+        this.resetConnectionOnError(db, err);
+        reject(err);
+        return;
+      }
+      tx.objectStore(GUIDE_TEMPLATES_STORE_NAME).put(validated);
+      tx.oncomplete = () => resolve(validated);
+      tx.onerror = () =>
+        reject(tx.error ?? new Error(`Failed to save guide template "${validated.name}".`));
+      tx.onabort = () =>
+        reject(tx.error ?? new Error(`Saving guide template "${validated.name}" aborted.`));
+    });
+  }
+
+  async deleteGuideTemplate(id: string): Promise<void> {
+    const db = await this.getDb();
+    return new Promise<void>((resolve, reject) => {
+      let tx: IDBTransaction;
+      try {
+        tx = db.transaction(GUIDE_TEMPLATES_STORE_NAME, 'readwrite');
+      } catch (err) {
+        this.resetConnectionOnError(db, err);
+        reject(err);
+        return;
+      }
+      tx.objectStore(GUIDE_TEMPLATES_STORE_NAME).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error(`Failed to delete guide template "${id}".`));
+      tx.onabort = () => reject(tx.error ?? new Error(`Deleting guide template "${id}" aborted.`));
     });
   }
 

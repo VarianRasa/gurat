@@ -176,6 +176,7 @@ function cloneStroke(stroke: StrokeData): StrokeData {
     ...(stroke.canvasLayerId !== undefined ? { canvasLayerId: stroke.canvasLayerId } : {}),
     ...(stroke.frameIndex !== undefined ? { frameIndex: stroke.frameIndex } : {}),
     brushId: stroke.brushId,
+    ...(stroke.dimensionMode !== undefined ? { dimensionMode: stroke.dimensionMode } : {}),
     size: stroke.size,
     material: { ...stroke.material },
     points: stroke.points.map((pt) => ({
@@ -204,6 +205,14 @@ function cloneFill(fill: FillPolygonData): FillPolygonData {
       ? { holes: fill.holes.map((hole) => hole.map(([u, v]) => [u, v] as [number, number])) }
       : {}),
     material: { ...fill.material },
+    ...(fill.texture
+      ? {
+          texture: {
+            ...fill.texture,
+            offset: [fill.texture.offset[0], fill.texture.offset[1]] as [number, number],
+          },
+        }
+      : {}),
   };
 }
 

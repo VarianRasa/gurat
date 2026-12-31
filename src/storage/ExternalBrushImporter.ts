@@ -12,6 +12,7 @@ import {
 
 export type ExternalBrushFormat =
   | 'guratbrush'
+  | 'krita-kpp'
   | 'mypaint'
   | 'gimp-gbr'
   | 'photoshop-abr'
@@ -232,7 +233,7 @@ function hashShort(seed: string): string {
 }
 
 function makeImportedId(format: ExternalBrushFormat, name: string, index: number): string {
-  const prefix = format === 'photoshop-abr' ? 'abr' : format === 'gimp-gbr' ? 'gbr' : format === 'mypaint' ? 'myb' : format === 'procreate-brush' ? 'prc' : format === 'procreate-brushset' ? 'pcs' : 'imp';
+  const prefix = format === 'photoshop-abr' ? 'abr' : format === 'gimp-gbr' ? 'gbr' : format === 'mypaint' ? 'myb' : format === 'krita-kpp' ? 'kpp' : format === 'procreate-brush' ? 'prc' : format === 'procreate-brushset' ? 'pcs' : 'imp';
   const slug = makeSlug(name);
   const tag = hashShort(`${format}:${name}:${index}:${Date.now()}`);
   return `ext-${prefix}-${slug}-${index}-${tag}`.slice(0, 80);
@@ -1743,6 +1744,281 @@ export function apply3DConversionMode(
   return parsed.brush;
 }
 
+async function inflateZlibBytes(data: Uint8Array): Promise<Uint8Array | null> {
+  if (typeof DecompressionStream !== 'function') {
+    return null;
+  }
+  try {
+    const ds = new DecompressionStream('deflate');
+    const writer = ds.writable.getWriter();
+    writer.write(data as unknown as BufferSource).catch(() => {});
+    writer.close().catch(() => {});
+    const reader = ds.readable.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > MAX_ZIP_ENTRY_BYTES) {
+        try {
+          await reader.cancel();
+        } catch {
+          // ignore
+        }
+        return null;
+      }
+      chunks.push(value);
+    }
+    const out = new Uint8Array(total);
+    let pos = 0;
+    for (const c of chunks) {
+      out.set(c, pos);
+      pos += c.byteLength;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function unescapeXmlEntities(raw: string): string {
+  return raw
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function readXmlParam(xml: string, paramName: string): string | null {
+  const escaped = paramName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`<param\\s+name=["']${escaped}["'][^>]*>([\\s\\S]*?)<\\/param>`, 'i');
+  const match = re.exec(xml);
+  if (!match) return null;
+  const raw = match[1].trim();
+  const cdata = /^<!\[CDATA\[([\s\S]*?)\]\]>$/.exec(raw);
+  return cdata ? cdata[1] : unescapeXmlEntities(raw);
+}
+
+/**
+ * Pure-data Krita .kpp parser (reads PNG tEXt / zTXt "preset" XML metadata only;
+ * never executes code or loads external XML entities).
+ */
+async function parseKritaKpp(
+  bytes: Uint8Array,
+  fileName: string,
+  options?: ImportExternalBrushOptions,
+): Promise<ExternalImportResult> {
+  if (bytes.length < 33 || !hasPngSignature(bytes)) {
+    return {
+      ok: false,
+      error: 'Invalid Krita .kpp file: missing PNG header signature.',
+    };
+  }
+
+  const reader = new BinaryReader(bytes);
+  reader.seek(8);
+  let presetXml: string | null = null;
+  let chunkGuard = 0;
+
+  while (reader.remaining >= 12 && chunkGuard < 2048) {
+    chunkGuard += 1;
+    const len = reader.readU32BE();
+    const typeBytes = reader.readBytes(4);
+    if (len === null || !typeBytes || len > MAX_ZIP_ENTRY_BYTES || reader.remaining < len + 4) {
+      return {
+        ok: false,
+        error: 'Corrupted Krita .kpp PNG chunk structure.',
+      };
+    }
+    const type = latin1Decoder.decode(typeBytes);
+    const chunkData = reader.readBytes(len);
+    const crcVal = reader.readU32BE();
+    if (!chunkData || crcVal === null) break;
+
+    if (type === 'tEXt' || type === 'zTXt') {
+      const nulIdx = chunkData.indexOf(0);
+      if (nulIdx > 0) {
+        const keyword = latin1Decoder.decode(chunkData.subarray(0, nulIdx)).toLowerCase();
+        if (keyword === 'preset') {
+          if (type === 'tEXt') {
+            presetXml = utf8Decoder.decode(chunkData.subarray(nulIdx + 1));
+          } else if (nulIdx + 2 < chunkData.length && chunkData[nulIdx + 1] === 0) {
+            const inflated = await inflateZlibBytes(chunkData.subarray(nulIdx + 2));
+            if (inflated) {
+              presetXml = utf8Decoder.decode(inflated);
+            }
+          }
+          break;
+        }
+      }
+    }
+    if (type === 'IEND') break;
+  }
+
+  if (!presetXml || !/<Preset\b/i.test(presetXml)) {
+    return {
+      ok: false,
+      error: 'Invalid Krita .kpp file: missing embedded "preset" XML metadata chunk.',
+    };
+  }
+
+  const baseName = stripExtension(fileName);
+  const warnings: string[] = [];
+
+  const presetTagMatch = /<Preset\b([^>]*)>/i.exec(presetXml);
+  const presetAttrs = presetTagMatch ? presetTagMatch[1] : '';
+  const nameMatch = /\bname=["']([^"']+)["']/i.exec(presetAttrs);
+  const paintopMatch = /\bpaintopid=["']([^"']+)["']/i.exec(presetAttrs);
+  const brushName = nameMatch ? unescapeXmlEntities(nameMatch[1]) : baseName;
+  const paintopId = (paintopMatch ? paintopMatch[1] : 'paintbrush').toLowerCase();
+
+  let builder: BrushGeometryKind = 'textured-ribbon';
+  let grain: GrainTextureId = 'solid';
+  if (paintopId.includes('smudge') || paintopId.includes('deform') || paintopId.includes('clone')) {
+    builder = 'textured-ribbon';
+    grain = 'oil-bristle';
+    warnings.push(
+      `Krita "${paintopId}" pixel mixing/deform engine is approximated as a 3D textured brush in Gurat.`,
+    );
+  } else if (paintopId.includes('bristle') || paintopId.includes('hairy')) {
+    builder = 'multi-bristle';
+    grain = 'bristle';
+  } else if (paintopId.includes('spray')) {
+    builder = 'scatter';
+    grain = 'spray';
+  } else if (paintopId.includes('sketch')) {
+    builder = 'harmony-web';
+    grain = 'pencil';
+  } else if (paintopId.includes('hatch')) {
+    builder = 'textured-ribbon';
+    grain = 'crosshatch';
+  }
+
+  const guratGrainParam = readXmlParam(presetXml, 'gurat_grain');
+  if (guratGrainParam) {
+    grain = guratGrainParam as GrainTextureId;
+  }
+
+  const opacityRaw = Number(readXmlParam(presetXml, 'OpacityValue'));
+  const defaultOpacity = Number.isFinite(opacityRaw) ? clamp(opacityRaw, 0.05, 1) : 1;
+
+  const brushDef = readXmlParam(presetXml, 'brush_definition') ?? '';
+  const radiusMatch = /\bradius=["']([0-9.]+)["']/i.exec(brushDef);
+  const diameterMatch = /\bdiameter=["']([0-9.]+)["']/i.exec(brushDef);
+  const spacingMatch = /\bspacing=["']([0-9.]+)["']/i.exec(brushDef);
+  const angleMatch = /\bangle=["'](-?[0-9.]+)["']/i.exec(brushDef);
+  const fadeMatch = /\bfade=["']([0-9.]+)["']/i.exec(brushDef);
+
+  const diameterPx = diameterMatch
+    ? Number(diameterMatch[1])
+    : radiusMatch
+      ? Number(radiusMatch[1]) * 2
+      : 32;
+  const defaultSize = Number.isFinite(diameterPx)
+    ? clamp(diameterPx / 500, 0.008, 0.45)
+    : 0.06;
+  const spacing = spacingMatch && Number.isFinite(Number(spacingMatch[1]))
+    ? clamp(Number(spacingMatch[1]) * 2.5, 0.1, 4.0)
+    : 0.55;
+  const nibAngle = angleMatch && Number.isFinite(Number(angleMatch[1]))
+    ? clamp((Number(angleMatch[1]) * Math.PI) / 180, -Math.PI, Math.PI)
+    : undefined;
+  if (fadeMatch && Number.isFinite(Number(fadeMatch[1])) && Number(fadeMatch[1]) < 0.75 && grain === 'solid') {
+    grain = 'charcoal';
+  }
+
+  const pSizeFlag = readXmlParam(presetXml, 'PressureSize');
+  const pSizeVal = Number(readXmlParam(presetXml, 'PressureSizeInfluence'));
+  const pressureSizeInfluence = Number.isFinite(pSizeVal)
+    ? clamp(pSizeVal, 0, 1)
+    : pSizeFlag === 'false'
+      ? 0
+      : 0.65;
+
+  const pOpFlag = readXmlParam(presetXml, 'PressureOpacity');
+  const pOpVal = Number(readXmlParam(presetXml, 'PressureOpacityInfluence'));
+  const pressureOpacityInfluence = Number.isFinite(pOpVal)
+    ? clamp(pOpVal, 0, 1)
+    : pOpFlag === 'true'
+      ? 0.45
+      : 0;
+
+  const pCurveVal = Number(readXmlParam(presetXml, 'PressureCurve'));
+  const pressureCurve = Number.isFinite(pCurveVal) ? clamp(pCurveVal, 0.35, 2.5) : 1.0;
+
+  const tiltVal = Number(readXmlParam(presetXml, 'TiltSizeInfluence'));
+  const tiltSizeInfluence = Number.isFinite(tiltVal) ? clamp(tiltVal, 0, 1) : 0;
+
+  const scatterVal = Number(readXmlParam(presetXml, 'Scatter/scatterAmount'));
+  const jitterOffset = Number.isFinite(scatterVal) && scatterVal > 0 ? clamp(scatterVal * 2, 0, 3) : 0;
+  if (jitterOffset > 0.35 && builder === 'textured-ribbon') {
+    builder = 'scatter';
+  }
+
+  // Optional embedded base64 PNG resource inside Krita preset XML
+  let tipDataUrl: string | undefined;
+  const embeddedPngMatch = /<resource\b[^>]*type=["']brushes["'][^>]*>([\s\S]*?)<\/resource>/i.exec(presetXml);
+  if (embeddedPngMatch) {
+    const cleanB64 = embeddedPngMatch[1].replace(/\s+/g, '');
+    try {
+      const binStr = typeof atob === 'function' ? atob(cleanB64) : '';
+      const resBytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) resBytes[i] = binStr.charCodeAt(i);
+      if (hasPngSignature(resBytes)) {
+        const normalized = await normalizePngBytesToTipDataUrl(resBytes, options);
+        if (normalized.dataUrl) tipDataUrl = normalized.dataUrl;
+      }
+    } catch {
+      warnings.push('Skipped unreadable embedded Krita brush tip resource.');
+    }
+  }
+
+  warnings.push(
+    'Krita sensor curves and 2D blending modes are approximated into Gurat 3D stroke dynamics.',
+  );
+
+  const candidate = buildValidatedCandidate({
+    format: 'krita-kpp',
+    name: brushName,
+    index: 0,
+    tipDataUrl,
+    warnings,
+    base: {
+      category: 'custom',
+      builder,
+      grainTextureId: grain,
+      defaultMaterialMode: 'shaded',
+      defaultSize,
+      defaultOpacity,
+      taperStart: 0.08,
+      taperEnd: 0.12,
+      pressureSizeInfluence,
+      pressureOpacityInfluence,
+      pressureCurve,
+      tiltSizeInfluence,
+      spacing,
+      jitterOffset,
+      ...(nibAngle !== undefined && Math.abs(nibAngle) > 1e-4 ? { nibAngle } : {}),
+      description: `Imported from Krita .kpp (${paintopId})`,
+    },
+  });
+
+  if (!candidate) {
+    return { ok: false, error: 'Failed to map Krita .kpp preset into a valid Gurat brush.' };
+  }
+
+  return {
+    ok: true,
+    format: 'krita-kpp',
+    candidates: [candidate],
+    warnings,
+    truncatedCount: 0,
+  };
+}
+
 export async function importExternalBrushBuffer(
   fileName: string,
   buffer: ArrayBuffer,
@@ -1781,6 +2057,14 @@ export async function importExternalBrushBuffer(
         }
         return parseMyPaintBrushObject(parsed as Record<string, unknown>, fileName);
       }
+      case '.kpp':
+        return await parseKritaKpp(bytes, fileName, options);
+      case '.sut':
+        return {
+          ok: false,
+          error:
+            'Clip Studio Paint .sut files use a proprietary undocumented SQLite format and cannot be imported directly. Export brush tips as .abr or PNG from Clip Studio Paint to import into Gurat.',
+        };
       case '.gbr':
         return await parseGimpGbr(bytes, fileName);
       case '.abr':
@@ -1809,6 +2093,9 @@ export async function importExternalBrushBuffer(
         ) {
           return await parseGimpGbr(bytes, fileName);
         }
+        if (hasPngSignature(bytes)) {
+          return await parseKritaKpp(bytes, fileName, options);
+        }
         const trimmedStart = utf8Decoder.decode(bytes.subarray(0, Math.min(bytes.length, 64))).trimStart();
         if (trimmedStart.startsWith('{')) {
           return parseGuratOrMyPaintText(utf8Decoder.decode(bytes), fileName, true);
@@ -1816,7 +2103,7 @@ export async function importExternalBrushBuffer(
         return {
           ok: false,
           error:
-            'Unsupported brush file format. Supported formats: .guratbrush, .myb, .gbr, .abr, .brush, .brushset.',
+            'Unsupported brush file format. Supported formats: .guratbrush, .kpp (Krita), .myb (MyPaint), .gbr (GIMP), .abr (Photoshop), .brush/.brushset (Procreate).',
         };
       }
     }
