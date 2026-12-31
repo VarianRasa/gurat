@@ -613,6 +613,12 @@ export function serializeGuratProject(project: GuratProject): string {
       if (typeof s.frameIndex === 'number' && Number.isInteger(s.frameIndex) && s.frameIndex >= 0) {
         out.frameIndex = s.frameIndex;
       }
+      if (s.isMaskStroke === true) {
+        out.isMaskStroke = true;
+      }
+      if (s.alphaLocked === true) {
+        out.alphaLocked = true;
+      }
       return out;
     }),
   };
@@ -1429,6 +1435,12 @@ function parseStroke(raw: unknown, index: number, defaultGroupId: string): Strok
       return `Stroke "${raw.id}" has invalid "frameIndex": expected non-negative integer.`;
     }
     stroke.frameIndex = raw.frameIndex;
+  }
+  if (raw.isMaskStroke === true) {
+    stroke.isMaskStroke = true;
+  }
+  if (raw.alphaLocked === true) {
+    stroke.alphaLocked = true;
   }
   return stroke;
 }

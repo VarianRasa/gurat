@@ -179,6 +179,8 @@ function cloneStroke(stroke: StrokeData): StrokeData {
     ...(stroke.dimensionMode !== undefined ? { dimensionMode: stroke.dimensionMode } : {}),
     size: stroke.size,
     material: { ...stroke.material },
+    ...(stroke.isMaskStroke ? { isMaskStroke: true } : {}),
+    ...(stroke.alphaLocked ? { alphaLocked: true } : {}),
     points: stroke.points.map((pt) => ({
       position: cloneVec3(pt.position),
       normal: cloneVec3(pt.normal),

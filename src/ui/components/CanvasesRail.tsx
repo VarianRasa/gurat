@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Copy,
   Crop,
   Eye,
   EyeOff,
@@ -740,7 +741,147 @@ export function CanvasesRail() {
                       onBlur={commitPendingOpacity}
                       className="studio-slider w-full"
                     />
-                    <div className="flex items-center justify-end gap-0.5">
+                    <div className="flex items-center justify-between gap-1 pt-1">
+                      <label
+                        htmlFor={`${idPrefix}-${layer.id}-blend`}
+                        className="text-[10px] font-medium text-[var(--studio-fg-muted)]"
+                      >
+                        Blend
+                      </label>
+                      <select
+                        id={`${idPrefix}-${layer.id}-blend`}
+                        aria-label={`Blend mode for ${layer.name}`}
+                        value={layer.blendMode ?? 'normal'}
+                        onChange={(e) =>
+                          engine?.setCanvasLayerBlendMode(
+                            layersCanvas.id,
+                            layer.id,
+                            e.target.value as 'normal' | 'multiply' | 'screen',
+                          )
+                        }
+                        className="h-8 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 text-[10.5px] font-medium"
+                      >
+                        <option value="normal">Normal</option>
+                        <option value="multiply">Multiply</option>
+                        <option value="screen">Screen</option>
+                      </select>
+                    </div>
+
+                    {/* R2.1 Alpha Lock, Clip to Below, Non-Destructive Mask, A/B */}
+                    <div className="flex flex-wrap items-center gap-1 pt-1">
+                      <button
+                        type="button"
+                        aria-label={`Alpha Lock ${layer.name}`}
+                        aria-pressed={Boolean(layer.alphaLock)}
+                        title="Alpha Lock: paint only over existing pixels on this layer"
+                        onClick={() =>
+                          engine?.setCanvasLayerAlphaLock(
+                            layersCanvas.id,
+                            layer.id,
+                            !layer.alphaLock,
+                          )
+                        }
+                        className={`studio-chip min-h-8 px-2 text-[10px] ${
+                          layer.alphaLock ? 'studio-chip-active' : ''
+                        }`}
+                      >
+                        Alpha Lock
+                      </button>
+                      <button
+                        type="button"
+                        disabled={index === 0}
+                        aria-label={`Clip ${layer.name} to below`}
+                        aria-pressed={Boolean(layer.clipToBelow)}
+                        title="Clipping Mask: clip this layer to the silhouette below"
+                        onClick={() =>
+                          engine?.setCanvasLayerClipToBelow(
+                            layersCanvas.id,
+                            layer.id,
+                            !layer.clipToBelow,
+                          )
+                        }
+                        className={`studio-chip min-h-8 px-2 text-[10px] ${
+                          layer.clipToBelow ? 'studio-chip-active' : ''
+                        }`}
+                      >
+                        Clip
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Mask ${layer.name}`}
+                        aria-pressed={Boolean(layer.maskEnabled)}
+                        title="Toggle non-destructive layer mask on/off"
+                        onClick={() =>
+                          engine?.setCanvasLayerMaskEnabled(
+                            layersCanvas.id,
+                            layer.id,
+                            !layer.maskEnabled,
+                          )
+                        }
+                        className={`studio-chip min-h-8 px-2 text-[10px] ${
+                          layer.maskEnabled ? 'studio-chip-active' : ''
+                        }`}
+                      >
+                        Mask
+                      </button>
+                      {layer.maskEnabled ? (
+                        <button
+                          type="button"
+                          aria-label={`Paint Mask on ${layer.name}`}
+                          aria-pressed={
+                            snapshot.maskPaintLayerKey === `${layersCanvas.id}:${layer.id}`
+                          }
+                          title="Draw non-destructive mask strokes on this layer"
+                          onClick={() =>
+                            engine?.setCanvasLayerMaskPaintMode(
+                              layersCanvas.id,
+                              layer.id,
+                              snapshot.maskPaintLayerKey !== `${layersCanvas.id}:${layer.id}`,
+                            )
+                          }
+                          className={`studio-chip min-h-8 px-2 text-[10px] ${
+                            snapshot.maskPaintLayerKey === `${layersCanvas.id}:${layer.id}`
+                              ? 'studio-chip-active'
+                              : ''
+                          }`}
+                        >
+                          {snapshot.maskPaintLayerKey === `${layersCanvas.id}:${layer.id}`
+                            ? 'Painting Mask'
+                            : 'Paint Mask'}
+                        </button>
+                      ) : null}
+                      {layer.abPairId ? (
+                        <button
+                          type="button"
+                          aria-label={`Swap A/B for ${layer.name}`}
+                          onClick={() =>
+                            engine?.toggleABLayerPair(layersCanvas.id, layer.abPairId!)
+                          }
+                          className="studio-chip min-h-8 px-2 text-[10px]"
+                        >
+                          Swap A/B ({layer.abSlot})
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`Create A/B copy of ${layer.name}`}
+                          title="Duplicate layer with artwork as an A/B pair"
+                          onClick={() =>
+                            engine?.duplicateCanvasLayerWithArtwork(
+                              layersCanvas.id,
+                              layer.id,
+                              true,
+                            )
+                          }
+                          className="studio-chip min-h-8 gap-1 px-2 text-[10px]"
+                        >
+                          <Copy className="h-3 w-3" strokeWidth={1.7} />
+                          <span>A/B</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-end gap-0.5 pt-0.5">
                       <button
                         type="button"
                         disabled={index === 0}

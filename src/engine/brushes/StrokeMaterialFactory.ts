@@ -44,6 +44,21 @@ function clampShaderSpeed(speed?: number): number {
   return Math.max(MIN_SHADER_SPEED, Math.min(MAX_SHADER_SPEED, speed));
 }
 
+export type LayerBlendMode = 'normal' | 'multiply' | 'screen';
+
+export type LayerStencilRole =
+  | 'none'
+  | 'write-base'
+  | 'clip-to-base'
+  | 'write-mask'
+  | 'test-unmasked';
+
+export interface LayerCompositingModifiers {
+  blendMode: LayerBlendMode;
+  stencilRole: LayerStencilRole;
+  stencilRef: number;
+}
+
 export interface GuratMaterialUniforms {
   uPatternType: { value: number };
   uPatternIntensity: { value: number };
@@ -56,6 +71,7 @@ export interface GuratMaterialUniforms {
   uTime: { value: number };
   uShaderFx: { value: number };
   uShaderSpeed: { value: number };
+  uLayerBlendPremul: { value: number };
   uToonEnabled?: { value: number };
 }
 
@@ -103,6 +119,7 @@ uniform float uPatternScale;
 uniform float uTime;
 uniform float uShaderFx;
 uniform float uShaderSpeed;
+uniform float uLayerBlendPremul;
 
 vec2 guratHash22( vec2 p ) {
 	vec3 p3 = fract( vec3( p.xyx ) * vec3( 0.1031, 0.1030, 0.0973 ) );
@@ -485,6 +502,7 @@ export class StrokeMaterialFactory {
       uTime: this.sharedTimeUniform,
       uShaderFx: { value: resolveShaderFxIndex(resolvedFx) },
       uShaderSpeed: { value: resolvedSpeed },
+      uLayerBlendPremul: { value: 0 },
       ...(isLit ? { uToonEnabled: this.toonEnabledUniform } : {}),
     };
 
@@ -529,6 +547,7 @@ export class StrokeMaterialFactory {
       shader.uniforms.uTime = this.sharedTimeUniform;
       shader.uniforms.uShaderFx = uniforms.uShaderFx;
       shader.uniforms.uShaderSpeed = uniforms.uShaderSpeed;
+      shader.uniforms.uLayerBlendPremul = uniforms.uLayerBlendPremul;
       if (usePointOpacity) {
         shader.uniforms.uPointColorReplace = uniforms.uPointColorReplace;
         shader.uniforms.uRefTintMix = uniforms.uRefTintMix;
@@ -583,8 +602,13 @@ ${pointVertAssign}`;
           .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>\n${TOON_APPLY_GLSL}`)
           .replace(
             '#include <tonemapping_fragment>',
-            '#include <tonemapping_fragment>\n\tgl_FragColor.rgb = guratAcesFilmic( max( gl_FragColor.rgb, vec3( 0.0 ) ) );',
+            '#include <tonemapping_fragment>\n\tgl_FragColor.rgb = guratAcesFilmic( max( gl_FragColor.rgb, vec3( 0.0 ) ) );\n\tif ( uLayerBlendPremul > 0.5 ) { gl_FragColor.rgb *= gl_FragColor.a; }',
           );
+      } else {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <tonemapping_fragment>',
+          '#include <tonemapping_fragment>\n\tif ( uLayerBlendPremul > 0.5 ) { gl_FragColor.rgb *= gl_FragColor.a; }',
+        );
       }
 
       if (isGlow) {
@@ -699,6 +723,7 @@ ${pointVertAssign}`;
     refTinted: boolean,
     tintColorOverride?: string | null,
     tintMixOverride?: number,
+    compositing?: LayerCompositingModifiers,
   ): void {
     const targetTintColor =
       refTinted && tintColorOverride
@@ -733,6 +758,84 @@ ${pointVertAssign}`;
     const safeBaseOpacity = clamp01(Number.isFinite(baseOpacity) ? baseOpacity : 1);
     const safeMultiplier = clamp01(Number.isFinite(opacityMultiplier) ? opacityMultiplier : 1);
     applySurfaceState(stdOrBasic, mode, safeBaseOpacity * safeMultiplier, grainId, hasCustomTip);
+
+    // R2.1: Real-time WebGL Blend Mode & Hardware Stencil Clipping / Alpha Lock / Mask
+    const blendMode: LayerBlendMode = compositing?.blendMode ?? 'normal';
+    const stencilRole: LayerStencilRole = compositing?.stencilRole ?? 'none';
+    const stencilRef = compositing?.stencilRef ?? 1;
+
+    if (blendMode === 'multiply') {
+      if (uniforms) uniforms.uLayerBlendPremul.value = 1;
+      stdOrBasic.transparent = true;
+      stdOrBasic.depthWrite = false;
+      stdOrBasic.blending = THREE.CustomBlending;
+      stdOrBasic.blendEquation = THREE.AddEquation;
+      stdOrBasic.blendSrc = THREE.DstColorFactor;
+      stdOrBasic.blendDst = THREE.OneMinusSrcAlphaFactor;
+      stdOrBasic.blendEquationAlpha = THREE.AddEquation;
+      stdOrBasic.blendSrcAlpha = THREE.OneFactor;
+      stdOrBasic.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
+    } else if (blendMode === 'screen') {
+      if (uniforms) uniforms.uLayerBlendPremul.value = 1;
+      stdOrBasic.transparent = true;
+      stdOrBasic.depthWrite = false;
+      stdOrBasic.blending = THREE.CustomBlending;
+      stdOrBasic.blendEquation = THREE.AddEquation;
+      stdOrBasic.blendSrc = THREE.OneMinusDstColorFactor;
+      stdOrBasic.blendDst = THREE.OneFactor;
+      stdOrBasic.blendEquationAlpha = THREE.AddEquation;
+      stdOrBasic.blendSrcAlpha = THREE.OneFactor;
+      stdOrBasic.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
+    } else {
+      if (uniforms) uniforms.uLayerBlendPremul.value = 0;
+      stdOrBasic.blending = THREE.NormalBlending;
+    }
+
+    if (stencilRole === 'write-base') {
+      stdOrBasic.colorWrite = true;
+      stdOrBasic.stencilWrite = true;
+      stdOrBasic.stencilRef = stencilRef & 0x7f;
+      stdOrBasic.stencilWriteMask = 0x7f;
+      stdOrBasic.stencilFuncMask = 0x7f;
+      stdOrBasic.stencilFunc = THREE.AlwaysStencilFunc;
+      stdOrBasic.stencilFail = THREE.KeepStencilOp;
+      stdOrBasic.stencilZFail = THREE.KeepStencilOp;
+      stdOrBasic.stencilZPass = THREE.ReplaceStencilOp;
+    } else if (stencilRole === 'clip-to-base') {
+      stdOrBasic.colorWrite = true;
+      stdOrBasic.stencilWrite = true;
+      stdOrBasic.stencilRef = stencilRef & 0x7f;
+      stdOrBasic.stencilWriteMask = 0x00;
+      stdOrBasic.stencilFuncMask = 0x7f;
+      stdOrBasic.stencilFunc = THREE.EqualStencilFunc;
+      stdOrBasic.stencilFail = THREE.KeepStencilOp;
+      stdOrBasic.stencilZFail = THREE.KeepStencilOp;
+      stdOrBasic.stencilZPass = THREE.KeepStencilOp;
+    } else if (stencilRole === 'write-mask') {
+      stdOrBasic.colorWrite = false;
+      stdOrBasic.depthWrite = false;
+      stdOrBasic.stencilWrite = true;
+      stdOrBasic.stencilRef = 0x80;
+      stdOrBasic.stencilWriteMask = 0x80;
+      stdOrBasic.stencilFuncMask = 0x80;
+      stdOrBasic.stencilFunc = THREE.AlwaysStencilFunc;
+      stdOrBasic.stencilFail = THREE.KeepStencilOp;
+      stdOrBasic.stencilZFail = THREE.KeepStencilOp;
+      stdOrBasic.stencilZPass = THREE.ReplaceStencilOp;
+    } else if (stencilRole === 'test-unmasked') {
+      stdOrBasic.colorWrite = true;
+      stdOrBasic.stencilWrite = true;
+      stdOrBasic.stencilRef = 0x80;
+      stdOrBasic.stencilWriteMask = 0x00;
+      stdOrBasic.stencilFuncMask = 0x80;
+      stdOrBasic.stencilFunc = THREE.NotEqualStencilFunc;
+      stdOrBasic.stencilFail = THREE.KeepStencilOp;
+      stdOrBasic.stencilZFail = THREE.KeepStencilOp;
+      stdOrBasic.stencilZPass = THREE.KeepStencilOp;
+    } else {
+      stdOrBasic.colorWrite = true;
+      stdOrBasic.stencilWrite = false;
+    }
   }
 
   releaseMaterial(material: THREE.Material): void {

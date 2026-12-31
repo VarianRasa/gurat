@@ -435,6 +435,10 @@ export interface StrokeData {
   size: number;
   material: StrokeMaterialConfig;
   points: StrokePoint[];
+  /** R2.1: Stroke drawn onto a layer's non-destructive mask channel. */
+  isMaskStroke?: boolean;
+  /** R2.1: Stroke drawn while layer Alpha Lock was active (clipped to layer base silhouette). */
+  alphaLocked?: boolean;
 }
 
 export type GuideType =

@@ -41,7 +41,10 @@ import {
   buildStrokeGeometry,
   hasBrushColorDynamics,
 } from '../brushes/StrokeGeometryBuilder';
-import { StrokeMaterialFactory } from '../brushes/StrokeMaterialFactory';
+import {
+  StrokeMaterialFactory,
+  type LayerCompositingModifiers,
+} from '../brushes/StrokeMaterialFactory';
 import {
   BookmarkSequencer,
   type PlaybackSpeed,
@@ -278,6 +281,7 @@ export interface EngineSnapshot {
   assetInstances: AssetInstanceData[];
   storyboardShots: StoryboardShotData[];
   audioMarkers: AudioMarkerData[];
+  maskPaintLayerKey: string | null;
 }
 
 export type GuratEngineEvents = {
@@ -368,6 +372,8 @@ function cloneStroke(stroke: StrokeData): StrokeData {
     ...(stroke.dimensionMode !== undefined ? { dimensionMode: stroke.dimensionMode } : {}),
     size: stroke.size,
     material: { ...stroke.material },
+    ...(stroke.isMaskStroke ? { isMaskStroke: true } : {}),
+    ...(stroke.alphaLocked ? { alphaLocked: true } : {}),
     points: stroke.points.map((pt) => ({
       position: cloneVec3(pt.position),
       normal: cloneVec3(pt.normal),
@@ -546,6 +552,7 @@ export function createDefaultEngineSnapshot(): EngineSnapshot {
     assetInstances: [],
     storyboardShots: [],
     audioMarkers: [],
+    maskPaintLayerKey: null,
   };
 }
 
@@ -727,6 +734,7 @@ export class GuratEngine {
   private assetInstances: AssetInstanceData[] = [];
   private storyboardShots: StoryboardShotData[] = [];
   private audioMarkers: AudioMarkerData[] = [];
+  private maskPaintLayerKey: string | null = null;
   private studioRoot = new THREE.Group();
   private editingCurveStrokeId: string | null = null;
   private snapToEndpoint = false;
@@ -816,6 +824,7 @@ export class GuratEngine {
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: true,
+      stencil: true,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -1293,6 +1302,7 @@ export class GuratEngine {
       })),
       storyboardShots: (this.storyboardShots ?? []).map((s) => ({ ...s })),
       audioMarkers: (this.audioMarkers ?? []).map((m) => ({ ...m })),
+      maskPaintLayerKey: this.maskPaintLayerKey ?? null,
     };
   }
 
@@ -3644,6 +3654,80 @@ export class GuratEngine {
     this.canvases.toggleLayerReference(canvasId, layerId);
     const after = this.canvases.serialize();
     this.recordCanvasCommand('Toggle Canvas Layer Reference', before, after);
+  }
+
+  setCanvasLayerBlendMode(
+    canvasId: string,
+    layerId: string,
+    blendMode: 'normal' | 'multiply' | 'screen',
+  ): void {
+    const canvas = this.canvases.getCanvas(canvasId);
+    const layer = canvas?.layers.find((l) => l.id === layerId);
+    if (!layer || (layer.blendMode ?? 'normal') === blendMode) return;
+    const before = this.canvases.serialize();
+    this.canvases.setLayerBlendMode(canvasId, layerId, blendMode);
+    const after = this.canvases.serialize();
+    this.recordCanvasCommand(`Set Layer Blend (${blendMode})`, before, after);
+  }
+
+  setCanvasLayerAlphaLock(canvasId: string, layerId: string, enabled: boolean): void {
+    const canvas = this.canvases.getCanvas(canvasId);
+    const layer = canvas?.layers.find((l) => l.id === layerId);
+    if (!layer || Boolean(layer.alphaLock) === enabled) return;
+    const before = this.canvases.serialize();
+    this.canvases.setLayerAlphaLock(canvasId, layerId, enabled);
+    const after = this.canvases.serialize();
+    this.recordCanvasCommand(enabled ? 'Enable Layer Alpha Lock' : 'Disable Layer Alpha Lock', before, after);
+  }
+
+  setCanvasLayerClipToBelow(canvasId: string, layerId: string, enabled: boolean): void {
+    const canvas = this.canvases.getCanvas(canvasId);
+    if (!canvas) return;
+    const idx = canvas.layers.findIndex((l) => l.id === layerId);
+    if (idx <= 0) return;
+    const layer = canvas.layers[idx];
+    if (Boolean(layer.clipToBelow) === enabled) return;
+    const before = this.canvases.serialize();
+    this.canvases.setLayerClipToBelow(canvasId, layerId, enabled);
+    const after = this.canvases.serialize();
+    this.recordCanvasCommand(enabled ? 'Clip Layer to Below' : 'Release Clipping Mask', before, after);
+  }
+
+  setCanvasLayerMaskEnabled(canvasId: string, layerId: string, enabled: boolean): void {
+    const canvas = this.canvases.getCanvas(canvasId);
+    const layer = canvas?.layers.find((l) => l.id === layerId);
+    if (!layer || Boolean(layer.maskEnabled) === enabled) return;
+    const before = this.canvases.serialize();
+    this.canvases.setLayerMaskEnabled(canvasId, layerId, enabled);
+    const after = this.canvases.serialize();
+    if (!enabled && this.maskPaintLayerKey === `${canvasId}:${layerId}`) {
+      this.maskPaintLayerKey = null;
+    }
+    this.recordCanvasCommand(enabled ? 'Enable Layer Mask' : 'Disable Layer Mask', before, after);
+  }
+
+  setCanvasLayerMaskPaintMode(canvasId: string, layerId: string, enabled: boolean): void {
+    const key = `${canvasId}:${layerId}`;
+    if (!enabled) {
+      if (this.maskPaintLayerKey === key) {
+        this.maskPaintLayerKey = null;
+        this.emitToast('Exited Mask Paint mode');
+        this.emitSnapshot();
+      }
+      return;
+    }
+    const canvas = this.canvases.getCanvas(canvasId);
+    const layer = canvas?.layers.find((l) => l.id === layerId);
+    if (!layer) return;
+    this.canvases.setActiveCanvas(canvasId);
+    this.canvases.setActiveLayer(canvasId, layerId);
+    if (!layer.maskEnabled) {
+      this.setCanvasLayerMaskEnabled(canvasId, layerId, true);
+    }
+    this.maskPaintLayerKey = key;
+    this.setTool('draw');
+    this.emitToast(`Painting non-destructive mask on ${layer.name}`);
+    this.emitSnapshot();
   }
 
   reorderCanvasLayer(canvasId: string, layerId: string, targetIndex: number): void {
@@ -6499,6 +6583,7 @@ export class GuratEngine {
     this.referenceSwatches = (project.referenceSwatches ?? []).map((s) => ({ ...s }));
     this.swatchIdSeq = this.referenceSwatches.length + 1;
     this.traceModeState = null;
+    this.maskPaintLayerKey = null;
     this.input?.setTraceViewLock?.(false);
     this.measurementConfig = project.measurement
       ? { ...project.measurement, referenceOrigin: cloneVec3(project.measurement.referenceOrigin) }
@@ -6949,6 +7034,11 @@ export class GuratEngine {
         this.resolveEndpointSnap(canvasHit.localPos, canvasHit.canvasId, null) ??
         canvasHit.localPos;
       const canvasAnim = this.timeline.getConfig();
+      const targetCanvas = this.canvases.getCanvas(canvasHit.canvasId);
+      const targetLayer = targetCanvas?.layers.find((l) => l.id === canvasHit.layerId);
+      const paintingMask =
+        this.maskPaintLayerKey === `${canvasHit.canvasId}:${canvasHit.layerId}`;
+      const isAlphaLockedStroke = !paintingMask && Boolean(targetLayer?.alphaLock);
       this.activeStroke = {
         id: strokeId,
         groupId: activeGroupId,
@@ -6956,6 +7046,8 @@ export class GuratEngine {
         canvasId: canvasHit.canvasId,
         canvasLayerId: canvasHit.layerId,
         ...(canvasAnim.enabled ? { frameIndex: canvasAnim.currentFrame } : {}),
+        ...(paintingMask ? { isMaskStroke: true } : {}),
+        ...(isAlphaLockedStroke ? { alphaLocked: true } : {}),
         brushId: this.brushId,
         dimensionMode: this.brushDimensionMode,
         size: this.brushSize,
@@ -9301,6 +9393,11 @@ export class GuratEngine {
       cloned.material.opacity,
       false,
       cloned.frameIndex,
+      {
+        isMaskStroke: cloned.isMaskStroke,
+        alphaLocked: cloned.alphaLocked,
+        isFill: false,
+      },
     );
     this.syncModifiersForStroke(cloned.id, false);
   }
@@ -9369,6 +9466,11 @@ export class GuratEngine {
       cloned.material.opacity,
       false,
       cloned.frameIndex,
+      {
+        isMaskStroke: cloned.isMaskStroke,
+        alphaLocked: cloned.alphaLocked,
+        isFill: false,
+      },
     );
     this.syncModifiersForStroke(cloned.id, true);
   }
@@ -9413,6 +9515,7 @@ export class GuratEngine {
       cloned.material.opacity,
       false,
       cloned.frameIndex,
+      { isFill: true },
     );
     this.syncCoplanarFillLayering();
   }
@@ -9489,6 +9592,7 @@ export class GuratEngine {
       cloned.material.opacity,
       false,
       cloned.frameIndex,
+      { isFill: true },
     );
     this.syncCoplanarFillLayering();
   }
@@ -9559,6 +9663,7 @@ export class GuratEngine {
     baseOpacity: number,
     forExport: boolean,
     frameIndex?: number,
+    strokeFlags?: { isMaskStroke?: boolean; alphaLocked?: boolean; isFill?: boolean },
   ): void {
     const state = this.canvases.evaluateEffectiveRenderState({
       groupId,
@@ -9574,7 +9679,68 @@ export class GuratEngine {
       animConfig.tracks?.[groupId],
       animConfig.currentFrame,
     );
-    mesh.visible = state.visible && frameVis.visible && trackPose.visible;
+
+    const comp =
+      canvasId && canvasLayerId && typeof this.canvases.resolveLayerCompositing === 'function'
+        ? this.canvases.resolveLayerCompositing(canvasId, canvasLayerId)
+        : null;
+
+    const isMaskStroke = Boolean(strokeFlags?.isMaskStroke);
+    const isAlphaLockedStroke = Boolean(strokeFlags?.alphaLocked);
+    const isFill = Boolean(strokeFlags?.isFill);
+
+    // Mask strokes only activate stencil masking when layer.maskEnabled is ON!
+    const maskVisible = isMaskStroke ? Boolean(comp?.maskEnabled) : true;
+    mesh.visible = state.visible && frameVis.visible && trackPose.visible && maskVisible;
+
+    let layerCompositing: LayerCompositingModifiers | undefined;
+    if (comp) {
+      const baseOrder = 10 + comp.layerIndex * 10;
+      if (isMaskStroke) {
+        mesh.renderOrder = baseOrder;
+        layerCompositing = {
+          blendMode: 'normal',
+          stencilRole: 'write-mask',
+          stencilRef: 0x80,
+        };
+      } else if (isAlphaLockedStroke && comp.writesBaseStencilRef !== null) {
+        mesh.renderOrder = baseOrder + 5;
+        layerCompositing = {
+          blendMode: comp.blendMode,
+          stencilRole: 'clip-to-base',
+          stencilRef: comp.writesBaseStencilRef,
+        };
+      } else if (comp.clipToBelow && comp.clipTargetStencilRef !== null) {
+        mesh.renderOrder = baseOrder + (isFill ? 2 : 3);
+        layerCompositing = {
+          blendMode: comp.blendMode,
+          stencilRole: 'clip-to-base',
+          stencilRef: comp.clipTargetStencilRef,
+        };
+      } else if (comp.maskEnabled) {
+        mesh.renderOrder = baseOrder + (isFill ? 2 : 3);
+        layerCompositing = {
+          blendMode: comp.blendMode,
+          stencilRole: 'test-unmasked',
+          stencilRef: 0x80,
+        };
+      } else if (comp.writesBaseStencilRef !== null) {
+        mesh.renderOrder = baseOrder + (isFill ? 2 : 3);
+        layerCompositing = {
+          blendMode: comp.blendMode,
+          stencilRole: 'write-base',
+          stencilRef: comp.writesBaseStencilRef,
+        };
+      } else {
+        mesh.renderOrder = baseOrder + (isFill ? 2 : 3);
+        layerCompositing = {
+          blendMode: comp.blendMode,
+          stencilRole: 'none',
+          stencilRef: 1,
+        };
+      }
+    }
+
     const isOnion = frameVis.onionTint !== null;
     const effectiveOpacityMul = state.opacityMultiplier * frameVis.opacityMul * trackPose.opacity;
     const effectiveRefTinted = isOnion || state.refTinted;
@@ -9590,6 +9756,7 @@ export class GuratEngine {
           effectiveRefTinted,
           tintColorOverride,
           tintMixOverride,
+          layerCompositing,
         );
       }
     } else {
@@ -9600,6 +9767,7 @@ export class GuratEngine {
         effectiveRefTinted,
         tintColorOverride,
         tintMixOverride,
+        layerCompositing,
       );
     }
   }
@@ -9913,6 +10081,11 @@ export class GuratEngine {
         stroke.material.opacity,
         forExport,
         stroke.frameIndex,
+        {
+          isMaskStroke: stroke.isMaskStroke,
+          alphaLocked: stroke.alphaLocked,
+          isFill: false,
+        },
       );
       const outline = this.outlineMeshes?.get(id);
       if (outline) {
@@ -9954,6 +10127,7 @@ export class GuratEngine {
         fill.material.opacity,
         forExport,
         fill.frameIndex,
+        { isFill: true },
       );
     }
   }

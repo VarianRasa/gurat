@@ -13,6 +13,18 @@ export interface CanvasHit {
 
 export type HingeEdgePreset = 'none' | 'bottom' | 'top' | 'left' | 'right';
 
+export interface LayerCompositingResolution {
+  layerIndex: number;
+  blendMode: 'normal' | 'multiply' | 'screen';
+  alphaLock: boolean;
+  clipToBelow: boolean;
+  maskEnabled: boolean;
+  /** Stencil ref written by this layer's base artwork (when clipped by layer above or alpha-locked). */
+  writesBaseStencilRef: number | null;
+  /** Stencil ref tested when this layer is clipped to the nearest non-clipped layer below. */
+  clipTargetStencilRef: number | null;
+}
+
 export interface EffectiveRenderState {
   visible: boolean;
   editable: boolean;
@@ -634,6 +646,106 @@ export class CanvasPlaneManager {
       // Non-destructive override: preserve underlying opacity and locked state.
       layer.isReference = !layer.isReference;
     }
+  }
+
+  setLayerBlendMode(
+    canvasId: string,
+    layerId: string,
+    blendMode: 'normal' | 'multiply' | 'screen',
+  ): void {
+    const layer = this.findLayer(canvasId, layerId);
+    if (layer) {
+      layer.blendMode = blendMode;
+    }
+  }
+
+  setLayerAlphaLock(canvasId: string, layerId: string, enabled: boolean): void {
+    const layer = this.findLayer(canvasId, layerId);
+    if (layer) {
+      layer.alphaLock = Boolean(enabled);
+    }
+  }
+
+  setLayerClipToBelow(canvasId: string, layerId: string, enabled: boolean): void {
+    const entry = this.entries.get(canvasId);
+    if (!entry) return;
+    const idx = entry.data.layers.findIndex((l) => l.id === layerId);
+    if (idx <= 0) {
+      // Bottom layer cannot clip to anything below
+      if (idx === 0) entry.data.layers[0].clipToBelow = false;
+      return;
+    }
+    entry.data.layers[idx].clipToBelow = Boolean(enabled);
+  }
+
+  setLayerMaskEnabled(canvasId: string, layerId: string, enabled: boolean): void {
+    const layer = this.findLayer(canvasId, layerId);
+    if (layer) {
+      layer.maskEnabled = Boolean(enabled);
+    }
+  }
+
+  /**
+   * Resolves live WebGL blend mode and hardware stencil clipping/alpha-lock/mask metadata for a canvas layer.
+   */
+  resolveLayerCompositing(
+    canvasId: string | null,
+    layerId: string | null,
+  ): LayerCompositingResolution | null {
+    if (!canvasId || !layerId) return null;
+    const entry = this.entries.get(canvasId);
+    if (!entry) return null;
+    const layers = entry.data.layers;
+    const layerIndex = layers.findIndex((l) => l.id === layerId);
+    if (layerIndex < 0) return null;
+
+    const layer = layers[layerIndex];
+    const blendMode =
+      layer.blendMode === 'multiply' || layer.blendMode === 'screen'
+        ? layer.blendMode
+        : 'normal';
+    const alphaLock = Boolean(layer.alphaLock);
+    const maskEnabled = Boolean(layer.maskEnabled);
+    const clipToBelow = Boolean(layer.clipToBelow && layerIndex > 0);
+
+    // Deterministic stencil ID (1..126) scoped to this canvas+layer
+    const canvasOrder = Array.from(this.entries.keys()).indexOf(canvasId);
+    const makeRef = (idx: number) => (((Math.max(0, canvasOrder) * 16 + idx) % 120) + 1);
+
+    // Does any layer immediately above clip down onto this non-clipped base layer?
+    let hasClippedChildAbove = false;
+    if (!clipToBelow) {
+      for (let i = layerIndex + 1; i < layers.length; i++) {
+        if (layers[i].clipToBelow) {
+          if (layers[i].visible) hasClippedChildAbove = true;
+        } else {
+          break;
+        }
+      }
+    }
+
+    let clipTargetStencilRef: number | null = null;
+    if (clipToBelow) {
+      for (let i = layerIndex - 1; i >= 0; i--) {
+        if (!layers[i].clipToBelow) {
+          clipTargetStencilRef = makeRef(i);
+          break;
+        }
+      }
+    }
+
+    const writesBaseStencilRef =
+      hasClippedChildAbove || alphaLock ? makeRef(layerIndex) : null;
+
+    return {
+      layerIndex,
+      blendMode,
+      alphaLock,
+      clipToBelow,
+      maskEnabled,
+      writesBaseStencilRef,
+      clipTargetStencilRef,
+    };
   }
 
   reorderLayer(canvasId: string, layerId: string, targetIndex: number): void {
