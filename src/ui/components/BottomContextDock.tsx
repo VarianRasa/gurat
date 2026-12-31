@@ -6,10 +6,12 @@ import {
   Copy,
   FlipHorizontal2,
   FlipVertical2,
+  Grid2x2,
   Lasso,
   Maximize2,
   Move,
   Orbit,
+  Repeat2,
   RotateCw,
   Spline,
   SquareDashed,
@@ -127,6 +129,10 @@ export function BottomContextDock() {
 
   const [draftBendDeg, setDraftBendDeg] = useState<{ id: string; value: number } | null>(null);
   const pendingBendRef = useRef<{ id: string; value: number } | null>(null);
+  const [arrayBarOpen, setArrayBarOpen] = useState(false);
+  const [arrayCount, setArrayCount] = useState(6);
+  const [arraySpacing, setArraySpacing] = useState(0.2);
+  const [arrayAxis, setArrayAxis] = useState<'x' | 'y' | 'z'>('x');
 
   const [isShortViewport, setIsShortViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerHeight <= 420 : false,
@@ -969,6 +975,34 @@ export function BottomContextDock() {
                 >
                   <Copy className="h-4 w-4" strokeWidth={1.7} />
                 </button>
+                {strokeCount > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={!snapshot.hasLastTransform}
+                      onClick={() => engine?.repeatLastTransform(true)}
+                      aria-label="Repeat last transform"
+                      title={
+                        snapshot.hasLastTransform
+                          ? 'Duplicate and repeat last transform'
+                          : 'Move, rotate, or scale once to enable Repeat'
+                      }
+                      className="studio-btn"
+                    >
+                      <Repeat2 className="h-4 w-4" strokeWidth={1.7} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setArrayBarOpen((prev) => !prev)}
+                      aria-label="Linear array"
+                      aria-pressed={arrayBarOpen}
+                      title="Linear Array (duplicate strokes at exact spacing)"
+                      className={`studio-btn ${arrayBarOpen ? 'studio-btn-active' : ''}`}
+                    >
+                      <Grid2x2 className="h-4 w-4" strokeWidth={1.7} />
+                    </button>
+                  </>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => engine?.deleteSelected()}
@@ -990,6 +1024,82 @@ export function BottomContextDock() {
               </div>
             </div>
           )}
+
+          {dockTab === 'transform' && strokeCount > 0 && arrayBarOpen ? (
+            <>
+              <div className="studio-divider-x" aria-hidden="true" />
+              <div
+                role="group"
+                aria-label="Linear array controls"
+                className="flex flex-wrap items-center justify-center gap-1.5 px-1"
+              >
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                  Array
+                </span>
+                <label className="flex items-center gap-1 text-[11px]">
+                  <span className="text-[var(--studio-fg-muted)]">Qty</span>
+                  <input
+                    type="number"
+                    aria-label="Array count"
+                    min={2}
+                    max={48}
+                    step={1}
+                    value={arrayCount}
+                    onChange={(e) => setArrayCount(Math.max(2, Math.min(48, Math.floor(Number(e.target.value) || 2))))}
+                    className="h-9 w-14 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 text-center text-[11.5px] tabular-nums"
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-[11px]">
+                  <span className="text-[var(--studio-fg-muted)]">Step (m)</span>
+                  <input
+                    type="number"
+                    aria-label="Array spacing meters"
+                    min={0.01}
+                    max={50}
+                    step={0.05}
+                    value={arraySpacing}
+                    onChange={(e) => setArraySpacing(Math.max(0.01, Number(e.target.value) || 0.2))}
+                    className="h-9 w-16 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 text-center text-[11.5px] tabular-nums"
+                  />
+                </label>
+                <div className="flex items-center gap-0.5">
+                  {(['x', 'y', 'z'] as const).map((ax) => (
+                    <button
+                      key={ax}
+                      type="button"
+                      aria-label={`Array axis ${ax.toUpperCase()}`}
+                      aria-pressed={arrayAxis === ax}
+                      onClick={() => setArrayAxis(ax)}
+                      className={`studio-chip min-h-9 min-w-9 px-2 text-[10.5px] uppercase ${
+                        arrayAxis === ax ? 'studio-chip-active' : ''
+                      }`}
+                    >
+                      {ax}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const dir: [number, number, number] =
+                      arrayAxis === 'x' ? [1, 0, 0] : arrayAxis === 'y' ? [0, 1, 0] : [0, 0, 1];
+                    engine?.duplicateSelectedLinearArray(arrayCount, arraySpacing, dir);
+                    setArrayBarOpen(false);
+                  }}
+                  className="studio-chip studio-chip-active min-h-9 px-3 text-[11px]"
+                >
+                  Apply
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setArrayBarOpen(false)}
+                  className="studio-chip min-h-9 px-2.5 text-[11px]"
+                >
+                  Cancel
+                </button>
+              </div>
+            </>
+          ) : null}
 
           {dockTab === 'transform' && strokeCount > 0 ? (
             <>

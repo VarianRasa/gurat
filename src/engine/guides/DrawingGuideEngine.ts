@@ -104,6 +104,72 @@ function projectOntoClosestAxis(
   return [start[0] + bestDir[0] * bestSigned, start[1] + bestDir[1] * bestSigned];
 }
 
+/**
+ * R2.2: Generates 2D line segments for rendering Cartesian, Isometric, or 1/2/3-Point Perspective
+ * drawing guide overlays (plus horizon line) cleanly separated from background paper textures.
+ */
+export function buildDrawingGuideSegments2D(
+  config: DrawingGuideConfig,
+  extent = 8,
+): Array<[[number, number], [number, number]]> {
+  if (!config.gridVisible) return [];
+  const spacing = Math.max(0.1, Math.min(8, Number.isFinite(config.gridSpacing) ? config.gridSpacing : 0.5));
+  const half = Math.max(spacing * 2, Math.min(32, extent));
+  const segments: Array<[[number, number], [number, number]]> = [];
+
+  if (config.gridMode === 'cartesian' || config.gridMode === 'isometric') {
+    const rotRad = ((config.gridRotationDeg || 0) * Math.PI) / 180;
+    const angles =
+      config.gridMode === 'cartesian'
+        ? [rotRad, rotRad + Math.PI / 2]
+        : [rotRad + Math.PI / 6, rotRad + Math.PI / 2, rotRad + (5 * Math.PI) / 6];
+    const maxSteps = Math.min(28, Math.ceil(half / spacing));
+    for (const ang of angles) {
+      const dx = Math.cos(ang);
+      const dy = Math.sin(ang);
+      const nx = -dy;
+      const ny = dx;
+      for (let i = -maxSteps; i <= maxSteps; i++) {
+        const off = i * spacing;
+        const cx = nx * off;
+        const cy = ny * off;
+        segments.push([
+          [cx - dx * half, cy - dy * half],
+          [cx + dx * half, cy + dy * half],
+        ]);
+      }
+    }
+    return segments;
+  }
+
+  // Perspective 1pt / 2pt / 3pt: horizon line + radial rays from each vanishing point
+  const horizonY = Number.isFinite(config.horizonY) ? config.horizonY : 0;
+  segments.push([
+    [-half, horizonY],
+    [half, horizonY],
+  ]);
+
+  const vpCount =
+    config.gridMode === 'perspective-1pt'
+      ? 1
+      : config.gridMode === 'perspective-2pt'
+        ? 2
+        : 3;
+  const vps = (config.vanishingPoints ?? []).slice(0, vpCount);
+  const rayCount = 16;
+  const rayLength = half * 2.2;
+  for (const [vx, vy] of vps) {
+    for (let i = 0; i < rayCount; i++) {
+      const theta = (i / rayCount) * Math.PI * 2;
+      segments.push([
+        [vx, vy],
+        [vx + Math.cos(theta) * rayLength, vy + Math.sin(theta) * rayLength],
+      ]);
+    }
+  }
+  return segments;
+}
+
 export interface StencilDefinition {
   id: string;
   name: string;

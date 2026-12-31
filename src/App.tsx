@@ -172,6 +172,8 @@ export default function App() {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [communityRefreshSignal, setCommunityRefreshSignal] = useState(0);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [revisionCountByProject, setRevisionCountByProject] = useState<Record<string, number>>({});
+  const [searchableTextByProject, setSearchableTextByProject] = useState<Record<string, string>>({});
   const [saveStatus, setSaveStatus] = useState<string>('Saved');
   const [importError, setImportError] = useState<string | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -279,6 +281,35 @@ export default function App() {
     try {
       const list = await activeStore.listProjects();
       setProjects(list);
+      if (typeof activeStore.listAllPrivateWorkspaces === 'function') {
+        try {
+          const workspaces = await activeStore.listAllPrivateWorkspaces();
+          const counts: Record<string, number> = {};
+          const searchIndex: Record<string, string> = {};
+          for (const ws of workspaces) {
+            const openCount = (ws.revisions ?? []).filter((r) => r.status !== 'done').length;
+            if (openCount > 0) counts[ws.projectId] = openCount;
+            const tokens: string[] = [];
+            if (ws.clientName) tokens.push(ws.clientName);
+            if (ws.projectTags?.length) tokens.push(ws.projectTags.join(' '));
+            for (const rev of ws.revisions ?? []) {
+              tokens.push(rev.title);
+              if (rev.client) tokens.push(rev.client);
+              if (rev.tags?.length) tokens.push(rev.tags.join(' '));
+            }
+            for (const card of ws.materialCards ?? []) {
+              tokens.push(card.name);
+            }
+            if (tokens.length > 0) {
+              searchIndex[ws.projectId] = tokens.join(' ');
+            }
+          }
+          setRevisionCountByProject(counts);
+          setSearchableTextByProject(searchIndex);
+        } catch {
+          // Non-fatal: gallery still lists local projects without private metadata.
+        }
+      }
       return list;
     } catch {
       return [];
@@ -618,7 +649,7 @@ export default function App() {
   );
 
   const handleDuplicateProject = useCallback(
-    async (id: string) => {
+    async (id: string, includePrivateNotes = false) => {
       if (!engine) return;
       const store = projectStoreRef.current;
       if (!store || !storageAvailableRef.current) return;
@@ -631,7 +662,7 @@ export default function App() {
         }
       }
       try {
-        const copy = await store.duplicateProject(id);
+        const copy = await store.duplicateProject(id, { includePrivateNotes });
         if (!copy) {
           setImportError('Could not duplicate project because its saved data could not be loaded.');
           return;
@@ -643,6 +674,57 @@ export default function App() {
     },
     [engine, flushAutoSaveNow, refreshProjects],
   );
+
+  const handleTraceImageFromGallery = useCallback(() => {
+    if (!engine) return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/png,image/jpeg,image/webp';
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+        if (!dataUrl) return;
+        const aspect = await new Promise<number>((resolve) => {
+          const img = new Image();
+          img.onload = () =>
+            resolve(img.naturalHeight > 0 ? img.naturalWidth / img.naturalHeight : 4 / 3);
+          img.onerror = () => resolve(4 / 3);
+          img.src = dataUrl;
+        });
+        const store = projectStoreRef.current;
+        const flushed = await flushAutoSaveNow(store);
+        if (!flushed) {
+          setImportError('Could not save your current sketch before starting Trace Image.');
+          return;
+        }
+        const baseName = file.name.replace(/\.[^/.]+$/, '').trim() || 'Reference';
+        const fresh = createDefaultProject(createProjectId(), `Trace: ${baseName}`);
+        engine.hydrateProject(fresh);
+        const entered = engine.enterTraceImageMode(dataUrl, aspect, file.name);
+        if (!entered.ok) {
+          setImportError(entered.error);
+          return;
+        }
+        if (store && storageAvailableRef.current) {
+          try {
+            await store.saveProject(engine.serializeProject(), engine.captureThumbnail());
+            await refreshProjects(store);
+            setSaveStatus('Saved');
+          } catch {
+            setSaveStatus('Save failed');
+          }
+        }
+        setImportError(null);
+        setGalleryOpen(false);
+        useGuratStore.getState().showToast(`Trace mode ready for ${file.name}`);
+      };
+      reader.readAsDataURL(file);
+    };
+    input.click();
+  }, [engine, flushAutoSaveNow, refreshProjects]);
 
   const handleDeleteProject = useCallback(
     async (id: string) => {
@@ -1721,21 +1803,29 @@ export default function App() {
         projects={projects}
         activeProjectId={snapshot.projectId}
         importError={importError}
+        revisionCountByProject={revisionCountByProject}
+        searchableTextByProject={searchableTextByProject}
         onClose={() => setGalleryOpen(false)}
         onNewSketch={() => {
           void handleNewSketch();
         }}
+        onTraceImage={handleTraceImageFromGallery}
         onCreateFromTemplate={(templateId) => {
           void handleCreateFromTemplate(templateId);
         }}
         onOpenProject={(id) => {
           void handleOpenProject(id);
         }}
+        onOpenProjectRevisions={(id) => {
+          void handleOpenProject(id).then(() => {
+            useGuratStore.getState().openStudioHub('revisions');
+          });
+        }}
         onRenameProject={(id, name) => {
           void handleRenameProject(id, name);
         }}
-        onDuplicateProject={(id) => {
-          void handleDuplicateProject(id);
+        onDuplicateProject={(id, includeNotes) => {
+          void handleDuplicateProject(id, includeNotes);
         }}
         onDeleteProject={(id) => {
           void handleDeleteProject(id);

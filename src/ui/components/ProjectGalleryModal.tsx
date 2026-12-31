@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ClipboardCheck,
   Copy,
   FileUp,
   FolderOpen,
+  ImagePlus,
   Pencil,
   Plus,
+  Search,
   Shapes,
   Sparkles,
   Trash2,
@@ -22,12 +25,16 @@ export interface ProjectGalleryModalProps {
   projects: ProjectSummary[];
   activeProjectId: string;
   importError?: string | null;
+  revisionCountByProject?: Record<string, number>;
+  searchableTextByProject?: Record<string, string>;
   onClose(): void;
   onNewSketch(): void;
+  onTraceImage?(): void;
   onCreateFromTemplate?(templateId: StarterTemplateId): void;
   onOpenProject(id: string): void;
+  onOpenProjectRevisions?(id: string): void;
   onRenameProject?(id: string, name: string): void;
-  onDuplicateProject(id: string): void;
+  onDuplicateProject(id: string, includePrivateNotes?: boolean): void;
   onDeleteProject(id: string): void;
   onImportFile(): void;
 }
@@ -58,10 +65,14 @@ export function ProjectGalleryModal({
   projects,
   activeProjectId,
   importError,
+  revisionCountByProject,
+  searchableTextByProject,
   onClose,
   onNewSketch,
+  onTraceImage,
   onCreateFromTemplate,
   onOpenProject,
+  onOpenProjectRevisions,
   onRenameProject,
   onDuplicateProject,
   onDeleteProject,
@@ -69,6 +80,9 @@ export function ProjectGalleryModal({
 }: ProjectGalleryModalProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [onlyOpenRevisions, setOnlyOpenRevisions] = useState(false);
+  const [includeNotesOnDuplicate, setIncludeNotesOnDuplicate] = useState(false);
   const renameHandledRef = useRef(false);
 
   useEffect(() => {
@@ -76,8 +90,24 @@ export function ProjectGalleryModal({
       renameHandledRef.current = false;
       setEditingId(null);
       setDraftName('');
+      setSearchQuery('');
+      setOnlyOpenRevisions(false);
     }
   }, [open]);
+
+  const filteredProjects = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return projects.filter((project) => {
+      const openCount = revisionCountByProject?.[project.id] ?? 0;
+      if (onlyOpenRevisions && openCount <= 0) return false;
+      if (!q) return true;
+      const extra = searchableTextByProject?.[project.id] ?? '';
+      return (
+        project.name.toLowerCase().includes(q) ||
+        extra.toLowerCase().includes(q)
+      );
+    });
+  }, [projects, searchQuery, onlyOpenRevisions, revisionCountByProject, searchableTextByProject]);
 
   if (!open) return null;
 
@@ -130,6 +160,17 @@ export function ProjectGalleryModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onTraceImage ? (
+              <button
+                type="button"
+                onClick={onTraceImage}
+                className="studio-chip gap-1.5 px-3.5"
+              >
+                <ImagePlus className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                <span>Trace Image</span>
+              </button>
+            ) : null}
+
             <button
               type="button"
               onClick={onImportFile}
@@ -158,6 +199,50 @@ export function ProjectGalleryModal({
             </button>
           </div>
         </div>
+
+        {/* R5.1 Global Search, Open Revisions Filter & Duplicate Notes Option */}
+        {projects.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--studio-divider)] px-5 py-2.5">
+            <div className="relative min-w-[200px] flex-1">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--studio-fg-muted)]"
+                strokeWidth={1.8}
+              />
+              <input
+                type="search"
+                aria-label="Search projects and revisions"
+                placeholder="Search projects, clients, or revisions..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] pl-9 pr-3 text-[12.5px] outline-none focus-visible:ring-2 focus-visible:ring-[var(--studio-ring)]"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                aria-pressed={onlyOpenRevisions}
+                onClick={() => setOnlyOpenRevisions((prev) => !prev)}
+                className={`studio-chip gap-1.5 px-3 text-[11.5px] ${
+                  onlyOpenRevisions ? 'studio-chip-active' : ''
+                }`}
+              >
+                <ClipboardCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={1.7} />
+                <span>Open Revisions</span>
+              </button>
+
+              <label className="flex min-h-10 cursor-pointer items-center gap-1.5 px-1 text-[11.5px] text-[var(--studio-fg-muted)]">
+                <input
+                  type="checkbox"
+                  checked={includeNotesOnDuplicate}
+                  onChange={(e) => setIncludeNotesOnDuplicate(e.target.checked)}
+                  className="h-4 w-4 rounded border-[var(--studio-border)]"
+                />
+                <span>Copy notes on duplicate</span>
+              </label>
+            </div>
+          </div>
+        ) : null}
 
         {/* Corrupt file / import error banner */}
         {importError ? (
@@ -235,12 +320,20 @@ export function ProjectGalleryModal({
                 </button>
               </div>
             </div>
+          ) : filteredProjects.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-6 py-12 text-center">
+              <p className="text-[13.5px] font-medium tracking-tight">No matching sketches</p>
+              <p className="mt-1 text-[12px] text-[var(--studio-fg-muted)]">
+                Try a different keyword or turn off the Open Revisions filter.
+              </p>
+            </div>
           ) : (
             <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-              {projects.map((project) => {
+              {filteredProjects.map((project) => {
                 const isActive = project.id === activeProjectId;
                 const isEditing = editingId === project.id;
                 const updatedLabel = formatUpdatedAt(project.updatedAt);
+                const openRevCount = revisionCountByProject?.[project.id] ?? 0;
 
                 return (
                   <article
@@ -318,6 +411,23 @@ export function ProjectGalleryModal({
 
                       <div className="mt-auto flex items-center justify-between gap-1 pt-0.5">
                         <div className="flex items-center gap-0.5">
+                          {openRevCount > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenProjectRevisions
+                                  ? onOpenProjectRevisions(project.id)
+                                  : onOpenProject(project.id)
+                              }
+                              aria-label={`${openRevCount} open revisions on ${project.name}`}
+                              title="Open project revisions"
+                              className="studio-chip min-h-10 gap-1 px-2 text-[10.5px] font-semibold text-[var(--studio-accent)]"
+                            >
+                              <ClipboardCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+                              <span>{openRevCount} open</span>
+                            </button>
+                          ) : null}
+
                           {onRenameProject ? (
                             <button
                               type="button"
@@ -332,9 +442,17 @@ export function ProjectGalleryModal({
 
                           <button
                             type="button"
-                            onClick={() => onDuplicateProject(project.id)}
+                            onClick={() =>
+                              includeNotesOnDuplicate
+                                ? onDuplicateProject(project.id, true)
+                                : onDuplicateProject(project.id)
+                            }
                             aria-label={`Duplicate ${project.name}`}
-                            title="Duplicate"
+                            title={
+                              includeNotesOnDuplicate
+                                ? 'Duplicate with private notes'
+                                : 'Duplicate sketch only'
+                            }
                             className="studio-btn h-10 w-10"
                           >
                             <Copy className="h-3.5 w-3.5" strokeWidth={1.7} />

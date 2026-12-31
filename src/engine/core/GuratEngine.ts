@@ -123,6 +123,7 @@ import {
 import {
   exportCanvasToImage,
   exportSceneToGLB,
+  type ExtraExportMesh,
   type ImageExportOptions,
 } from '../export/SceneExporter';
 import {
@@ -143,6 +144,8 @@ import {
 } from '../measurement/MeasurementEngine';
 import {
   BUILT_IN_STENCILS,
+  applyDrawingAssist2D,
+  buildDrawingGuideSegments2D,
   buildLinearArrayOffsets,
   buildStencilWorldPolylines,
   createDefaultDrawingGuideConfig,
@@ -282,6 +285,7 @@ export interface EngineSnapshot {
   storyboardShots: StoryboardShotData[];
   audioMarkers: AudioMarkerData[];
   maskPaintLayerKey: string | null;
+  hasLastTransform: boolean;
 }
 
 export type GuratEngineEvents = {
@@ -553,6 +557,7 @@ export function createDefaultEngineSnapshot(): EngineSnapshot {
     storyboardShots: [],
     audioMarkers: [],
     maskPaintLayerKey: null,
+    hasLastTransform: false,
   };
 }
 
@@ -735,6 +740,7 @@ export class GuratEngine {
   private storyboardShots: StoryboardShotData[] = [];
   private audioMarkers: AudioMarkerData[] = [];
   private maskPaintLayerKey: string | null = null;
+  private lastTransformRecord: { mode: TransformMode; delta: Vec3 } | null = null;
   private studioRoot = new THREE.Group();
   private editingCurveStrokeId: string | null = null;
   private snapToEndpoint = false;
@@ -1303,6 +1309,7 @@ export class GuratEngine {
       storyboardShots: (this.storyboardShots ?? []).map((s) => ({ ...s })),
       audioMarkers: (this.audioMarkers ?? []).map((m) => ({ ...m })),
       maskPaintLayerKey: this.maskPaintLayerKey ?? null,
+      hasLastTransform: this.lastTransformRecord !== null,
     };
   }
 
@@ -1941,6 +1948,7 @@ export class GuratEngine {
         ? patch.vanishingPoints.map(([x, y]) => [x, y] as [number, number])
         : this.drawingGuideConfig.vanishingPoints,
     };
+    this.rebuildStudioMeshes();
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
   }
@@ -2251,7 +2259,11 @@ export class GuratEngine {
     while (this.studioRoot.children.length > 0) {
       const child = this.studioRoot.children[0];
       this.studioRoot.remove(child);
-      if (child instanceof THREE.Mesh || child instanceof THREE.Line) {
+      if (
+        child instanceof THREE.Mesh ||
+        child instanceof THREE.Line ||
+        child instanceof THREE.LineSegments
+      ) {
         child.geometry.dispose();
         const mat = child.material;
         if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
@@ -2270,8 +2282,14 @@ export class GuratEngine {
       });
       const mesh = new THREE.Mesh(built.geometry, mat);
       mesh.name = vol.id;
+      mesh.visible = this.stage.isGroupVisible(vol.groupId);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      mesh.userData.guratStudioExport = {
+        name: vol.name || vol.id,
+        groupId: vol.groupId,
+        material: { ...vol.material },
+      };
       this.studioRoot.add(mesh);
     }
 
@@ -2288,11 +2306,17 @@ export class GuratEngine {
       });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.name = inst.id;
+      mesh.visible = inst.visible && this.stage.isGroupVisible(inst.groupId);
       mesh.position.set(...inst.position);
       mesh.rotation.set(...inst.rotation);
       mesh.scale.set(...inst.scale);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      mesh.userData.guratStudioExport = {
+        name: inst.name || def.name || inst.id,
+        groupId: inst.groupId,
+        material: { ...createDefaultMaterial(), color: def.color || '#9a6b43' },
+      };
       this.studioRoot.add(mesh);
     }
 
@@ -2305,9 +2329,84 @@ export class GuratEngine {
         const geo = new THREE.BufferGeometry().setFromPoints(pts);
         const mat = new THREE.LineBasicMaterial({ color: 0x1e293b });
         const line = new THREE.Line(geo, mat);
+        line.userData.guratNonExportGuide = true;
         this.studioRoot.add(line);
       }
     }
+
+    // R2.2: Live Drawing Guide Overlay (Cartesian / Isometric / 1-3pt Perspective)
+    if (this.drawingGuideConfig?.gridVisible) {
+      const segments = buildDrawingGuideSegments2D(this.drawingGuideConfig, 8);
+      if (segments.length > 0) {
+        const positions = new Float32Array(segments.length * 6);
+        const activeCanvasId = this.canvases.getActiveCanvasId();
+        const activeCanvas = activeCanvasId ? this.canvases.getCanvas(activeCanvasId) : null;
+        for (let i = 0; i < segments.length; i++) {
+          const [[x1, y1], [x2, y2]] = segments[i];
+          const base = i * 6;
+          if (activeCanvas) {
+            positions[base] = x1;
+            positions[base + 1] = y1;
+            positions[base + 2] = 0.002;
+            positions[base + 3] = x2;
+            positions[base + 4] = y2;
+            positions[base + 5] = 0.002;
+          } else {
+            // Render on XZ ground plane when no canvas plane is active
+            positions[base] = x1;
+            positions[base + 1] = 0.003;
+            positions[base + 2] = y1;
+            positions[base + 3] = x2;
+            positions[base + 4] = 0.003;
+            positions[base + 5] = y2;
+          }
+        }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        const mat = new THREE.LineBasicMaterial({
+          color: this.drawingGuideConfig.gridColor || '#64748b',
+          transparent: true,
+          opacity: this.drawingGuideConfig.assistedDrawing ? 0.58 : 0.34,
+          depthWrite: false,
+        });
+        const guideLines = new THREE.LineSegments(geo, mat);
+        guideLines.name = 'gurat-drawing-guide-overlay';
+        guideLines.userData.guratNonExportGuide = true;
+        if (activeCanvas) {
+          guideLines.position.set(...activeCanvas.position);
+          guideLines.rotation.set(...activeCanvas.rotation);
+          guideLines.scale.set(...activeCanvas.scale);
+        }
+        this.studioRoot.add(guideLines);
+      }
+    }
+  }
+
+  private collectExportableStudioMeshes(): ExtraExportMesh[] {
+    const out: ExtraExportMesh[] = [];
+    for (const child of this.studioRoot.children) {
+      if (!(child instanceof THREE.Mesh)) continue;
+      const meta = child.userData?.guratStudioExport as
+        | { name: string; groupId: string; material: StrokeMaterialConfig }
+        | undefined;
+      if (!meta) continue;
+      out.push({
+        name: meta.name,
+        groupId: meta.groupId,
+        mesh: child,
+        material: meta.material,
+      });
+    }
+    return out;
+  }
+
+  private buildExportUnitComment(): string {
+    if (this.measurementConfig?.calibrated && this.measurementConfig.metersPerWorldUnit > 0) {
+      const unit = this.measurementConfig.displayUnit || 'm';
+      const factor = Number(this.measurementConfig.metersPerWorldUnit.toFixed(6));
+      return `Units: ${unit} (1 world unit = ${factor} m)`;
+    }
+    return 'Units: uncalibrated world units';
   }
 
   updateFillTexture(fillId: string, texture: FillTextureConfig | null): boolean {
@@ -5623,8 +5722,17 @@ export class GuratEngine {
       return;
     }
 
-    const changed = this.tools.commitTransformSession(`Transform Selected (${this.transformMode})`);
+    const committedMode = this.transformMode;
+    const committedDelta: Vec3 =
+      committedMode === 'move'
+        ? cloneVec3(this.joystickMoveAccum)
+        : committedMode === 'rotate'
+          ? cloneVec3(this.joystickRotateAccum)
+          : [this.joystickScaleAccum, this.joystickScaleAccum, this.joystickScaleAccum];
+
+    const changed = this.tools.commitTransformSession(`Transform Selected (${committedMode})`);
     if (changed) {
+      this.lastTransformRecord = { mode: committedMode, delta: committedDelta };
       this.updateSelectionOverlay();
       this.emitSnapshot();
       this.events.emit('mutated', undefined);
@@ -5796,6 +5904,7 @@ export class GuratEngine {
       this.joystickActive = false;
       const changed = this.tools.commitTransformSession(`Transform Selected (${mode})`);
       if (changed) {
+        this.lastTransformRecord = { mode, delta: cloneVec3(delta) };
         this.updateSelectionOverlay();
         this.emitSnapshot();
         this.events.emit('mutated', undefined);
@@ -5806,6 +5915,29 @@ export class GuratEngine {
         this.cancelActiveJoystickTransform();
       }
     }
+  }
+
+  /**
+   * R2.3: Duplicates the active selection (optional) and repeats the last committed Move/Rotate/Scale delta.
+   */
+  repeatLastTransform(duplicateFirst = true): boolean {
+    if (this.disposed || !this.lastTransformRecord) return false;
+    const strokeIds = this.tools.getSelection();
+    const fillIds = this.tools.getSelectedFillIds?.() ?? [];
+    if (strokeIds.length === 0 && fillIds.length === 0) return false;
+    const { mode, delta } = this.lastTransformRecord;
+    if (duplicateFirst) {
+      this.duplicateSelected();
+    }
+    this.tools.beginTransformSession();
+    this.tools.previewTransformSelected(mode, cloneVec3(delta));
+    const changed = this.tools.commitTransformSession(`Repeat Transform (${mode})`);
+    if (changed) {
+      this.updateSelectionOverlay();
+      this.emitSnapshot();
+      this.events.emit('mutated', undefined);
+    }
+    return changed;
   }
 
   copySelected(): void {
@@ -5986,6 +6118,7 @@ export class GuratEngine {
           this.gridHelper,
           this.mirrorGroup,
           this.overlaysRoot,
+          ...this.studioRoot.children.filter((c) => Boolean(c.userData?.guratNonExportGuide)),
           ...this.canvases.getOverlayObjects(),
           ...this.lights.getOverlayObjects(),
           ...(opts.transparentBackground && opts.format === 'png' ? [this.shadowPlane] : []),
@@ -6402,6 +6535,7 @@ export class GuratEngine {
 
   exportOBJPackage(fileBaseName?: string): ObjExportPackage {
     this.syncArtworkRenderStates(true);
+    this.rebuildStudioMeshes();
     try {
       const groupsWithEffectiveVisibility = this.stage.getGroups().map((group) => ({
         ...group,
@@ -6414,6 +6548,8 @@ export class GuratEngine {
         Array.from(this.fills.values()),
         (id) => this.fillMeshes.get(id),
         fileBaseName ?? this.projectName,
+        this.collectExportableStudioMeshes(),
+        this.buildExportUnitComment(),
       );
     } finally {
       this.syncArtworkRenderStates(false);
@@ -6426,6 +6562,7 @@ export class GuratEngine {
 
   async exportGLB(): Promise<ArrayBuffer> {
     this.syncArtworkRenderStates(true);
+    this.rebuildStudioMeshes();
     try {
       const groupsWithEffectiveVisibility = this.stage.getGroups().map((group) => ({
         ...group,
@@ -6437,6 +6574,7 @@ export class GuratEngine {
         (id) => this.strokeMeshes.get(id),
         Array.from(this.fills.values()),
         (id) => this.fillMeshes.get(id),
+        this.collectExportableStudioMeshes(),
       );
     } finally {
       this.syncArtworkRenderStates(false);
@@ -6584,6 +6722,7 @@ export class GuratEngine {
     this.swatchIdSeq = this.referenceSwatches.length + 1;
     this.traceModeState = null;
     this.maskPaintLayerKey = null;
+    this.lastTransformRecord = null;
     this.input?.setTraceViewLock?.(false);
     this.measurementConfig = project.measurement
       ? { ...project.measurement, referenceOrigin: cloneVec3(project.measurement.referenceOrigin) }
@@ -7119,12 +7258,21 @@ export class GuratEngine {
     if (this.activeStrokeCanvasId !== null) {
       const canvasHit = this.canvases.raycastActiveCanvas(ray);
       if (!canvasHit || canvasHit.canvasId !== this.activeStrokeCanvasId) return null;
-      const nextPos =
+      let nextPos =
         this.resolveEndpointSnap(
           canvasHit.localPos,
           this.activeStrokeCanvasId,
           this.activeStroke.id,
         ) ?? canvasHit.localPos;
+      if (this.drawingGuideConfig?.assistedDrawing && this.activeStroke.points.length > 0) {
+        const startPt = this.activeStroke.points[0].position;
+        const [ax, ay] = applyDrawingAssist2D(
+          [startPt[0], startPt[1]],
+          [nextPos[0], nextPos[1]],
+          this.drawingGuideConfig,
+        );
+        nextPos = [ax, ay, nextPos[2]];
+      }
       return { position: nextPos, normal: [0, 0, 1] };
     }
     const hit = this.guides.raycastSurface(
@@ -7135,8 +7283,17 @@ export class GuratEngine {
       this.activeStrokeStartedOnGuideId,
     );
     if (!hit) return null;
-    const nextPos =
+    let nextPos =
       this.resolveEndpointSnap(hit.position, null, this.activeStroke.id) ?? hit.position;
+    if (this.drawingGuideConfig?.assistedDrawing && this.activeStroke.points.length > 0) {
+      const startPt = this.activeStroke.points[0].position;
+      const [ax, az] = applyDrawingAssist2D(
+        [startPt[0], startPt[2]],
+        [nextPos[0], nextPos[2]],
+        this.drawingGuideConfig,
+      );
+      nextPos = [ax, nextPos[1], az];
+    }
     return { position: nextPos, normal: hit.normal };
   }
 

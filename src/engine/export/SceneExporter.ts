@@ -17,6 +17,13 @@ export interface ImageExportOptions {
   postProcess?: PostProcessingPipeline;
 }
 
+export interface ExtraExportMesh {
+  name: string;
+  groupId: string;
+  mesh: THREE.Mesh;
+  material: StrokeMaterialConfig;
+}
+
 const CUTOUT_ALPHA_TEST = 0.45;
 const JPEG_QUALITY = 0.92;
 
@@ -163,6 +170,7 @@ export async function exportSceneToGLB(
   getMesh: (id: string) => THREE.Mesh | undefined,
   fills?: FillPolygonData[],
   getFillMesh?: (id: string) => THREE.Mesh | undefined,
+  extraMeshes?: ExtraExportMesh[],
 ): Promise<ArrayBuffer> {
   const exportScene = new THREE.Scene();
   exportScene.name = 'GuratScene';
@@ -212,6 +220,34 @@ export async function exportSceneToGLB(
         fill.material,
         sourceMesh,
         groupNode,
+        tempGeometries,
+        tempMaterials,
+      );
+    }
+  }
+
+  if (extraMeshes && extraMeshes.length > 0) {
+    const knownGroupIds = new Set(groups.map((g) => g.id));
+    let studioFallbackNode: THREE.Group | null = null;
+    for (const extra of extraMeshes) {
+      if (knownGroupIds.has(extra.groupId) && !visibleGroupIds.has(extra.groupId)) continue;
+      if (!isObjectEffectivelyVisible(extra.mesh)) continue;
+      if (!hasExportableGeometry(extra.mesh.geometry)) continue;
+
+      let targetNode = groupNodes.get(extra.groupId);
+      if (!targetNode) {
+        if (!studioFallbackNode) {
+          studioFallbackNode = new THREE.Group();
+          studioFallbackNode.name = 'StudioObjects';
+          exportScene.add(studioFallbackNode);
+        }
+        targetNode = studioFallbackNode;
+      }
+      appendExportMesh(
+        extra.name,
+        extra.material,
+        extra.mesh,
+        targetNode,
         tempGeometries,
         tempMaterials,
       );

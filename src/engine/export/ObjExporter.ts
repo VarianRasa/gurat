@@ -5,6 +5,7 @@ import type {
   StrokeData,
   StrokeMaterialConfig,
 } from '../core/types';
+import type { ExtraExportMesh } from './SceneExporter';
 
 export interface ObjExportPackage {
   obj: string;
@@ -162,6 +163,8 @@ export function exportSceneToOBJPackage(
   fills?: FillPolygonData[],
   getFillMesh?: (id: string) => THREE.Mesh | undefined,
   fileBaseName = 'gurat_sketch',
+  extraMeshes?: ExtraExportMesh[],
+  unitComment?: string,
 ): ObjExportPackage {
   const safeBase = sanitizeObjFileBase(fileBaseName);
   const objFileName = `${safeBase}.obj`;
@@ -202,6 +205,26 @@ export function exportSceneToOBJPackage(
     }
   }
 
+  const extraFallbackList: Array<{ name: string; mesh: THREE.Mesh; material: StrokeMaterialConfig }> = [];
+  if (extraMeshes && extraMeshes.length > 0) {
+    const knownGroupIds = new Set(groups.map((g) => g.id));
+    for (const extra of extraMeshes) {
+      if (knownGroupIds.has(extra.groupId) && !visibleGroupIds.has(extra.groupId)) continue;
+      if (!isObjectEffectivelyVisible(extra.mesh)) continue;
+      if (!hasExportableGeometry(extra.mesh.geometry)) continue;
+      if (visibleGroupIds.has(extra.groupId)) {
+        let list = meshesByGroup.get(extra.groupId);
+        if (!list) {
+          list = [];
+          meshesByGroup.set(extra.groupId, list);
+        }
+        list.push({ name: extra.name, mesh: extra.mesh, material: extra.material });
+      } else {
+        extraFallbackList.push({ name: extra.name, mesh: extra.mesh, material: extra.material });
+      }
+    }
+  }
+
   const mtlByKey = new Map<string, MtlEntry>();
   const mtlList: MtlEntry[] = [];
 
@@ -230,7 +253,18 @@ export function exportSceneToOBJPackage(
   const normalMatrix = new THREE.Matrix3();
   let activeMaterialName: string | null = null;
 
-  for (const group of visibleGroups) {
+  const exportGroups =
+    extraFallbackList.length > 0
+      ? [
+          ...visibleGroups,
+          { id: '__studio_objects__', name: 'StudioObjects', visible: true } as GroupData,
+        ]
+      : visibleGroups;
+  if (extraFallbackList.length > 0) {
+    meshesByGroup.set('__studio_objects__', extraFallbackList);
+  }
+
+  for (const group of exportGroups) {
     const entries = meshesByGroup.get(group.id);
     if (!entries || entries.length === 0) continue;
 
@@ -318,6 +352,9 @@ export function exportSceneToOBJPackage(
   }
 
   const headerLines = ['# Gurat Wavefront OBJ Export'];
+  if (unitComment && unitComment.trim().length > 0) {
+    headerLines.push(`# ${unitComment.trim().replace(/[\r\n]+/g, ' ')}`);
+  }
   if (mtlList.length > 0) {
     headerLines.push(`mtllib ${mtlFileName}`);
   }
@@ -338,6 +375,8 @@ export function exportSceneToOBJ(
   fills?: FillPolygonData[],
   getFillMesh?: (id: string) => THREE.Mesh | undefined,
   fileBaseName = 'gurat_sketch',
+  extraMeshes?: ExtraExportMesh[],
+  unitComment?: string,
 ): string {
   return exportSceneToOBJPackage(
     strokes,
@@ -346,5 +385,7 @@ export function exportSceneToOBJ(
     fills,
     getFillMesh,
     fileBaseName,
+    extraMeshes,
+    unitComment,
   ).obj;
 }
