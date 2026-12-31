@@ -13,7 +13,10 @@ import {
   fetchMe,
   formatAuthErrorMessage,
 } from './services/communityApi';
-import { deserializeBrushFile } from './storage/BrushSerializer';
+import {
+  importExternalBrushFile,
+  type ExternalImportResult,
+} from './storage/ExternalBrushImporter';
 import { ProjectStore, type ProjectSummary } from './storage/ProjectStore';
 import { useGuratStore } from './ui/store/useGuratStore';
 import { ViewportCanvas } from './ui/components/ViewportCanvas';
@@ -35,6 +38,7 @@ import {
   createCustomBrushId,
   downloadBrushFile,
 } from './ui/components/CustomBrushModal';
+import { ExternalBrushImportModal } from './ui/components/ExternalBrushImportModal';
 import { AuthModal } from './ui/components/AuthModal';
 import { CommunityHubModal } from './ui/components/CommunityHubModal';
 import { PublishCommunityModal } from './ui/components/PublishCommunityModal';
@@ -141,6 +145,12 @@ export default function App() {
   const [exportError, setExportError] = useState<string | null>(null);
   const [isRecordingVideo, setIsRecordingVideo] = useState(false);
   const [videoProgress, setVideoProgress] = useState<number | null>(null);
+  const [pendingExternalImport, setPendingExternalImport] = useState<{
+    fileName: string;
+    result: Extract<ExternalImportResult, { ok: true }>;
+  } | null>(null);
+  const [isSavingExternalImport, setIsSavingExternalImport] = useState(false);
+  const [externalImportError, setExternalImportError] = useState<string | null>(null);
 
   const projectStoreRef = useRef<ProjectStore | null>(null);
   const hydratedRef = useRef(false);
@@ -975,46 +985,87 @@ export default function App() {
     }
   }, []);
 
+  const handleCloseExternalImport = useCallback(() => {
+    if (isSavingExternalImport) return;
+    setPendingExternalImport(null);
+    setExternalImportError(null);
+  }, [isSavingExternalImport]);
+
+  const handleConfirmExternalImport = useCallback(
+    async (brushes: CustomBrushDefinition[]) => {
+      if (brushes.length === 0) return;
+      const sourceFileName = pendingExternalImport?.fileName ?? 'file';
+      setIsSavingExternalImport(true);
+      setExternalImportError(null);
+      try {
+        const store = projectStoreRef.current;
+        let saved: CustomBrushDefinition[] = brushes;
+        if (store && storageAvailableRef.current) {
+          saved = await store.saveCustomBrushes(brushes);
+        }
+        for (const brush of saved) {
+          brushRegistry.upsertUserBrush(brush);
+        }
+        engine?.refreshBrushes();
+        if (saved[0]) {
+          engine?.setBrush(saved[0].id);
+        }
+        setPendingExternalImport(null);
+        setOpenPopover('brush');
+        const label = saved.length === 1 ? 'brush' : 'brushes';
+        useGuratStore
+          .getState()
+          .showToast(`Imported ${saved.length} ${label} from ${sourceFileName}`);
+      } catch (err) {
+        setExternalImportError(
+          err instanceof Error ? err.message : 'Failed to save imported brushes.',
+        );
+      } finally {
+        setIsSavingExternalImport(false);
+      }
+    },
+    [engine, pendingExternalImport, setOpenPopover],
+  );
+
   const handleImportCustomBrushFile = useCallback(
     async (file: File): Promise<ImportBrushResult> => {
-      let text: string;
-      try {
-        text = await file.text();
-      } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : 'Unable to read brush file.',
-        };
-      }
-      const parsed = deserializeBrushFile(text);
+      const parsed = await importExternalBrushFile(file);
       if (!parsed.ok) {
         return parsed;
       }
-      const imported: CustomBrushDefinition = {
-        ...parsed.brush,
-        id: brushRegistry.hasBuiltIn(parsed.brush.id)
-          ? createCustomBrushId(parsed.brush.name)
-          : parsed.brush.id,
-        isBuiltIn: false,
-      };
-      const store = projectStoreRef.current;
-      if (store && storageAvailableRef.current) {
-        try {
-          await store.saveCustomBrush(imported);
-        } catch (err) {
-          return {
-            ok: false,
-            error: err instanceof Error ? err.message : 'Failed to persist imported brush.',
-          };
+      if (parsed.format === 'guratbrush' && parsed.candidates.length === 1) {
+        const candidate = parsed.candidates[0];
+        const imported: CustomBrushDefinition = {
+          ...candidate.baseDefinition,
+          id: brushRegistry.hasBuiltIn(candidate.baseDefinition.id)
+            ? createCustomBrushId(candidate.baseDefinition.name)
+            : candidate.baseDefinition.id,
+          isBuiltIn: false,
+        };
+        const store = projectStoreRef.current;
+        if (store && storageAvailableRef.current) {
+          try {
+            await store.saveCustomBrush(imported);
+          } catch (err) {
+            return {
+              ok: false,
+              error: err instanceof Error ? err.message : 'Failed to persist imported brush.',
+            };
+          }
         }
+        brushRegistry.upsertUserBrush(imported);
+        engine?.setBrush(imported.id);
+        engine?.refreshBrushes();
+        useGuratStore.getState().showToast(`Imported custom brush: ${imported.name}`);
+        return { ok: true, brush: imported };
       }
-      brushRegistry.upsertUserBrush(imported);
-      engine?.setBrush(imported.id);
-      engine?.refreshBrushes();
-      useGuratStore.getState().showToast(`Imported custom brush: ${imported.name}`);
-      return { ok: true, brush: imported };
+
+      setExternalImportError(null);
+      setPendingExternalImport({ fileName: file.name, result: parsed });
+      setOpenPopover('none');
+      return { ok: true, pendingBatch: true };
     },
-    [engine],
+    [engine, setOpenPopover],
   );
 
   // Global keyboard shortcuts
@@ -1023,6 +1074,10 @@ export default function App() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (pendingExternalImport) {
+          handleCloseExternalImport();
+          return;
+        }
         if (authModalOpen) {
           closeAuthModal();
           return;
@@ -1063,6 +1118,7 @@ export default function App() {
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key === ',' && !e.shiftKey && !e.altKey) {
         if (
+          !pendingExternalImport &&
           !exportOpen &&
           !galleryOpen &&
           !customBrushModalOpen &&
@@ -1077,6 +1133,7 @@ export default function App() {
       }
 
       if (
+        pendingExternalImport ||
         exportOpen ||
         galleryOpen ||
         settingsOpen ||
@@ -1197,6 +1254,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     engine,
+    pendingExternalImport,
     authModalOpen,
     publishModalOpen,
     communityOpen,
@@ -1204,6 +1262,7 @@ export default function App() {
     exportOpen,
     galleryOpen,
     settingsOpen,
+    handleCloseExternalImport,
     closeAuthModal,
     closePublishModal,
     closeCommunity,
@@ -1312,6 +1371,19 @@ export default function App() {
         }}
         onDeleteBrush={handleDeleteCustomBrush}
         onPublishBrush={handlePublishBrushFromStudio}
+      />
+
+      <ExternalBrushImportModal
+        open={pendingExternalImport !== null}
+        fileName={pendingExternalImport?.fileName ?? ''}
+        format={pendingExternalImport?.result.format ?? 'guratbrush'}
+        candidates={pendingExternalImport?.result.candidates ?? []}
+        warnings={pendingExternalImport?.result.warnings ?? []}
+        truncatedCount={pendingExternalImport?.result.truncatedCount ?? 0}
+        isSaving={isSavingExternalImport}
+        error={externalImportError}
+        onClose={handleCloseExternalImport}
+        onConfirmImport={handleConfirmExternalImport}
       />
 
       <CommunityHubModal

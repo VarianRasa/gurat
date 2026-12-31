@@ -24,7 +24,10 @@ import {
   type CustomBrushDefinition,
 } from '../../engine/brushes/BrushPresets';
 import { brushRegistry } from '../../engine/brushes/BrushRegistry';
-import { deserializeBrushFile } from '../../storage/BrushSerializer';
+import {
+  importExternalBrushFile,
+  type ExternalImportResult,
+} from '../../storage/ExternalBrushImporter';
 import { useGuratStore } from '../store/useGuratStore';
 import { BrushPackIcon } from './BrushPackIcons';
 import {
@@ -32,9 +35,11 @@ import {
   downloadBrushFile,
   getBrushGeometryTag,
 } from './CustomBrushModal';
+import { ExternalBrushImportModal } from './ExternalBrushImportModal';
 
 export type ImportBrushResult =
   | { ok: true; brush: CustomBrushDefinition }
+  | { ok: true; pendingBatch: true }
   | { ok: false; error: string };
 
 export interface BrushLibraryPopoverProps {
@@ -509,6 +514,10 @@ export function BrushLibraryPopover({
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
   const [importError, setImportError] = useState<string | null>(null);
+  const [pendingStandaloneImport, setPendingStandaloneImport] = useState<{
+    fileName: string;
+    result: Extract<ExternalImportResult, { ok: true }>;
+  } | null>(null);
   const [registryVersion, setRegistryVersion] = useState(0);
 
   useEffect(() => {
@@ -532,12 +541,13 @@ export function BrushLibraryPopover({
       setSearchQuery('');
       setVisibleLimit(PAGE_SIZE);
       setImportError(null);
+      setPendingStandaloneImport(null);
     }
     wasOpenRef.current = isOpen;
   }, [openPopover, snapshot.brushId]);
 
   useEffect(() => {
-    if (openPopover !== 'brush') return;
+    if (openPopover !== 'brush' || pendingStandaloneImport !== null) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -550,7 +560,7 @@ export function BrushLibraryPopover({
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [openPopover, setOpenPopover]);
+  }, [openPopover, pendingStandaloneImport, setOpenPopover]);
 
   const userBrushes = useMemo<CustomBrushDefinition[]>(() => {
     const regBrushes = brushRegistry.getUserBrushes();
@@ -806,6 +816,9 @@ export function BrushLibraryPopover({
           setImportError(result.error);
           return;
         }
+        if ('pendingBatch' in result && result.pendingBatch) {
+          return;
+        }
         setSearchQuery('');
         setPackId(null);
         setBuilderFilter('all');
@@ -814,31 +827,56 @@ export function BrushLibraryPopover({
         return;
       }
 
-      const text = await file.text();
-      const parsed = deserializeBrushFile(text);
+      const parsed = await importExternalBrushFile(file);
       if (!parsed.ok) {
         setImportError(parsed.error);
         return;
       }
-      const nextBrush: CustomBrushDefinition = {
-        ...parsed.brush,
-        id: brushRegistry.hasBuiltIn(parsed.brush.id)
-          ? createCustomBrushId(parsed.brush.name)
-          : parsed.brush.id,
-        isBuiltIn: false,
-      };
-      brushRegistry.upsertUserBrush(nextBrush);
-      engine?.refreshBrushes();
-      engine?.setBrush(nextBrush.id);
-      setSearchQuery('');
-      setPackId(null);
-      setBuilderFilter('all');
-      setViewMode('custom');
-      setVisibleLimit(PAGE_SIZE);
-      showToast(`Imported custom brush: ${nextBrush.name}`);
+      if (parsed.format === 'guratbrush' && parsed.candidates.length === 1) {
+        const candidate = parsed.candidates[0];
+        const nextBrush: CustomBrushDefinition = {
+          ...candidate.baseDefinition,
+          id: brushRegistry.hasBuiltIn(candidate.baseDefinition.id)
+            ? createCustomBrushId(candidate.baseDefinition.name)
+            : candidate.baseDefinition.id,
+          isBuiltIn: false,
+        };
+        brushRegistry.upsertUserBrush(nextBrush);
+        engine?.refreshBrushes();
+        engine?.setBrush(nextBrush.id);
+        setSearchQuery('');
+        setPackId(null);
+        setBuilderFilter('all');
+        setViewMode('custom');
+        setVisibleLimit(PAGE_SIZE);
+        showToast(`Imported custom brush: ${nextBrush.name}`);
+        return;
+      }
+
+      setPendingStandaloneImport({ fileName: file.name, result: parsed });
     } catch (err) {
-      setImportError(err instanceof Error ? err.message : 'Failed to import .guratbrush file.');
+      setImportError(err instanceof Error ? err.message : 'Failed to import brush file.');
     }
+  };
+
+  const handleConfirmStandaloneImport = (brushes: CustomBrushDefinition[]) => {
+    if (brushes.length === 0) return;
+    const sourceFileName = pendingStandaloneImport?.fileName ?? 'file';
+    for (const brush of brushes) {
+      brushRegistry.upsertUserBrush(brush);
+    }
+    engine?.refreshBrushes();
+    if (brushes[0]) {
+      engine?.setBrush(brushes[0].id);
+    }
+    setPendingStandaloneImport(null);
+    setSearchQuery('');
+    setPackId(null);
+    setBuilderFilter('all');
+    setViewMode('custom');
+    setVisibleLimit(PAGE_SIZE);
+    const label = brushes.length === 1 ? 'brush' : 'brushes';
+    showToast(`Imported ${brushes.length} ${label} from ${sourceFileName}`);
   };
 
   const handleExportBrush = (brush: CustomBrushDefinition) => {
@@ -890,7 +928,7 @@ export function BrushLibraryPopover({
       : viewMode === 'recent'
         ? 'Brushes you select will appear here for fast switching.'
         : viewMode === 'custom'
-          ? 'Create a custom brush or import a .guratbrush file.'
+          ? 'Create a custom brush or import .guratbrush, .brush, .abr, .gbr, or .myb files.'
           : 'Try switching pack or builder filter back to All.';
 
   const renderBrushCard = (preset: BrushPreset, includePackBadge: boolean) => {
@@ -1058,6 +1096,7 @@ export function BrushLibraryPopover({
   };
 
   return (
+    <>
     <section
       ref={popoverRef}
       aria-label="Brush Library"
@@ -1131,7 +1170,7 @@ export function BrushLibraryPopover({
             <input
               ref={importInputRef}
               type="file"
-              accept=".guratbrush,.json"
+              accept=".guratbrush,.json,.myb,.gbr,.abr,.brush,.brushset"
               aria-label="Import brush file"
               onChange={(e) => {
                 void handleImportChange(e);
@@ -1141,6 +1180,7 @@ export function BrushLibraryPopover({
             <button
               type="button"
               onClick={() => importInputRef.current?.click()}
+              title="Import .guratbrush, Procreate (.brush/.brushset), Photoshop (.abr), GIMP (.gbr), or MyPaint (.myb)"
               className="studio-chip gap-1.5 whitespace-nowrap px-3 text-[11.5px]"
             >
               <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
@@ -1455,5 +1495,17 @@ export function BrushLibraryPopover({
         </div>
       </div>
     </section>
+
+    <ExternalBrushImportModal
+      open={pendingStandaloneImport !== null}
+      fileName={pendingStandaloneImport?.fileName ?? ''}
+      format={pendingStandaloneImport?.result.format ?? 'guratbrush'}
+      candidates={pendingStandaloneImport?.result.candidates ?? []}
+      warnings={pendingStandaloneImport?.result.warnings ?? []}
+      truncatedCount={pendingStandaloneImport?.result.truncatedCount ?? 0}
+      onClose={() => setPendingStandaloneImport(null)}
+      onConfirmImport={handleConfirmStandaloneImport}
+    />
+    </>
   );
 }
