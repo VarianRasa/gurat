@@ -4,6 +4,7 @@ import type { GuratEngine } from '../core/GuratEngine';
 type Point = [number, number];
 type Bounds = { id: string; x: number; y: number; width: number; height: number };
 export interface ComicPanel extends Bounds {
+  source?: import('./SceneVariation').PanelSource;
   kind: 'Panel';
   frame: number;
   camera: CameraState;

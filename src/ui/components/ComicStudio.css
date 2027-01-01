@@ -15,6 +15,53 @@
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
 }
+.comic-studio .panel-stage,
+.comic-studio .panel-host {
+  position: absolute;
+  inset: 0;
+  background: var(--studio-canvas);
+}
+.comic-studio .panel-stage {
+  z-index: 4;
+}
+.comic-studio .panel-stage[hidden] {
+  display: block;
+  visibility: hidden;
+  pointer-events: none;
+}
+.comic-studio .panel-actions,
+.comic-studio .panel-tools {
+  position: absolute;
+  background: var(--studio-canvas);
+  inset-inline: 0;
+}
+.comic-studio .panel-tools {
+  bottom: 0;
+  padding: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  max-height: 38%;
+  overflow: auto;
+}
+.comic-studio .panel-tools section {
+  margin: 0;
+}
+.comic-studio .panel-tools label {
+  display: flex;
+  align-items: center;
+}
+.comic-studio .panel-tools input[type='color'] {
+  padding: 2px;
+  width: 36px;
+}
+.comic-studio .panel-stage [role='alert'] {
+  position: absolute;
+  top: 20%;
+  padding: 12px;
+  background: var(--studio-danger-bg);
+}
 .comic-studio header,
 .comic-studio section {
   display: flex;

@@ -13246,6 +13246,16 @@ export class GuratEngine {
     this.postProcessing.resize(width, height, this.renderer.getPixelRatio());
   }
 
+  setPanelPreviewIdle(idle: boolean): void {
+    if (this.disposed) return;
+    if (idle && this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    } else if (!idle && this.rafId === null) {
+      this.startLoop();
+    }
+  }
+
   private startLoop(): void {
     this.lastFrameTimeMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const tick = (nowMs: number): void => {

@@ -1,4 +1,5 @@
 import type { ComicDocument, Item } from '../engine/comic/ComicDocument';
+import { validPanelSource } from '../engine/comic/SceneVariation';
 
 function mapImages(book: ComicDocument, convert: (s: string) => string): ComicDocument {
   return {
@@ -66,6 +67,7 @@ export function unpackComic(raw: unknown): ComicDocument {
           item.height > 0,
       );
       if (item.kind === 'Panel') {
+        if (item.source !== undefined) check(validPanelSource(item.source));
         check(typeof item.frozen === 'boolean' && typeof item.missing === 'boolean');
         check(Number.isSafeInteger(item.frame) && item.frame >= 0);
         check(item.projection === 'perspective' || item.projection === 'orthographic');

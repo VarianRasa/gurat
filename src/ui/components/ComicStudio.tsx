@@ -16,6 +16,8 @@ import {
   type Decoration,
 } from '../../engine/comic/ComicDocument';
 import './ComicStudio.css';
+import { PanelSession, panelScene } from '../../engine/comic/PanelSession';
+import { PanelTools } from './PanelTools';
 
 function Artwork({ item }: { item: Item }) {
   const { width: w, height: h } = item;
@@ -112,8 +114,42 @@ export function ComicStudio({ engine, onClose }: { engine: GuratEngine; onClose:
   const saves = useRef(Promise.resolve());
   const page = book.pages[index] ?? book.pages[0];
   const active = page.items.find((item) => item.id === selected);
-  const paint = (panel: ComicPanel, freeze = false) =>
-    renderPanel(engine, panel, view, snapshot.animation.frameCount, freeze);
+  const host = useRef<HTMLDivElement>(null);
+  const renderer = useRef<PanelSession | null>(null);
+  const [editing, setEditing] = useState<{ independent: boolean; finish: () => ComicPanel } | null>(
+    null,
+  );
+  useEffect(() => {
+    renderer.current?.editor.setPanelPreviewIdle(!editing);
+  }, [editing]);
+  function session() {
+    return (renderer.current ??= new PanelSession(host.current!));
+  }
+  function paint(panel: ComicPanel, freeze = false): ComicPanel {
+    if (!panel.source || panel.frozen)
+      return renderPanel(engine, panel, view, snapshot.animation.frameCount, freeze);
+    try {
+      const stage = session();
+      stage.load(panelScene(engine.serializeProject(), panel.source), panel);
+      return stage.preview(panel, freeze);
+    } catch {
+      return { ...panel, missing: true };
+    }
+  }
+  function editPose(panel: ComicPanel, independent: boolean) {
+    if (engine.getSnapshot().readOnlyViewerMode) return;
+    try {
+      report('');
+      const finish = session().start(
+        engine.serializeProject(),
+        panel,
+        independent ? 'independent' : 'linked',
+      );
+      setEditing({ independent, finish });
+    } catch {
+      report('Could not open this panel. Check its frame and source.');
+    }
+  }
   useEffect(() => {
     const el = dialog.current!;
     el.showModal();
@@ -133,6 +169,8 @@ export function ComicStudio({ engine, onClose }: { engine: GuratEngine; onClose:
       });
     return () => {
       closed = true;
+      renderer.current?.dispose();
+      renderer.current = null;
       el.close();
     };
   }, [engine, id]);
@@ -287,6 +325,10 @@ export function ComicStudio({ engine, onClose }: { engine: GuratEngine; onClose:
   }
   function openView(item: ComicPanel) {
     if (item.missing) return;
+    if (item.source) {
+      editPose(item, item.source.kind === 'independent');
+      return;
+    }
     engine.setCurrentFrame(item.frame);
     engine.followRemoteCamera(item.camera, item.projection);
     onClose();
@@ -327,11 +369,34 @@ export function ComicStudio({ engine, onClose }: { engine: GuratEngine; onClose:
       aria-label="Comic Studio"
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        if (editing) setEditing(null);
+        else onClose();
       }}
       onKeyDown={(e) => e.stopPropagation()}
     >
-      <header>
+      <div className="panel-stage" hidden={!editing}>
+        <div className="panel-host" ref={host} />
+        {editing && renderer.current && (
+          <>
+            <PanelTools
+              engine={renderer.current.editor}
+              independent={editing.independent}
+              cancel={() => setEditing(null)}
+              apply={() => {
+                try {
+                  if (engine.getSnapshot().readOnlyViewerMode) throw Error('Read only');
+                  update(editing.finish());
+                  setEditing(null);
+                } catch {
+                  report('Could not save these changes. Try a smaller panel or check edit access.');
+                }
+              }}
+            />
+            {error && <p role="alert">{error}</p>}
+          </>
+        )}
+      </div>
+      <header inert={!!editing}>
         <strong>Comic</strong>
         <span role="status">{status}</span>
         {status === 'Unsaved' && <button onClick={() => commit(book, false)}>Save again</button>}
@@ -347,7 +412,7 @@ export function ComicStudio({ engine, onClose }: { engine: GuratEngine; onClose:
         </button>
         <button onClick={onClose}>Back to drawing</button>
       </header>
-      <article>
+      <article inert={!!editing}>
         <figure>
           <svg
             aria-label="Comic page"
@@ -597,8 +662,39 @@ export function ComicStudio({ engine, onClose }: { engine: GuratEngine; onClose:
                         snapshot.animation.frameCount,
                       )}
                       <button disabled={active.missing} onClick={() => openView(active)}>
-                        Open view
+                        {active.source?.kind === 'independent'
+                          ? 'Edit independent scene'
+                          : active.source
+                            ? 'Edit variation'
+                            : 'Open view'}
                       </button>
+                      {!active.frozen && !active.missing && (
+                        <>
+                          {!active.source && (
+                            <button onClick={() => editPose(active, false)}>
+                              Create variation
+                            </button>
+                          )}
+                          {active.source?.kind !== 'independent' && (
+                            <button onClick={() => editPose(active, true)}>Make independent</button>
+                          )}
+                        </>
+                      )}
+                      {(active.source || active.missing) && (
+                        <button
+                          onClick={() =>
+                            refresh({
+                              ...active,
+                              source: undefined,
+                              frame: view.frame,
+                              camera: view.camera,
+                              projection: view.projection,
+                            })
+                          }
+                        >
+                          Relink to current view
+                        </button>
+                      )}
                       <button
                         onClick={() =>
                           active.missing
