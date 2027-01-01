@@ -2374,6 +2374,11 @@ export default function App() {
           return;
         }
         const activeSnap = engine.getSnapshot();
+        if (activeSnap.penNodeCount) {
+          e.preventDefault();
+          engine.cancelPenPath();
+          return;
+        }
         if (activeSnap.assetPlacementState?.active) {
           e.preventDefault();
           e.stopImmediatePropagation();
@@ -2437,6 +2442,17 @@ export default function App() {
 
       const key = e.key.toLowerCase();
       const snap = engine.getSnapshot();
+
+      if (snap.penNodeCount && !mod && !studioHubOpen) {
+        if (key === 'enter') {
+          e.preventDefault();
+          engine.finishPenPath(e.shiftKey);
+        } else if (key === 'backspace') {
+          e.preventDefault();
+          engine.undo();
+        }
+        return;
+      }
 
       if (mod) {
         if (key === 'z' && !e.altKey) {
@@ -2513,6 +2529,12 @@ export default function App() {
       }
 
       if (snap.activeStudio && snap.activeStudio !== 'draw' && !mod && !e.altKey) {
+        if (snap.activeStudio === 'vector' && key === 'a' && snap.selectedStrokeIds.length === 1) {
+          e.preventDefault();
+          if (snap.activeTool !== 'select') engine.setTool('select');
+          engine.setCurveEditMode(!snap.editingCurveStrokeId);
+          return;
+        }
         const tool = studioShortcut(snap.activeStudio, key);
         if (tool) {
           e.preventDefault();
@@ -2724,7 +2746,7 @@ export default function App() {
           engine?.cancelAssetPlacement();
         }}
       />
-      <BottomContextDock />
+      {!(snapshot.activeStudio === 'vector' && snapshot.editingCurveStrokeId) && <BottomContextDock />}
       <BookmarksBar />
       <TimelineBar
         onOpenExport={() => {

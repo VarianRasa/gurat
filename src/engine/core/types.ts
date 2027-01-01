@@ -720,6 +720,7 @@ export interface CameraState {
 }
 
 export type ToolId =
+  | 'pen'
   | 'draw'
   | 'shape'
   | 'fill'

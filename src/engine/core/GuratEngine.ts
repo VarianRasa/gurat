@@ -1,5 +1,6 @@
 import { StudioController, type StudioId } from './StudioController';
-import { pencilPath, recoverPath, samplePath } from '../vector/VectorPath';
+import { PenDraft } from '../vector/PenDraft';
+import { pencilPath, recoverPath, samplePath, type VectorNode } from '../vector/VectorPath';
 import * as THREE from 'three';
 import {
   TransformControls,
@@ -260,6 +261,7 @@ export interface EngineSnapshot {
   projectName: string;
   activeTool: ToolId;
   activeStudio?: StudioId;
+  penNodeCount?: number;
   shapeKind: ShapeKind;
   brushId: string;
   brushDimensionMode: BrushDimensionMode;
@@ -788,6 +790,10 @@ export class GuratEngine {
   private readonly snapIndicatorMat: THREE.MeshBasicMaterial;
   private readonly snapIndicatorMesh: THREE.Mesh;
   private readonly curveHandlesGroup = new THREE.Group();
+  private readonly tangentLines = new THREE.LineSegments(
+    new THREE.BufferGeometry(),
+    new THREE.LineBasicMaterial({ color: 0x2563eb, depthTest: false, depthWrite: false }),
+  );
   private readonly curveHandleGeo: THREE.SphereGeometry;
   private readonly curveHandleMat: THREE.MeshBasicMaterial;
   private readonly curveHandleActiveMat: THREE.MeshBasicMaterial;
@@ -890,6 +896,7 @@ export class GuratEngine {
     strokeId: string;
     handleIndex: number;
     handleMeshIndex: number;
+    control?: 'incoming' | 'outgoing';
     beforeStroke: StrokeData;
     startWorld: THREE.Vector3;
     planeNormal: THREE.Vector3;
@@ -900,8 +907,14 @@ export class GuratEngine {
   private fillIdSeq = 1;
   private suppressActiveDrawUntilEnd = false;
   private studioSample: DrawPointerSample | null = null;
+  private penDraft: PenDraft | null = null;
+  private penDragStart: DrawPointerSample | null = null;
   private readonly studio = new StudioController(
     () => {
+      if (this.penDraft) {
+        this.emitToast('Finish or cancel the open path first.');
+        return false;
+      }
       if (this.assetPlacement?.getState().active || this.volumePushPull?.getState().active ||
           (this.canvasMeasure && this.canvasMeasure.getState().mode !== 'none')) {
         this.emitToast('Finish the current operation or press Escape first.');
@@ -1333,18 +1346,19 @@ export class GuratEngine {
         }
       },
       onQuickUndo: () => {
-        if (this.history.canUndo()) {
+        if (this.penDraft || this.history.canUndo()) {
           this.undo();
           this.emitToast('Undo');
         }
       },
       onQuickRedo: () => {
-        if (this.history.canRedo()) {
+        if (!this.penDraft && this.history.canRedo()) {
           this.redo();
           this.emitToast('Redo');
         }
       },
       onTouchEyedropper: (clientX, clientY) => {
+        if (this.penDraft) return;
         this.cancelTransientDrawings();
         this.pickColorAt(clientX, clientY);
       },
@@ -1385,6 +1399,7 @@ export class GuratEngine {
       projectName: this.projectName,
       activeTool: this.tools.getTool(),
       activeStudio: this.studio?.active ?? 'draw',
+      penNodeCount: this.penDraft?.count ?? 0,
       shapeKind: this.tools.getShapeKind(),
       brushId: this.brushId,
       brushDimensionMode: this.brushDimensionMode,
@@ -1456,8 +1471,8 @@ export class GuratEngine {
       adaptiveInputSettings: {
         ...(this.adaptiveInputSettings ?? createDefaultAdaptiveInputSettings()),
       },
-      canUndo: this.history.canUndo(),
-      canRedo: this.history.canRedo(),
+      canUndo: !!this.penDraft || this.history.canUndo(),
+      canRedo: !this.penDraft && this.history.canRedo(),
       strokeCount: this.strokes.size,
       fillCount: this.fills.size,
       customBrushes: brushRegistry.getUserBrushes(),
@@ -1895,6 +1910,10 @@ export class GuratEngine {
   }
 
   setTool(tool: ToolId): void {
+    if (this.penDraft) {
+      this.emitToast('Finish or cancel the open path first.');
+      return;
+    }
     this.studio?.remember(tool);
     const prevTool = this.tools.getTool();
     if (tool === 'eyedropper' && prevTool !== 'eyedropper') {
@@ -7200,6 +7219,12 @@ export class GuratEngine {
 
   undo(): void {
     if (this.guardViewerMode()) return;
+    if (this.penDraft) {
+      this.penDraft.undo();
+      if (!this.penDraft.count) this.cancelPenPath();
+      else this.previewPenPath();
+      return;
+    }
     this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
     this.finalizeLiquifySession(true);
@@ -7215,6 +7240,7 @@ export class GuratEngine {
   }
 
   redo(): void {
+    if (this.penDraft) return;
     if (this.guardViewerMode()) return;
     this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
@@ -8363,6 +8389,8 @@ export class GuratEngine {
     this.snapIndicatorMat?.dispose();
     this.clearCurveHandlesOverlay();
     this.curveHandleGeo?.dispose();
+    this.tangentLines?.geometry.dispose();
+    this.tangentLines?.material.dispose();
     this.curveHandleMat?.dispose();
     this.curveHandleActiveMat?.dispose();
     this.curveDragState = null;
@@ -8469,6 +8497,8 @@ export class GuratEngine {
     const tool = this.tools.getTool();
     if (tool === 'draw') {
       this.beginStrokeDraw(sample);
+    } else if (tool === 'pen') {
+      this.beginPenNode(sample);
     } else if (tool === 'shape') {
       this.beginShapeDraw(sample);
     } else if (tool === 'fill') {
@@ -8520,6 +8550,8 @@ export class GuratEngine {
     const tool = this.tools.getTool();
     if (tool === 'draw') {
       this.moveStrokeDraw(sample);
+    } else if (tool === 'pen') {
+      this.dragPenNode(sample);
     } else if (tool === 'shape') {
       this.moveShapeDraw(sample);
     } else if (tool === 'fill') {
@@ -8563,6 +8595,8 @@ export class GuratEngine {
     const tool = this.tools.getTool();
     if (tool === 'draw') {
       this.endStrokeDraw(sample);
+    } else if (tool === 'pen') {
+      this.penDragStart = null;
     } else if (tool === 'shape') {
       this.endShapeDraw(sample);
     } else if (tool === 'fill') {
@@ -8660,6 +8694,93 @@ export class GuratEngine {
       this.emitCollabScenePatch();
       this.events.emit('mutated', undefined);
     }
+  }
+
+  private beginPenNode(sample: DrawPointerSample): void {
+    this.penDragStart = null;
+    if (!this.penDraft) {
+      this.beginStrokeDraw(sample);
+      if (!this.activeStroke) return;
+      this.penDraft = new PenDraft();
+      this.penDraft.append(this.activeStroke.points[0]);
+    } else {
+      if (!this.penTargetEditable()) return;
+      const hit = this.projectActiveStrokeScreenPoint(sample.clientX, sample.clientY);
+      if (!hit) return;
+      const adaptive = this.computeAdaptiveSample(sample, null);
+      this.penDraft.append({ ...hit, pressure: adaptive.pressure, tilt: adaptive.tilt, t: 0 });
+    }
+    this.penDragStart = sample;
+    this.previewPenPath();
+  }
+
+  private penTargetEditable(): boolean {
+    const stroke = this.activeStroke;
+    if (!stroke) return false;
+    const editable = this.canvases.evaluateEffectiveRenderState({
+      groupId: stroke.groupId,
+      canvasId: stroke.canvasId ?? null,
+      canvasLayerId: stroke.canvasLayerId ?? null,
+      stage: this.stage,
+      contextFadeEnabled: false,
+    }).editable;
+    if (!editable || !this.stage.isGroupEditable(stroke.groupId) ||
+        (stroke.canvasId ?? null) !== this.canvases.getActiveCanvasId()) {
+      this.emitToast('Return to the original unlocked drawing surface to continue.');
+      return false;
+    }
+    return true;
+  }
+
+  private dragPenNode(sample: DrawPointerSample): void {
+    const start = this.penDragStart;
+    if (!this.penDraft || !start || Math.hypot(sample.clientX - start.clientX, sample.clientY - start.clientY) < 3) return;
+    const hit = this.projectActiveStrokeScreenPoint(sample.clientX, sample.clientY);
+    if (!hit) return;
+    this.penDraft.drag(hit.position);
+    this.previewPenPath(false);
+  }
+
+  private previewPenPath(notify = true): void {
+    const draft = this.penDraft;
+    const stroke = this.activeStroke;
+    if (!draft || !stroke || !draft.lastPosition) return;
+    if (!stroke.canvasId) this.activeStrokePlaneAnchor = new THREE.Vector3(...draft.lastPosition);
+    try {
+      stroke.points = draft.finish(false) ?? [stroke.points[0]];
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      this.emitToast('Path too detailed. Undo the last node.');
+      return;
+    }
+    this.updatePreviewStroke(stroke);
+    const group = stroke.canvasId ? this.canvases.getCanvasGroup(stroke.canvasId) : null;
+    group?.updateWorldMatrix(true, false);
+    this.showVectorControls(draft.anchors, group?.matrixWorld ?? null);
+    if (notify) this.emitSnapshot();
+  }
+
+  finishPenPath(closed = false): void {
+    if (!this.penDraft || !this.activeStroke || this.guardViewerMode() || !this.penTargetEditable()) return;
+    try {
+      const points = this.penDraft.finish(closed);
+      if (!points) return;
+      this.activeStroke.points = points;
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      this.emitToast('Path too detailed. Undo the last node.');
+      return;
+    }
+    this.penDraft = null;
+    this.penDragStart = null;
+    this.clearCurveHandlesOverlay();
+    this.endStrokeDraw();
+  }
+
+  cancelPenPath(): void {
+    if (!this.penDraft) return;
+    this.cancelTransientDrawings();
+    this.emitSnapshot();
   }
 
   private beginStrokeDraw(sample: DrawPointerSample): void {
@@ -8918,7 +9039,8 @@ export class GuratEngine {
     }
 
     if (!stroke || stroke.points.length === 0) return;
-    if (this.studio?.active === 'vector' && stroke.points.length > 1 && stroke.points.length <= 4096) {
+    if (this.studio?.active === 'vector' && this.tools.getTool() === 'draw' &&
+        stroke.points.length > 1 && stroke.points.length <= 4096) {
       recomputeArcLengthT(stroke.points);
       const path = pencilPath(stroke.points, Math.max(0.001, stroke.size * 0.08));
       try {
@@ -9970,6 +10092,7 @@ export class GuratEngine {
             strokeId: stroke.id,
             handleIndex,
             handleMeshIndex,
+            control: hitMesh.userData.control,
             beforeStroke: cloneStroke(stroke),
             startWorld,
             planeNormal: _camDir.clone().negate(),
@@ -10007,17 +10130,16 @@ export class GuratEngine {
       }
       const nextStroke = cloneStroke(drag.beforeStroke);
       const path = recoverPath(drag.beforeStroke.points);
-      const anchorId = drag.beforeStroke.points[drag.handleIndex]?.vectorAnchor;
-      const node = path?.nodes.find(candidate => candidate.id === anchorId);
+      const node = path?.nodes[drag.handleIndex];
       if (path && node) {
-        node.position = new THREE.Vector3(...node.position).add(new THREE.Vector3(...localDelta)).toArray();
+        const property = drag.control ?? 'position';
+        node[property] = new THREE.Vector3(...node[property]).add(new THREE.Vector3(...localDelta)).toArray();
         try {
           nextStroke.points = samplePath(path);
         } catch (error) {
           if (error instanceof RangeError) return;
           throw error;
         }
-        this.curveHandleIndices = nextStroke.points.flatMap((point, index) => point.vectorAnchor ? [index] : []);
       } else {
         nextStroke.points = deformStrokeAroundHandle(
           drag.beforeStroke.points, drag.handleIndex, localDelta, 0.35, preserveZ,
@@ -11064,6 +11186,9 @@ export class GuratEngine {
   }
 
   private cancelTransientDrawings(): void {
+    if (this.penDraft) this.clearCurveHandlesOverlay();
+    this.penDraft = null;
+    this.penDragStart = null;
     this.studioSample = null;
     const hadActiveStroke = this.activeStroke !== null;
     this.cancelSelectDrag();
@@ -12154,8 +12279,44 @@ export class GuratEngine {
     return true;
   }
 
+  private showVectorControls(nodes: readonly VectorNode[], matrix: THREE.Matrix4 | null): void {
+    this.clearCurveHandlesOverlay();
+    const lines: THREE.Vector3[] = [];
+    const scale = THREE.MathUtils.clamp(90 / this.cameraRig.getPixelsPerWorldUnit(), 0.1, 8);
+    const addHandle = (position: THREE.Vector3, index: number, control?: 'incoming' | 'outgoing') => {
+      const mesh = new THREE.Mesh(this.curveHandleGeo, control ? this.curveHandleActiveMat : this.curveHandleMat);
+      mesh.scale.setScalar(scale * (control ? 0.78 : 1));
+      mesh.position.copy(position);
+      mesh.userData = { pointIndex: index, control };
+      mesh.renderOrder = 24;
+      this.curveHandlesGroup.add(mesh);
+      this.curveHandleMeshes.push(mesh);
+    };
+    for (const [index, node] of nodes.entries()) {
+      const center = new THREE.Vector3(...node.position);
+      if (matrix) center.applyMatrix4(matrix);
+      addHandle(center, index);
+      for (const control of ['incoming', 'outgoing'] as const) {
+        const offset = new THREE.Vector3(...node[control]);
+        if (offset.lengthSq() < 1e-10) continue;
+        const endpoint = offset.add(new THREE.Vector3(...node.position));
+        if (matrix) endpoint.applyMatrix4(matrix);
+        lines.push(center, endpoint);
+        addHandle(endpoint, index, control);
+      }
+    }
+    if (lines.length) {
+      this.tangentLines.geometry.dispose();
+      this.tangentLines.geometry = new THREE.BufferGeometry().setFromPoints(lines);
+      this.tangentLines.renderOrder = 23;
+      this.curveHandlesGroup.add(this.tangentLines);
+    }
+    this.curveHandlesGroup.visible = true;
+  }
+
   private updateCurveHandlesOverlay(preserveIndices = false): void {
     if (!this.curveHandlesGroup) return;
+    if (this.penDraft) return;
     if (!this.editingCurveStrokeId) {
       this.clearCurveHandlesOverlay();
       return;
@@ -12182,6 +12343,11 @@ export class GuratEngine {
       }
     }
 
+    const vector = recoverPath(stroke.points);
+    if (vector) {
+      this.showVectorControls(vector.nodes, canvasMatrix);
+      return;
+    }
     const tmp = new THREE.Vector3();
     if (preserveIndices && this.curveHandleIndices.length === this.curveHandleMeshes.length) {
       for (let i = 0; i < this.curveHandleMeshes.length; i++) {
@@ -12196,10 +12362,7 @@ export class GuratEngine {
       return;
     }
 
-    const handles = recoverPath(stroke.points)
-      ? stroke.points.flatMap((point, pointIndex) =>
-          point.vectorAnchor ? [{ position: point.position, pointIndex }] : [])
-      : sampleCurveControlHandles(stroke.points, 9);
+    const handles = sampleCurveControlHandles(stroke.points, 9);
     this.clearCurveHandlesOverlay();
     for (let i = 0; i < handles.length; i++) {
       const h = handles[i];

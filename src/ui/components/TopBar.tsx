@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef } from 'react';
 import {
   Aperture,
+  Spline,
   Circle,
   Clapperboard,
   ClipboardPaste,
@@ -24,6 +25,7 @@ import {
   MousePointer2,
   Orbit,
   PaintBucket,
+  Pencil,
   PenTool,
   Pipette,
   Redo2,
@@ -413,6 +415,7 @@ export function TopBar({
           <div className="studio-pill pointer-events-auto flex max-w-full items-center gap-0.5 rounded-full px-1.5 py-1">
               <select
                 aria-label="Studio"
+                disabled={!!snapshot.penNodeCount}
                 value={studio}
                 onChange={event => {
                   if (engine?.switchStudio(event.target.value as StudioId)) setOpenPopover('none');
@@ -423,7 +426,18 @@ export function TopBar({
                   <option key={id} value={id} className="bg-[var(--studio-surface)]">{item.label}</option>
                 ))}
               </select>
-              {studio === 'comic' ? (
+              {snapshot.penNodeCount ? (
+                <>
+                  <button type="button" className="studio-chip min-h-10 px-2"
+                    onClick={() => engine?.finishPenPath()} disabled={snapshot.penNodeCount < 2}
+                    title="Finish path (Enter)">Finish</button>
+                  <button type="button" className="studio-chip min-h-10 px-2"
+                    onClick={() => engine?.finishPenPath(true)} disabled={snapshot.penNodeCount < 3}
+                    title="Connect the last point to the first">Close path</button>
+                  <button type="button" className="studio-chip min-h-10 px-2"
+                    onClick={() => engine?.cancelPenPath()} title="Cancel path (Esc)">Cancel</button>
+                </>
+              ) : studio === 'comic' ? (
                 <button
                   type="button"
                   className="studio-chip min-h-10 px-3"
@@ -434,6 +448,14 @@ export function TopBar({
                 </button>
               ) : (
               <>
+              {studio === 'vector' && (
+                <button type="button" aria-label="Pen" title="Pen (P). Click to add points, drag to bend."
+                  onClick={() => engine?.setTool('pen')}
+                  aria-pressed={snapshot.activeTool === 'pen'}
+                  className={`studio-btn ${snapshot.activeTool === 'pen' ? 'studio-btn-active' : ''}`}>
+                  <PenTool className="h-4 w-4" strokeWidth={1.7} />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => engine?.setTool('draw')}
@@ -442,7 +464,8 @@ export function TopBar({
                 title={studio === 'vector' ? 'Pencil (N)' : 'Draw (B)'}
                 className={`studio-btn ${snapshot.activeTool === 'draw' ? 'studio-btn-active' : ''}`}
               >
-                <PenTool className="h-4 w-4" strokeWidth={1.7} />
+                {studio === 'vector' ? <Pencil className="h-4 w-4" strokeWidth={1.7} /> :
+                  <PenTool className="h-4 w-4" strokeWidth={1.7} />}
               </button>
 
               {studio !== 'pixel' && <div className="relative">
@@ -542,6 +565,14 @@ export function TopBar({
                 <MousePointer2 className="h-4 w-4" strokeWidth={1.7} />
               </button>
 
+              {studio === 'vector' && snapshot.activeTool === 'select' && snapshot.selectedStrokeIds.length === 1 && (
+                <button type="button" aria-label="Edit nodes" title="Edit nodes (A)"
+                  aria-pressed={!!snapshot.editingCurveStrokeId}
+                  onClick={() => engine?.setCurveEditMode(!snapshot.editingCurveStrokeId)}
+                  className={`studio-btn ${snapshot.editingCurveStrokeId ? 'studio-btn-active' : ''}`}>
+                  <Spline className="h-4 w-4" strokeWidth={1.7} />
+                </button>
+              )}
               {studio !== 'vector' && <button
                 type="button"
                 onClick={() => engine?.setTool('liquify')}
