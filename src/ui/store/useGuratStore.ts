@@ -47,6 +47,7 @@ export type OpenPopover =
   | 'plane-guides';
 
 export type StageTab = 'groups' | 'resources' | 'environment';
+export type CollabDrawerTab = 'people' | 'voice' | 'chat';
 export type TransformPadMode = 'joystick' | 'dpad' | 'dial';
 export type Handedness = 'right' | 'left';
 export type SettingsTab = 'workspace' | 'drawing' | 'canvas' | 'shortcuts';
@@ -164,6 +165,8 @@ export interface GuratStoreState {
   aiImageTo3DOpen: boolean;
   pwaInstallAvailable: boolean;
   collabModalOpen: boolean;
+  collabDrawerOpen: boolean;
+  collabDrawerTab: CollabDrawerTab;
   collabState: CollabStateSnapshot;
   collabBadges: CollabProjectedBadge[];
   collabVoiceState: CollabVoiceStateSnapshot;
@@ -216,6 +219,9 @@ export interface GuratStoreState {
   setPwaInstallEvent(ev: BeforeInstallPromptEvent | null): void;
   triggerPwaInstall(): Promise<boolean>;
   setCollabModalOpen(open: boolean): void;
+  setCollabDrawerOpen(open: boolean): void;
+  toggleCollabDrawer(): void;
+  setCollabDrawerTab(tab: CollabDrawerTab): void;
   setCollabState(state: CollabStateSnapshot): void;
   setCollabBadges(badges: CollabProjectedBadge[]): void;
   setCollabVoiceState(state: CollabVoiceStateSnapshot): void;
@@ -299,6 +305,8 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   aiImageTo3DOpen: false,
   pwaInstallAvailable: false,
   collabModalOpen: false,
+  collabDrawerOpen: false,
+  collabDrawerTab: 'people',
   collabState: createDefaultCollabState(),
   collabBadges: [],
   collabVoiceState: createDefaultVoiceState(),
@@ -725,6 +733,34 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
         ? { collabModalOpen: true, openPopover: 'none' }
         : { collabModalOpen: false },
     );
+  },
+
+  setCollabDrawerOpen(collabDrawerOpen) {
+    set(
+      collabDrawerOpen
+        ? { collabDrawerOpen: true, collabModalOpen: false, openPopover: 'none' }
+        : { collabDrawerOpen: false },
+    );
+  },
+
+  toggleCollabDrawer() {
+    set((state) => {
+      if (state.collabDrawerOpen) {
+        return { collabDrawerOpen: false };
+      }
+      const nextTab: CollabDrawerTab =
+        state.collabState.unreadChatCount > 0 ? 'chat' : state.collabDrawerTab;
+      return {
+        collabDrawerOpen: true,
+        collabDrawerTab: nextTab,
+        collabModalOpen: false,
+        openPopover: 'none',
+      };
+    });
+  },
+
+  setCollabDrawerTab(collabDrawerTab) {
+    set({ collabDrawerTab });
   },
 
   setCollabState(collabState) {

@@ -125,7 +125,9 @@ export function TopBar({
   const collabState = useGuratStore((s) => s.collabState);
   const collabVoiceState = useGuratStore((s) => s.collabVoiceState);
   const collabModalOpen = useGuratStore((s) => s.collabModalOpen);
+  const collabDrawerOpen = useGuratStore((s) => s.collabDrawerOpen);
   const setCollabModalOpen = useGuratStore((s) => s.setCollabModalOpen);
+  const toggleCollabDrawer = useGuratStore((s) => s.toggleCollabDrawer);
 
   const isLeftHanded = handedness === 'left';
   const idPrefix = useId();
@@ -812,9 +814,15 @@ export function TopBar({
 
             <button
               type="button"
-              onClick={() => setCollabModalOpen(!collabModalOpen)}
+              onClick={() => {
+                if (isCollabActive) {
+                  toggleCollabDrawer();
+                } else {
+                  setCollabModalOpen(!collabModalOpen);
+                }
+              }}
               aria-label="Live Collaboration"
-              aria-expanded={collabModalOpen}
+              aria-expanded={isCollabActive ? collabDrawerOpen : collabModalOpen}
               title={
                 isCollabActive
                   ? collabState.status === 'connected'
@@ -826,7 +834,7 @@ export function TopBar({
               }
               className={`studio-btn relative shrink-0 ${
                 isCollabActive
-                  ? collabModalOpen
+                  ? collabDrawerOpen
                     ? 'studio-btn-active gap-1.5 px-2.5'
                     : 'gap-1.5 border border-[var(--studio-success-border)] bg-[var(--studio-success-bg)] px-2.5 text-[var(--studio-fg)] hover:opacity-90'
                   : collabModalOpen

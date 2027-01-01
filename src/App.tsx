@@ -97,6 +97,7 @@ import { ReferenceBoardTray } from './ui/components/ReferenceBoardTray';
 import { StageDrawer } from './ui/components/StageDrawer';
 import { CameraCubeWidget } from './ui/components/CameraCubeWidget';
 import { CollabCursorsOverlay } from './ui/components/CollabCursorsOverlay';
+import { CollabDrawer } from './ui/components/CollabDrawer';
 
 const ComicStudio = lazy(() => import('./ui/components/ComicStudio').then(m => ({default: m.ComicStudio})));
 const CollabModal = lazy(() =>
@@ -291,6 +292,8 @@ export default function App() {
   const aiImageTo3DOpen = useGuratStore((s) => s.aiImageTo3DOpen);
   const currentUser = useGuratStore((s) => s.currentUser);
   const collabModalOpen = useGuratStore((s) => s.collabModalOpen);
+  const collabDrawerOpen = useGuratStore((s) => s.collabDrawerOpen);
+  const collabDrawerTab = useGuratStore((s) => s.collabDrawerTab);
   const collabState = useGuratStore((s) => s.collabState);
   const collabBadges = useGuratStore((s) => s.collabBadges);
   const collabVoiceState = useGuratStore((s) => s.collabVoiceState);
@@ -310,6 +313,8 @@ export default function App() {
   const setGuideTemplates = useGuratStore((s) => s.setGuideTemplates);
   const setAiImageTo3DOpen = useGuratStore((s) => s.setAiImageTo3DOpen);
   const setCollabModalOpen = useGuratStore((s) => s.setCollabModalOpen);
+  const setCollabDrawerOpen = useGuratStore((s) => s.setCollabDrawerOpen);
+  const setCollabDrawerTab = useGuratStore((s) => s.setCollabDrawerTab);
   const setCollabBadges = useGuratStore((s) => s.setCollabBadges);
 
   const [galleryOpen, setGalleryOpen] = useState(false);
@@ -503,16 +508,20 @@ export default function App() {
         },
         onChatMessage(message, isFromSelf) {
           if (isFromSelf) return;
-          if (!useGuratStore.getState().collabModalOpen) {
+          const st = useGuratStore.getState();
+          const chatVisible =
+            st.collabModalOpen || (st.collabDrawerOpen && st.collabDrawerTab === 'chat');
+          if (!chatVisible) {
             const preview =
               message.text.length > 64 ? `${message.text.slice(0, 64)}...` : message.text;
-            useGuratStore.getState().showToast(`${message.displayName}: ${preview}`);
+            st.showToast(`${message.displayName}: ${preview}`);
           }
         },
         onRoomClosed(reason, wasHost) {
           engineRef.current?.setReadOnlyViewerMode?.(false);
           engineRef.current?.setCollabPeers?.([]);
           setCollabBadges([]);
+          setCollabDrawerOpen(false);
           autoUpgradedRoomRef.current = null;
           updateCollabUrlQuery(null);
           if (!wasHost) {
@@ -575,6 +584,8 @@ export default function App() {
         initialSnapshotJson,
       });
       updateCollabUrlQuery(created.roomId);
+      setCollabDrawerTab('people');
+      setCollabDrawerOpen(true);
       useGuratStore
         .getState()
         .showToast('Live session started! Share the link to invite artists.');
@@ -642,6 +653,8 @@ export default function App() {
           joined.roomId,
           requestedMode === 'view' ? 'view' : undefined,
         );
+        setCollabDrawerTab('people');
+        setCollabDrawerOpen(true);
         useGuratStore
           .getState()
           .showToast(
@@ -676,6 +689,7 @@ export default function App() {
     engineRef.current?.setReadOnlyViewerMode?.(false);
     engineRef.current?.setCollabPeers?.([]);
     setCollabBadges([]);
+    setCollabDrawerOpen(false);
     setCollabActionError(null);
     autoUpgradedRoomRef.current = null;
     updateCollabUrlQuery(null);
@@ -685,7 +699,7 @@ export default function App() {
     } else {
       useGuratStore.getState().showToast('Left live session.');
     }
-  }, [restorePersonalLocalCanvas, setCollabBadges]);
+  }, [restorePersonalLocalCanvas, setCollabBadges, setCollabDrawerOpen]);
 
   const handleEndCollabRoomForAll = useCallback(() => {
     const roomId = useGuratStore.getState().collabState.roomId;
@@ -698,10 +712,11 @@ export default function App() {
     engineRef.current?.setReadOnlyViewerMode?.(false);
     engineRef.current?.setCollabPeers?.([]);
     setCollabBadges([]);
+    setCollabDrawerOpen(false);
     setCollabActionError(null);
     autoUpgradedRoomRef.current = null;
     updateCollabUrlQuery(null);
-  }, [setCollabBadges]);
+  }, [setCollabBadges, setCollabDrawerOpen]);
 
   const handleJoinVoice = useCallback(() => {
     const currentCollab = useGuratStore.getState().collabState;
@@ -870,12 +885,14 @@ export default function App() {
     handleJoinCollabRoom,
   ]);
 
-  // Clear unread chat indicator whenever Live Collaboration modal is open.
+  // Clear unread chat indicator whenever Live Collaboration modal or drawer Chat tab is open.
   useEffect(() => {
-    if (collabModalOpen && collabState.unreadChatCount > 0) {
+    const chatVisible =
+      collabModalOpen || (collabDrawerOpen && collabDrawerTab === 'chat');
+    if (chatVisible && collabState.unreadChatCount > 0) {
       collabClientRef.current?.markChatRead();
     }
-  }, [collabModalOpen, collabState.unreadChatCount]);
+  }, [collabModalOpen, collabDrawerOpen, collabDrawerTab, collabState.unreadChatCount]);
 
   // Capture PWA beforeinstallprompt and appinstalled lifecycle events.
   useEffect(() => {
@@ -3390,6 +3407,51 @@ export default function App() {
             open={aiImageTo3DOpen}
             onClose={() => setAiImageTo3DOpen(false)}
             onApplyGuide={handleApplyAiGuide}
+          />
+        ) : null}
+
+        {collabDrawerOpen && collabState.roomId !== null ? (
+          <CollabDrawer
+            open={collabDrawerOpen}
+            activeTab={collabDrawerTab}
+            status={collabState.status}
+            roomId={collabState.roomId}
+            projectName={collabState.projectName ?? snapshot.projectName}
+            shareUrl={collabState.shareUrl}
+            viewerUrl={collabState.viewerUrl}
+            self={collabState.self}
+            peers={collabState.peers}
+            followingPeerId={collabState.followingPeerId}
+            rttMs={collabState.rttMs}
+            chatMessages={collabState.chatMessages}
+            unreadChatCount={collabState.unreadChatCount}
+            error={collabActionError ?? collabState.error}
+            busy={collabBusy}
+            voiceState={collabVoiceState}
+            onTabChange={setCollabDrawerTab}
+            onClose={() => setCollabDrawerOpen(false)}
+            onLeaveRoom={handleLeaveCollabRoom}
+            onEndRoomForAll={handleEndCollabRoomForAll}
+            onToggleFollowPeer={(peerId) => {
+              const client = collabClientRef.current;
+              if (!client) return;
+              const nextId =
+                useGuratStore.getState().collabState.followingPeerId === peerId
+                  ? null
+                  : peerId;
+              client.setFollowingPeer(nextId);
+            }}
+            onSendChat={(text) => {
+              collabClientRef.current?.sendChat(text);
+            }}
+            onJoinVoice={handleJoinVoice}
+            onLeaveVoice={handleLeaveVoice}
+            onToggleSelfMute={handleToggleSelfMute}
+            onSetSelfVolume={handleSetSelfVolume}
+            onSetMasterVolume={handleSetMasterVolume}
+            onToggleDeafen={handleToggleDeafen}
+            onTogglePeerMute={handleTogglePeerMute}
+            onSetPeerVolume={handleSetPeerVolume}
           />
         ) : null}
 

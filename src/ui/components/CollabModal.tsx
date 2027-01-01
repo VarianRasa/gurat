@@ -952,40 +952,65 @@ export function CollabModal({
 
                 <div
                   ref={chatListRef}
-                  className="studio-scrollbar flex max-h-48 min-h-[104px] flex-col gap-2 overflow-y-auto rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3"
+                  className="studio-scrollbar flex max-h-52 min-h-[112px] flex-col overflow-y-auto rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3"
                 >
                   {chatMessages.length === 0 ? (
                     <p className="my-auto text-center text-[12px] text-[var(--studio-fg-muted)]">
                       No messages yet. Say hello to your collaborators.
                     </p>
                   ) : (
-                    chatMessages.map((msg) => {
+                    chatMessages.map((msg, index) => {
+                      const isSelf = self !== null && msg.peerId === self.peerId;
+                      const prev = index > 0 ? chatMessages[index - 1] : null;
+                      const isGrouped =
+                        prev !== null &&
+                        prev.peerId === msg.peerId &&
+                        Math.abs(msg.createdAt - prev.createdAt) <= 180000;
                       const timeLabel = formatChatTime(msg.createdAt);
                       return (
-                        <div key={msg.id} className="flex flex-col gap-0.5 text-[12px]">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              aria-hidden="true"
-                              className="h-2 w-2 shrink-0 rounded-full"
-                              style={{ backgroundColor: msg.color }}
-                            />
-                            <span className="truncate font-semibold text-[var(--studio-fg)]">
-                              {msg.displayName}
-                            </span>
-                            {msg.role === 'viewer' ? (
-                              <span className="rounded bg-[var(--studio-hover)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--studio-fg-muted)]">
-                                Viewer
+                        <div
+                          key={msg.id}
+                          className={`flex flex-col ${isSelf ? 'items-end' : 'items-start'} ${
+                            isGrouped ? 'mt-1' : index === 0 ? '' : 'mt-2.5'
+                          }`}
+                        >
+                          {!isGrouped ? (
+                            <div
+                              className={`mb-1 flex items-center gap-1.5 px-1 text-[11.5px] ${
+                                isSelf ? 'flex-row-reverse' : 'flex-row'
+                              }`}
+                            >
+                              {!isSelf ? (
+                                <span
+                                  aria-hidden="true"
+                                  className="h-2 w-2 shrink-0 rounded-full"
+                                  style={{ backgroundColor: msg.color }}
+                                />
+                              ) : null}
+                              <span className="truncate font-semibold text-[var(--studio-fg)]">
+                                {isSelf ? 'You' : msg.displayName}
                               </span>
-                            ) : null}
-                            {timeLabel ? (
-                              <span className="ml-auto shrink-0 text-[10.5px] tabular-nums text-[var(--studio-fg-muted)]">
-                                {timeLabel}
-                              </span>
-                            ) : null}
-                          </div>
-                          <p className="break-words pl-3.5 leading-snug text-[var(--studio-fg)]">
+                              {!isSelf && msg.role === 'viewer' ? (
+                                <span className="rounded-full bg-[var(--studio-hover)] px-1.5 py-0.5 text-[11px] font-medium leading-none text-[var(--studio-fg-muted)]">
+                                  Viewer
+                                </span>
+                              ) : null}
+                              {timeLabel ? (
+                                <span className="shrink-0 text-[11px] tabular-nums text-[var(--studio-fg-muted)]">
+                                  {timeLabel}
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : null}
+                          <div
+                            className={`max-w-[84%] break-words px-3 py-2 text-[12.5px] leading-snug ${
+                              isSelf
+                                ? 'rounded-2xl rounded-br-md bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
+                                : 'rounded-2xl rounded-bl-md border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] text-[var(--studio-fg)]'
+                            }`}
+                          >
                             {msg.text}
-                          </p>
+                          </div>
                         </div>
                       );
                     })
