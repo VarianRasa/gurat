@@ -251,7 +251,7 @@ export function TopBar({
                   {snapshot.projectName}
                 </span>
                 {saveStatus ? (
-                  <span className="max-w-[120px] truncate text-[10px] leading-tight text-[var(--studio-fg-muted)] lg:max-w-[152px]">
+                  <span className="max-w-[120px] truncate text-[11px] leading-tight text-[var(--studio-fg-muted)] lg:max-w-[152px]">
                     {saveStatus}
                   </span>
                 ) : null}
@@ -809,7 +809,7 @@ export function TopBar({
                 isCollabActive
                   ? collabModalOpen
                     ? 'studio-btn-active gap-1.5 px-2.5'
-                    : 'gap-1.5 border border-emerald-500/35 bg-emerald-500/12 px-2.5 text-[var(--studio-fg)] hover:bg-emerald-500/20'
+                    : 'gap-1.5 border border-[var(--studio-success-border)] bg-[var(--studio-success-bg)] px-2.5 text-[var(--studio-fg)] hover:opacity-90'
                   : collabModalOpen
                     ? 'studio-btn-active'
                     : ''
@@ -821,8 +821,8 @@ export function TopBar({
                     className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center"
                     aria-hidden="true"
                   >
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-75" />
-                    <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--studio-success)] opacity-75" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--studio-success)]" />
                   </span>
                   <span className="text-[11.5px] font-semibold tabular-nums leading-none">
                     {collabParticipantCount}
@@ -855,8 +855,8 @@ export function TopBar({
                 className={`studio-btn h-10 w-10 min-h-10 shrink-0 ${
                   collabVoiceState.selfMuted
                     ? 'bg-[var(--studio-danger-bg)] text-[var(--studio-danger)] hover:bg-[var(--studio-danger-bg)]'
-                    : `border border-emerald-500/35 bg-emerald-500/12 text-[var(--studio-fg)] hover:bg-emerald-500/20 ${
-                        collabVoiceState.selfSpeaking ? 'ring-2 ring-emerald-500/60' : ''
+                    : `border border-[var(--studio-success-border)] bg-[var(--studio-success-bg)] text-[var(--studio-fg)] hover:opacity-90 ${
+                        collabVoiceState.selfSpeaking ? 'ring-2 ring-[var(--studio-success)]' : ''
                       }`
                 }`}
               >

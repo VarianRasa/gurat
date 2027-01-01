@@ -279,7 +279,7 @@ export function CollabModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-3 backdrop-blur-sm sm:p-6"
+      className="studio-backdrop fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -685,7 +685,7 @@ export function CollabModal({
                         >
                           <div
                             className={`h-full rounded-full transition-[width] duration-75 ${
-                              isSelfSpeaking ? 'bg-emerald-500' : 'bg-[var(--studio-fg-muted)]'
+                              isSelfSpeaking ? 'bg-[var(--studio-success)]' : 'bg-[var(--studio-fg-muted)]'
                             }`}
                             style={{ width: `${selfLevelPct}%` }}
                           />
@@ -763,7 +763,7 @@ export function CollabModal({
                           aria-hidden="true"
                           className={`h-3 w-3 shrink-0 rounded-full ${
                             isSelfSpeaking
-                              ? 'ring-2 ring-emerald-500'
+                              ? 'ring-2 ring-[var(--studio-success)]'
                               : 'ring-2 ring-[var(--studio-surface-elevated)]'
                           }`}
                           style={{ backgroundColor: self.color }}
@@ -815,7 +815,7 @@ export function CollabModal({
                               aria-hidden="true"
                               className={`h-3 w-3 shrink-0 rounded-full ${
                                 isPeerSpeaking
-                                  ? 'ring-2 ring-emerald-500'
+                                  ? 'ring-2 ring-[var(--studio-success)]'
                                   : 'ring-2 ring-[var(--studio-surface-elevated)]'
                               }`}
                               style={{ backgroundColor: peer.color }}

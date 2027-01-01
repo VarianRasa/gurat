@@ -255,7 +255,7 @@ describe('Collab Store & TopBar Live Pill', () => {
     expect(muteBtn.getAttribute('aria-pressed')).toBe('false');
     expect(muteBtn.getAttribute('title')).toBe('Mute mic');
     expect(muteBtn.className).toContain('h-10');
-    expect(muteBtn.className).toContain('ring-emerald-500/60');
+    expect(muteBtn.className).toContain('ring-[var(--studio-success)]');
 
     fireEvent.click(muteBtn);
     expect(onToggleVoiceMute).toHaveBeenCalledTimes(1);

@@ -15,8 +15,15 @@
   --studio-active-bg: #14161a;
   --studio-active-fg: #ffffff;
   --studio-accent: #1d4ed8;
+  --studio-success: #15803d;
+  --studio-success-bg: rgba(21, 128, 61, 0.11);
+  --studio-success-border: rgba(21, 128, 61, 0.3);
+  --studio-warning: #9a3412;
+  --studio-warning-bg: rgba(180, 83, 9, 0.1);
+  --studio-warning-border: rgba(180, 83, 9, 0.28);
   --studio-danger: #b91c1c;
   --studio-danger-bg: rgba(185, 28, 28, 0.1);
+  --studio-backdrop: rgba(15, 23, 42, 0.36);
   --studio-axis-x: #b91c1c;
   --studio-axis-x-bg: rgba(185, 28, 28, 0.11);
   --studio-axis-y: #166534;
@@ -46,8 +53,15 @@
   --studio-active-bg: #f4f5f7;
   --studio-active-fg: #14161a;
   --studio-accent: #60a5fa;
+  --studio-success: #4ade80;
+  --studio-success-bg: rgba(74, 222, 128, 0.15);
+  --studio-success-border: rgba(74, 222, 128, 0.32);
+  --studio-warning: #fbbf24;
+  --studio-warning-bg: rgba(251, 191, 36, 0.14);
+  --studio-warning-border: rgba(251, 191, 36, 0.32);
   --studio-danger: #f87171;
   --studio-danger-bg: rgba(248, 113, 113, 0.16);
+  --studio-backdrop: rgba(0, 0, 0, 0.54);
   --studio-axis-x: #fca5a5;
   --studio-axis-x-bg: rgba(239, 68, 68, 0.18);
   --studio-axis-y: #86efac;
@@ -126,6 +140,12 @@
     box-shadow: var(--studio-shadow-lg);
     backdrop-filter: blur(22px) saturate(150%);
     -webkit-backdrop-filter: blur(22px) saturate(150%);
+  }
+
+  .studio-backdrop {
+    background-color: var(--studio-backdrop);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
   }
 
   .studio-divider-x {
@@ -455,7 +475,19 @@
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  .studio-btn,
+  .studio-chip,
+  .studio-gizmo-orb,
+  .studio-gizmo-node {
+    transition-property: background-color, color, border-color, opacity !important;
+    transition-duration: 80ms !important;
+  }
+
+  .studio-btn:active:not(:disabled),
+  .studio-chip:active:not(:disabled) {
+    transform: none !important;
   }
 }

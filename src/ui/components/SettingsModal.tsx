@@ -312,7 +312,7 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-3 backdrop-blur-sm sm:p-6"
+      className="studio-backdrop fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           setSettingsOpen(false);

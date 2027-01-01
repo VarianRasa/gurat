@@ -504,7 +504,6 @@ export function BrushLibraryPopover({
   const snapshot = useGuratStore((s) => s.snapshot);
   const openPopover = useGuratStore((s) => s.openPopover);
   const handedness = useGuratStore((s) => s.handedness);
-  const theme = useGuratStore((s) => s.theme);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const openCustomBrushStudio = useGuratStore((s) => s.openCustomBrushStudio);
   const showToast = useGuratStore((s) => s.showToast);
@@ -1074,9 +1073,7 @@ export function BrushLibraryPopover({
               active
                 ? 'text-[var(--studio-active-fg)] hover:bg-white/15'
                 : isFavorite
-                  ? theme === 'dark'
-                    ? 'text-amber-400'
-                    : 'text-amber-700'
+                  ? 'text-[var(--studio-warning)]'
                   : 'text-[var(--studio-fg-muted)]'
             }`}
           >
@@ -1143,7 +1140,7 @@ export function BrushLibraryPopover({
               aria-label={`Delete ${preset.name}`}
               className={`inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-medium transition-colors ${
                 active
-                  ? 'text-[var(--studio-active-fg)] hover:bg-red-500/25'
+                  ? 'text-[var(--studio-active-fg)] hover:bg-[var(--studio-danger-bg)]'
                   : 'text-[var(--studio-danger)] hover:bg-[var(--studio-danger-bg)]'
               }`}
             >

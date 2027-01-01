@@ -423,7 +423,7 @@ export function StudioWorkspaceModal({
 
   return (
     <div
-      className="fixed inset-0 z-[56] flex items-center justify-center bg-black/40 p-3 backdrop-blur-sm sm:p-5"
+      className="studio-backdrop fixed inset-0 z-[56] flex items-center justify-center p-3 sm:p-5"
       onClick={(e) => {
         if (e.target === e.currentTarget) setOpen(false);
       }}
@@ -489,7 +489,12 @@ export function StudioWorkspaceModal({
           >
             <AlertCircle className="h-4 w-4 shrink-0" />
             <span className="flex-1">{errorMessage}</span>
-            <button type="button" onClick={() => setErrorMessage(null)} className="studio-btn h-7 w-7">
+            <button
+              type="button"
+              aria-label="Dismiss error"
+              onClick={() => setErrorMessage(null)}
+              className="studio-btn h-10 w-10"
+            >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
@@ -499,9 +504,14 @@ export function StudioWorkspaceModal({
             role="status"
             className="mx-5 mt-3 flex items-center gap-2 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 py-2 text-[11.5px]"
           >
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--studio-success)]" />
             <span className="flex-1">{statusMessage}</span>
-            <button type="button" onClick={() => setStatusMessage(null)} className="studio-btn h-7 w-7">
+            <button
+              type="button"
+              aria-label="Dismiss status"
+              onClick={() => setStatusMessage(null)}
+              className="studio-btn h-10 w-10"
+            >
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
@@ -947,7 +957,7 @@ export function StudioWorkspaceModal({
                             {def.license} | {def.triangleCount} tris
                           </p>
                           {!fit.fits ? (
-                            <p className="text-[10px] text-amber-600">{fit.warning}</p>
+                            <p className="text-[10px] text-[var(--studio-warning)]">{fit.warning}</p>
                           ) : null}
                         </div>
                         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -1036,7 +1046,7 @@ export function StudioWorkspaceModal({
                 </div>
 
                 {seqExportCount !== null ? (
-                  <p className="mt-2 text-[11px] text-emerald-600">
+                  <p className="mt-2 text-[11px] text-[var(--studio-success)]">
                     Last PNG sequence prepared: {seqExportCount} frames.
                   </p>
                 ) : null}

@@ -284,7 +284,7 @@ function VerticalSlider({
           ) : null}
         </div>
       </div>
-      <span className="select-none text-[10px] font-medium tabular-nums text-[var(--studio-fg-muted)]">
+      <span className="select-none text-[11px] font-medium tabular-nums text-[var(--studio-fg-muted)]">
         {valueText}
       </span>
     </div>
@@ -617,9 +617,6 @@ export function BrushSidebar({
             <span className="text-[11px] font-bold leading-none tracking-tight tabular-nums">
               {is3DStrokeMode ? '3D' : '2D'}
             </span>
-            <span className="text-[8px] font-medium leading-none opacity-80">
-              {is3DStrokeMode ? 'Vol' : 'Flat'}
-            </span>
           </button>
 
           <div className="studio-divider-x w-6 shrink-0" aria-hidden="true" />
@@ -794,7 +791,7 @@ export function BrushSidebar({
           <div className="flex items-center justify-between gap-2">
             <div>
               <h2 className="text-[13px] font-semibold tracking-tight">Live Mirror</h2>
-              <p className="text-[10.5px] text-[var(--studio-fg-muted)]">
+              <p className="text-[11px] text-[var(--studio-fg-muted)]">
                 {snapshot.mirror.enabled
                   ? `Mirroring across ${snapshot.mirror.axis.toUpperCase()} axis`
                   : 'Currently off'}
@@ -859,7 +856,7 @@ export function BrushSidebar({
                       <span>{item.id.toUpperCase()}</span>
                     </span>
                     <span
-                      className={`text-[9.5px] leading-tight ${
+                      className={`text-[11px] leading-tight ${
                         isSelected ? 'opacity-80' : 'text-[var(--studio-fg-muted)]'
                       }`}
                     >
@@ -903,7 +900,7 @@ export function BrushSidebar({
                         aria-label="Reset mirror plane center"
                         title="Reset mirror plane to origin (0)"
                         onClick={() => handleOffsetChange(0)}
-                        className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-1.5 text-[10px] font-medium hover:bg-[var(--studio-hover)]"
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 text-[11px] font-medium hover:bg-[var(--studio-hover)]"
                       >
                         <RotateCcw className="h-2.5 w-2.5" strokeWidth={1.8} aria-hidden="true" />
                         <span>0</span>
@@ -946,7 +943,7 @@ export function BrushSidebar({
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-[13px] font-semibold tracking-tight">Plane &amp; Guides</h2>
-              <p className="text-[10.5px] text-[var(--studio-fg-muted)]">
+              <p className="text-[11px] text-[var(--studio-fg-muted)]">
                 Active plane: {planeLabel}
                 {activeGuide ? ` · ${activeGuide.name}` : ''}
               </p>

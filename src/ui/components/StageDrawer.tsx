@@ -932,7 +932,7 @@ export function StageDrawer({
                               setExpandedFxGroupId(null);
                             }}
                             aria-label={`Close modifiers for ${group.name}`}
-                            className="studio-btn h-8 w-8"
+                            className="studio-btn h-10 w-10"
                           >
                             <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                           </button>

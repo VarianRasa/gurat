@@ -1130,7 +1130,7 @@ export function CommunityHubModal({
                 setReportError(null);
               }}
               aria-label="Cancel report"
-              className="studio-btn h-8 w-8"
+              className="studio-btn h-10 w-10"
             >
               <X className="h-3.5 w-3.5" strokeWidth={1.85} />
             </button>
@@ -2400,7 +2400,7 @@ export function CommunityHubModal({
   return (
     <>
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-2 backdrop-blur-sm sm:p-5"
+      className="studio-backdrop fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-5"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           closeCommunity();

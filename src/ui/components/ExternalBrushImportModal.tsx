@@ -12,7 +12,6 @@ import {
   type ExternalBrushFormat,
   type ImportedBrushCandidate,
 } from '../../storage/ExternalBrushImporter';
-import { useGuratStore } from '../store/useGuratStore';
 import { BrushPackIcon } from './BrushPackIcons';
 import { createCustomBrushId } from './CustomBrushModal';
 
@@ -135,7 +134,6 @@ function ExternalBrushImportModalContent({
   onClose,
   onConfirmImport,
 }: ExternalBrushImportModalProps) {
-  const theme = useGuratStore((s) => s.theme);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(
     () => new Set(candidates.map((c) => c.tempId)),
   );
@@ -257,15 +255,12 @@ function ExternalBrushImportModalContent({
   };
 
   const warningBannerClasses =
-    theme === 'dark'
-      ? 'border-amber-400/35 bg-amber-400/12 text-amber-100'
-      : 'border-amber-700/30 bg-amber-500/10 text-amber-950';
-  const warningIconClasses =
-    theme === 'dark' ? 'text-amber-300' : 'text-amber-800';
+    'border-[var(--studio-warning-border)] bg-[var(--studio-warning-bg)] text-[var(--studio-warning)]';
+  const warningIconClasses = 'text-[var(--studio-warning)]';
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/35 p-0 backdrop-blur-sm sm:items-center sm:p-6"
+      className="studio-backdrop fixed inset-0 z-50 flex items-end justify-center p-0 sm:items-center sm:p-6"
       onClick={(e) => {
         if (e.target === e.currentTarget && !isSaving) {
           onClose();
@@ -500,11 +495,7 @@ function ExternalBrushImportModalContent({
                         {candidate.warnings && candidate.warnings.length > 0 ? (
                           <span
                             title={candidate.warnings.join(' ')}
-                            className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none ${
-                              theme === 'dark'
-                                ? 'bg-amber-400/15 text-amber-200'
-                                : 'bg-amber-500/15 text-amber-900'
-                            }`}
+                            className="inline-flex items-center gap-0.5 rounded-full bg-[var(--studio-warning-bg)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--studio-warning)]"
                           >
                             Note
                           </span>

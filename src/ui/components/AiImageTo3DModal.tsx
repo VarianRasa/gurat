@@ -368,17 +368,19 @@ export function AiImageTo3DModal({
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-label="Image to 3D Guide"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-3 backdrop-blur-xs"
+      className="studio-backdrop fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
       onClick={(e) => {
         if (e.target === e.currentTarget && !isGenerating && !isApplying) {
           onClose();
         }
       }}
     >
-      <div className="studio-popover studio-scrollbar flex max-h-[92vh] w-full max-w-[580px] flex-col gap-3.5 overflow-y-auto rounded-[24px] p-4 sm:p-5">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Image to 3D Guide"
+        className="studio-popover studio-scrollbar flex max-h-[92vh] w-full max-w-[580px] flex-col gap-3.5 overflow-y-auto rounded-[26px] p-4 sm:p-5"
+      >
         {/* Header */}
         <div className="flex items-start justify-between gap-2">
           <div className="flex flex-col gap-0.5">
@@ -802,7 +804,7 @@ export function AiImageTo3DModal({
                     setPreviewPitch(0.25);
                   }}
                   aria-label="Reset preview angle"
-                  className="studio-btn h-8 w-8"
+                  className="studio-btn h-10 w-10"
                 >
                   <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.7} />
                 </button>

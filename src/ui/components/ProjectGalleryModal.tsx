@@ -153,7 +153,7 @@ export function ProjectGalleryModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-3 backdrop-blur-sm sm:p-6"
+      className="studio-backdrop fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -463,7 +463,7 @@ export function ProjectGalleryModal({
                         >
                           {projectSyncMap[project.id] === 'synced' ? (
                             <>
-                              <CloudCheck className="h-3 w-3 text-emerald-600 dark:text-emerald-400" strokeWidth={2} />
+                              <CloudCheck className="h-3 w-3 text-[var(--studio-success)]" strokeWidth={2} />
                               <span>Synced</span>
                             </>
                           ) : projectSyncMap[project.id] === 'cloud' ? (
