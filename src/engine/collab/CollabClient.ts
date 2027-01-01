@@ -3,12 +3,14 @@ import type {
   CameraState,
   FillPolygonData,
   StrokeData,
+  StrokePoint,
 } from '../core/types';
 import {
   STUDIO_DOCUMENT_VERSION,
   STUDIO_PROTOCOL_VERSION,
   createDefaultCollabState,
   type ApplyResult,
+  type CollabChatMessage,
   type CollabClientMessage,
   type CollabCursorPayload,
   type CollabPeer,
@@ -26,8 +28,8 @@ import {
 
 const WS_OPEN = 1;
 const DEFAULT_PING_INTERVAL_MS = 4000;
-const DEFAULT_CURSOR_THROTTLE_MS = 33;
-const DEFAULT_LIVE_STROKE_THROTTLE_MS = 33;
+const DEFAULT_CURSOR_THROTTLE_MS = 16;
+const DEFAULT_LIVE_STROKE_THROTTLE_MS = 16;
 const DEFAULT_SNAPSHOT_DEBOUNCE_MS = 1500;
 const DEFAULT_MAX_RECONNECT_ATTEMPTS = 5;
 const DEFAULT_RECONNECT_BASE_DELAY_MS = 800;
@@ -47,11 +49,13 @@ export interface CollabClientHandlers {
   onStateChange(state: CollabStateSnapshot): void;
   onWelcomeSnapshot(snapshotJson: string): void;
   onRemoteLiveStroke(peerId: string, stroke: StrokeData | null): void;
+  onRemoteLiveStrokeDelta?(peerId: string, strokeId: string, points: StrokePoint[]): void;
   onRemoteStrokeUpsert(stroke: StrokeData): void;
   onRemoteStrokeDelete(strokeId: string): void;
   onRemoteFillUpsert(fill: FillPolygonData): void;
   onRemoteFillDelete(fillId: string): void;
   onRemoteScenePatch(patch: CollabScenePatch): void;
+  onRemoteCursor?(peerId: string, cursor: CollabCursorPayload, peer: CollabPeerPresence): void;
   onFollowCamera(camera: CameraState, projection?: CameraProjection): void;
   onRemoteVoiceState?(peerId: string, joined: boolean, muted: boolean): void;
   onRemoteVoiceSignal?(signal: CollabVoiceIncomingSignal): void;
@@ -60,6 +64,8 @@ export interface CollabClientHandlers {
   onStudioAck?(result: ApplyResult): void;
   onStudioConflict?(conflictCopy: ConflictCopy, result: ApplyResult): void;
   onRoomAssetData?(assetRef: StudioAssetRef, dataBase64: string): void;
+  onChatMessage?(message: CollabChatMessage, isFromSelf: boolean): void;
+  onRoomClosed?(reason: string, wasHost: boolean): void;
   onPeerLeft?(peerId: string): void;
   onNotice?(message: string): void;
   getLocalSnapshotJson?(): string | null;
@@ -78,6 +84,7 @@ export interface StudioOperationInput {
 export interface CollabClientOptions {
   webSocketFactory?: (url: string) => CollabWebSocketLike;
   pingIntervalMs?: number;
+  initialPingDelayMs?: number | null;
   cursorThrottleMs?: number;
   liveStrokeThrottleMs?: number;
   snapshotSyncDebounceMs?: number;
@@ -104,6 +111,7 @@ export class CollabClient {
   private readonly handlers: CollabClientHandlers;
   private readonly webSocketFactory: (url: string) => CollabWebSocketLike;
   private readonly pingIntervalMs: number;
+  private readonly initialPingDelayMs: number | null;
   private readonly cursorThrottleMs: number;
   private readonly liveStrokeThrottleMs: number;
   private readonly snapshotSyncDebounceMs: number;
@@ -123,6 +131,7 @@ export class CollabClient {
   private hasAppliedWelcomeSnapshot = false;
 
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private initialPingTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private snapshotSyncTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -134,6 +143,8 @@ export class CollabClient {
   private liveStrokeTimer: ReturnType<typeof setTimeout> | null = null;
   private lastLiveStrokeSentAt = -Infinity;
   private pendingLiveStroke: StrokeData | null = null;
+  private liveStrokeSentId: string | null = null;
+  private liveStrokeSentPointCount = 0;
 
   private readonly pendingPings = new Map<number, number>();
   private pingCounter = 0;
@@ -148,6 +159,7 @@ export class CollabClient {
     this.webSocketFactory =
       options.webSocketFactory ?? ((url: string) => new WebSocket(url) as unknown as CollabWebSocketLike);
     this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
+    this.initialPingDelayMs = options.initialPingDelayMs ?? null;
     this.cursorThrottleMs = options.cursorThrottleMs ?? DEFAULT_CURSOR_THROTTLE_MS;
     this.liveStrokeThrottleMs = options.liveStrokeThrottleMs ?? DEFAULT_LIVE_STROKE_THROTTLE_MS;
     this.snapshotSyncDebounceMs =
@@ -366,6 +378,8 @@ export class CollabClient {
         this.liveStrokeTimer = null;
       }
       this.pendingLiveStroke = null;
+      this.liveStrokeSentId = null;
+      this.liveStrokeSentPointCount = 0;
       this.lastLiveStrokeSentAt = this.now();
       this.sendMessage({ type: 'stroke:live', stroke: null });
       return;
@@ -381,7 +395,7 @@ export class CollabClient {
       }
       this.pendingLiveStroke = null;
       this.lastLiveStrokeSentAt = nowMs;
-      this.sendMessage({ type: 'stroke:live', stroke });
+      this.dispatchLiveStrokePacket(stroke);
       return;
     }
 
@@ -394,10 +408,35 @@ export class CollabClient {
           const nextStroke = this.pendingLiveStroke;
           this.pendingLiveStroke = null;
           this.lastLiveStrokeSentAt = this.now();
-          this.sendMessage({ type: 'stroke:live', stroke: nextStroke });
+          this.dispatchLiveStrokePacket(nextStroke);
         }
       }, waitMs);
     }
+  }
+
+  private dispatchLiveStrokePacket(stroke: StrokeData): void {
+    // Send lightweight incremental delta (~150B) when appending points to an already-started live stroke.
+    // Shape previews ('__preview-shape__') replace all points on drag, so always send full stroke for those.
+    const canSendDelta =
+      stroke.id !== '__preview-shape__' &&
+      this.liveStrokeSentId === stroke.id &&
+      this.liveStrokeSentPointCount > 0 &&
+      stroke.points.length > this.liveStrokeSentPointCount;
+
+    if (canSendDelta) {
+      const deltaPoints = stroke.points.slice(this.liveStrokeSentPointCount);
+      this.liveStrokeSentPointCount = stroke.points.length;
+      this.sendMessage({
+        type: 'stroke:live-delta',
+        strokeId: stroke.id,
+        points: deltaPoints,
+      });
+      return;
+    }
+
+    this.liveStrokeSentId = stroke.id;
+    this.liveStrokeSentPointCount = stroke.points.length;
+    this.sendMessage({ type: 'stroke:live', stroke });
   }
 
   sendStrokeUpsert(stroke: StrokeData): void {
@@ -699,7 +738,12 @@ export class CollabClient {
 
         peer.cursor = incomingCursor;
         peer.lastSeenAt = this.wallClock();
-        this.emitState();
+        // Fast path: push cursor updates directly to 3D overlay without re-rendering React 60x/sec.
+        if (this.handlers.onRemoteCursor) {
+          this.handlers.onRemoteCursor(msg.peerId, incomingCursor, peer);
+        } else {
+          this.emitState();
+        }
 
         if (this.state.followingPeerId === msg.peerId && incomingCursor.camera) {
           this.handlers.onFollowCamera(
@@ -713,6 +757,12 @@ export class CollabClient {
       case 'stroke:live': {
         if (msg.peerId === selfPeerId) return;
         this.handlers.onRemoteLiveStroke(msg.peerId, msg.stroke);
+        break;
+      }
+
+      case 'stroke:live-delta': {
+        if (msg.peerId === selfPeerId) return;
+        this.handlers.onRemoteLiveStrokeDelta?.(msg.peerId, msg.strokeId, msg.points);
         break;
       }
 
@@ -807,10 +857,12 @@ export class CollabClient {
           msg.message,
         ].slice(-MAX_CHAT_HISTORY);
 
-        if (msg.message.peerId !== selfPeerId) {
+        const isFromSelf = msg.message.peerId === selfPeerId;
+        if (!isFromSelf) {
           this.state.unreadChatCount += 1;
         }
         this.emitState();
+        this.handlers.onChatMessage?.(msg.message, isFromSelf);
         break;
       }
 
@@ -824,6 +876,7 @@ export class CollabClient {
           this.emitState();
         } else {
           const peer = this.state.peers.find((p) => p.peerId === msg.peerId);
+          const prevJoined = Boolean(peer?.voiceJoined);
           if (peer) {
             peer.voiceJoined = msg.joined;
             peer.voiceMuted = msg.muted;
@@ -831,6 +884,13 @@ export class CollabClient {
           this.emitState();
           if (msg.peerId !== selfPeerId) {
             this.handlers.onRemoteVoiceState?.(msg.peerId, msg.joined, msg.muted);
+            if (peer && prevJoined !== msg.joined) {
+              this.handlers.onNotice?.(
+                msg.joined
+                  ? `${peer.displayName} joined Voice Chat`
+                  : `${peer.displayName} left Voice Chat`,
+              );
+            }
           }
         }
         break;
@@ -858,6 +918,7 @@ export class CollabClient {
       }
 
       case 'room:closed': {
+        const wasHost = Boolean(this.state.self?.isHost);
         this.roomClosedByServer = true;
         const prevPeers = this.state.peers;
         this.clearAllTimers();
@@ -871,11 +932,13 @@ export class CollabClient {
 
         const reason = msg.reason || 'Room closed by host.';
         this.connectParams = null;
+        this.hasAppliedWelcomeSnapshot = false;
         this.state = {
           ...createDefaultCollabState(),
           error: reason,
         };
         this.emitState();
+        this.handlers.onRoomClosed?.(reason, wasHost);
         this.handlers.onNotice?.(reason);
         break;
       }
@@ -952,7 +1015,7 @@ export class CollabClient {
 
   private startPingLoop(): void {
     this.stopPingLoop();
-    this.pingTimer = setInterval(() => {
+    const sendPing = () => {
       if (!this.isSocketOpen()) return;
       this.pingCounter += 1;
       const pingTs = this.wallClock() + this.pingCounter;
@@ -966,10 +1029,24 @@ export class CollabClient {
       }
 
       this.sendMessage({ type: 'ping', ts: pingTs });
-    }, this.pingIntervalMs);
+    };
+
+    // Resolve Sync RTT quickly after connect when initialPingDelayMs is configured.
+    if (this.initialPingDelayMs !== null && this.initialPingDelayMs >= 0) {
+      this.initialPingTimer = setTimeout(() => {
+        this.initialPingTimer = null;
+        sendPing();
+      }, Math.min(this.initialPingDelayMs, this.pingIntervalMs));
+    }
+
+    this.pingTimer = setInterval(sendPing, this.pingIntervalMs);
   }
 
   private stopPingLoop(): void {
+    if (this.initialPingTimer !== null) {
+      clearTimeout(this.initialPingTimer);
+      this.initialPingTimer = null;
+    }
     if (this.pingTimer !== null) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
@@ -1096,6 +1173,8 @@ export class CollabClient {
     }
     this.pendingCursor = null;
     this.pendingLiveStroke = null;
+    this.liveStrokeSentId = null;
+    this.liveStrokeSentPointCount = 0;
     this.lastSentCursorDrawing = null;
     this.lastCursorSentAt = -Infinity;
     this.lastLiveStrokeSentAt = -Infinity;

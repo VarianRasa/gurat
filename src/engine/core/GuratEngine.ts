@@ -799,11 +799,21 @@ export class GuratEngine {
   private readonly fillMeshes = new Map<string, THREE.Mesh>();
 
   private readonly overlaysRoot = new THREE.Group();
-  private readonly collabPresence = new CollabPresenceOverlay();
+  private readonly collabPresence = new CollabPresenceOverlay(48);
   private readonly remoteLiveStrokeMeshes = new Map<
     string,
-    { mesh: THREE.Mesh; strokeId: string }
+    {
+      buffer: DynamicStrokeBuffer;
+      mesh: THREE.Mesh;
+      material: THREE.Material;
+      stroke: StrokeData;
+      strokeId: string;
+      brushId: string;
+      canvasId: string | null;
+      canvasLayerId: string | null;
+    }
   >();
+  private lastRemoteUpsertSnapshotMs = 0;
   private isApplyingRemoteOp = false;
   private isHydratingProject = false;
   private readOnlyViewerMode = false;
@@ -1688,40 +1698,106 @@ export class GuratEngine {
 
   applyRemoteLiveStroke(peerId: string, stroke: StrokeData | null): void {
     if (this.disposed || !peerId) return;
-    this.removeRemoteLiveStrokeMesh(peerId);
     if (!stroke || !Array.isArray(stroke.points) || stroke.points.length === 0) {
+      this.removeRemoteLiveStrokeMesh(peerId);
       return;
     }
 
     const cloned = cloneStroke(stroke);
     const preset = getBrushPreset(cloned.brushId);
-    const geometry = buildStrokeGeometry(cloned, preset);
+    const hasPointColor = hasBrushColorDynamics(cloned.material, preset);
+    const canvasId = cloned.canvasId ?? null;
+    const canvasLayerId = cloned.canvasLayerId ?? null;
+    const existing = this.remoteLiveStrokeMeshes?.get(peerId);
+
+    if (
+      existing &&
+      existing.brushId === cloned.brushId &&
+      existing.canvasId === canvasId &&
+      existing.canvasLayerId === canvasLayerId
+    ) {
+      existing.stroke = cloned;
+      existing.strokeId = cloned.id;
+      existing.mesh.userData.collabStrokeId = cloned.id;
+      existing.material = this.syncMaterialInstance(
+        existing.material,
+        cloned.material,
+        preset.grainTextureId,
+        preset.customTipDataUrl,
+        hasPointColor,
+        preset.shaderFx,
+        preset.shaderSpeed,
+      );
+      existing.mesh.material = existing.material;
+      existing.buffer.update(cloned, preset);
+      existing.mesh.visible = true;
+      return;
+    }
+
+    this.removeRemoteLiveStrokeMesh(peerId);
+
+    const buffer = new DynamicStrokeBuffer();
     const material = this.materialFactory.createMaterial(
       cloned.material,
       preset.grainTextureId,
       preset.customTipDataUrl,
       true,
-      Boolean(geometry.userData.guratHasPointColor),
+      hasPointColor,
       preset.shaderFx,
       preset.shaderSpeed,
     );
-    const mesh = new THREE.Mesh(geometry, material);
+    buffer.update(cloned, preset);
+    const mesh = new THREE.Mesh(buffer.geometry, material);
     mesh.name = `collab-live-${peerId}`;
     mesh.frustumCulled = false;
     mesh.userData.collabPeerId = peerId;
     mesh.userData.collabStrokeId = cloned.id;
 
-    const canvasGroup = cloned.canvasId ? this.canvases.getCanvasGroup(cloned.canvasId) : undefined;
-    if (canvasGroup && cloned.canvasId) {
+    const canvasGroup = canvasId ? this.canvases.getCanvasGroup(canvasId) : undefined;
+    if (canvasGroup && canvasId) {
       mesh.position.z =
-        this.canvases.getLayerZOffset(cloned.canvasId, cloned.canvasLayerId ?? '', false) + 0.0004;
+        this.canvases.getLayerZOffset(canvasId, canvasLayerId ?? '', false) + 0.0004;
       canvasGroup.add(mesh);
     } else {
       mesh.position.z = 0;
       this.overlaysRoot.add(mesh);
     }
 
-    this.remoteLiveStrokeMeshes?.set(peerId, { mesh, strokeId: cloned.id });
+    this.remoteLiveStrokeMeshes?.set(peerId, {
+      buffer,
+      mesh,
+      material,
+      stroke: cloned,
+      strokeId: cloned.id,
+      brushId: cloned.brushId,
+      canvasId,
+      canvasLayerId,
+    });
+  }
+
+  applyRemoteLiveStrokeDelta(
+    peerId: string,
+    strokeId: string,
+    deltaPoints: StrokePoint[],
+  ): void {
+    if (this.disposed || !peerId || !strokeId || !Array.isArray(deltaPoints) || deltaPoints.length === 0) {
+      return;
+    }
+    const existing = this.remoteLiveStrokeMeshes?.get(peerId);
+    if (!existing || existing.strokeId !== strokeId) return;
+
+    for (const pt of deltaPoints) {
+      existing.stroke.points.push({
+        ...pt,
+        position: cloneVec3(pt.position),
+        normal: cloneVec3(pt.normal),
+        tilt: [pt.tilt[0], pt.tilt[1]],
+      });
+    }
+    recomputeArcLengthT(existing.stroke.points);
+    const preset = getBrushPreset(existing.brushId);
+    existing.buffer.update(existing.stroke, preset);
+    existing.mesh.visible = true;
   }
 
   applyRemoteStrokeUpsert(stroke: StrokeData): void {
@@ -1736,14 +1812,20 @@ export class GuratEngine {
           }
         }
       }
-      if (this.strokes.has(stroke.id)) {
+      const existed = this.strokes.has(stroke.id);
+      if (existed) {
         this.replaceStrokeInternal(stroke);
       } else {
         this.addStrokeInternal(stroke);
       }
       this.syncStrokeVisibility();
       this.history.recordRemoteRevision(stroke.id, this.history.getTargetRevision(stroke.id) + 1);
-      this.emitSnapshot();
+      // Always notify React immediately when a new stroke arrives; throttle rapid in-place drag/liquify updates.
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (!existed || nowMs - this.lastRemoteUpsertSnapshotMs >= 120) {
+        this.lastRemoteUpsertSnapshotMs = nowMs;
+        this.emitSnapshot();
+      }
     } finally {
       this.isApplyingRemoteOp = false;
     }
@@ -1986,6 +2068,11 @@ export class GuratEngine {
     }
   }
 
+  updateRemotePeerCursor(peer: CollabPeerPresence): void {
+    if (this.disposed) return;
+    this.collabPresence?.updatePeerCursor(peer);
+  }
+
   followRemoteCamera(camera: CameraState, projection?: CameraProjection): void {
     if (this.disposed || !camera) return;
     this.isFollowingRemoteCamera = true;
@@ -2016,13 +2103,8 @@ export class GuratEngine {
     const existing = this.remoteLiveStrokeMeshes?.get(peerId);
     if (!existing) return;
     existing.mesh.parent?.remove(existing.mesh);
-    existing.mesh.geometry.dispose();
-    const mat = existing.mesh.material;
-    if (Array.isArray(mat)) {
-      for (const m of mat) this.materialFactory.releaseMaterial(m);
-    } else {
-      this.materialFactory.releaseMaterial(mat);
-    }
+    existing.buffer.dispose();
+    this.materialFactory.releaseMaterial(existing.material);
     this.remoteLiveStrokeMeshes.delete(peerId);
   }
 
@@ -9953,6 +10035,9 @@ export class GuratEngine {
     this.shapeCanvasLayerId = null;
     this.shapePlaneAnchor = null;
     this.hideStrokePreviews();
+    if (!this.isApplyingRemoteOp && !this.isHydratingProject) {
+      this.events.emit('collabLiveStroke', null);
+    }
 
     if (!start || !end) return;
     const points = this.buildShapePoints(start, end);
@@ -10030,6 +10115,9 @@ export class GuratEngine {
       points,
     };
     this.updatePreviewStroke(previewStroke);
+    if (!this.isApplyingRemoteOp && !this.isHydratingProject) {
+      this.events.emit('collabLiveStroke', cloneStroke(previewStroke));
+    }
   }
 
   fillRegionAtClientPoint(clientX: number, clientY: number): boolean {

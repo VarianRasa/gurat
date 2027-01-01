@@ -403,81 +403,153 @@ export default function App() {
     return voice;
   }, []);
 
+  const restorePersonalLocalCanvas = useCallback(async () => {
+    const activeEngine = engineRef.current;
+    if (!activeEngine) return;
+    // Immediately clear the Host's canvas so it cannot linger, be edited, or be saved locally.
+    const blank = createDefaultProject(createProjectId(), 'Untitled Sketch');
+    activeEngine.hydrateProject(blank);
+    setSaveStatus('Saved');
+
+    const store = projectStoreRef.current;
+    if (!store || !storageAvailableRef.current) return;
+    try {
+      const summaries = await store.listProjects();
+      for (const summary of summaries) {
+        const candidate = await store.loadProject(summary.id);
+        if (candidate) {
+          // Only hydrate if the user did not join another room while loading
+          if (useGuratStore.getState().collabState.roomId === null) {
+            activeEngine.hydrateProject(candidate);
+            setProjects(summaries);
+          }
+          return;
+        }
+      }
+      if (useGuratStore.getState().collabState.roomId === null) {
+        await store.saveProject(blank, activeEngine.captureThumbnail());
+        setProjects(await store.listProjects());
+      }
+    } catch {
+      // Fallback blank canvas is already hydrated.
+    }
+  }, []);
+
   const getOrCreateCollabClient = useCallback((): CollabClient => {
     getOrCreateCollabVoice();
     if (collabClientRef.current) return collabClientRef.current;
 
-    const client = new CollabClient({
-      onStateChange(next) {
-        const activeEngine = engineRef.current;
-        useGuratStore.getState().setCollabState(next);
-        activeEngine?.setCollabPeers?.(next.peers);
-        const isReadOnly =
-          next.status === 'connected' &&
-          (next.self?.role === 'viewer' || Boolean(next.upgradeRequired));
-        activeEngine?.setReadOnlyViewerMode?.(isReadOnly);
-        if (next.status === 'disconnected') {
-          useGuratStore.getState().setCollabBadges([]);
-          collabVoiceRef.current?.leaveVoice(false);
-        }
+    const client = new CollabClient(
+      {
+        onStateChange(next) {
+          const activeEngine = engineRef.current;
+          useGuratStore.getState().setCollabState(next);
+          activeEngine?.setCollabPeers?.(next.peers);
+          const isReadOnly =
+            next.status === 'connected' &&
+            (next.self?.role === 'viewer' || Boolean(next.upgradeRequired));
+          activeEngine?.setReadOnlyViewerMode?.(isReadOnly);
+          if (next.status === 'disconnected') {
+            useGuratStore.getState().setCollabBadges([]);
+            collabVoiceRef.current?.leaveVoice(false);
+          }
+        },
+        onWelcomeSnapshot(snapshotJson) {
+          engineRef.current?.applyRemoteSnapshotJson?.(snapshotJson);
+        },
+        onRemoteLiveStroke(peerId, stroke) {
+          engineRef.current?.applyRemoteLiveStroke?.(peerId, stroke);
+        },
+        onRemoteLiveStrokeDelta(peerId, strokeId, points) {
+          engineRef.current?.applyRemoteLiveStrokeDelta?.(peerId, strokeId, points);
+        },
+        onRemoteCursor(_peerId, _cursor, peer) {
+          engineRef.current?.updateRemotePeerCursor?.(peer);
+        },
+        onRemoteStrokeUpsert(stroke) {
+          engineRef.current?.applyRemoteStrokeUpsert?.(stroke);
+        },
+        onRemoteStrokeDelete(strokeId) {
+          engineRef.current?.applyRemoteStrokeDelete?.(strokeId);
+        },
+        onRemoteFillUpsert(fill) {
+          engineRef.current?.applyRemoteFillUpsert?.(fill);
+        },
+        onRemoteFillDelete(fillId) {
+          engineRef.current?.applyRemoteFillDelete?.(fillId);
+        },
+        onRemoteScenePatch(patch) {
+          engineRef.current?.applyRemoteScenePatch?.(patch);
+        },
+        onRemoteStudioOp(op, revision) {
+          engineRef.current?.applyRemoteStudioOp?.(op, revision);
+        },
+        onStudioAck(result) {
+          engineRef.current?.recordLocalTargetRevision?.(result.targetId, result.revision);
+        },
+        onStudioConflict() {
+          useGuratStore
+            .getState()
+            .showToast('Sync conflict: your local copy was kept for re-apply after sync.');
+        },
+        onFollowCamera(camera, projection) {
+          engineRef.current?.followRemoteCamera?.(camera, projection);
+        },
+        onRemoteVoiceState(peerId, joined, muted) {
+          collabVoiceRef.current?.handleRemoteVoiceState(peerId, joined, muted);
+        },
+        onRemoteVoiceSignal(signal) {
+          void collabVoiceRef.current?.handleIncomingSignal(signal);
+        },
+        onChatMessage(message, isFromSelf) {
+          if (isFromSelf) return;
+          if (!useGuratStore.getState().collabModalOpen) {
+            const preview =
+              message.text.length > 64 ? `${message.text.slice(0, 64)}...` : message.text;
+            useGuratStore.getState().showToast(`${message.displayName}: ${preview}`);
+          }
+        },
+        onRoomClosed(reason, wasHost) {
+          engineRef.current?.setReadOnlyViewerMode?.(false);
+          engineRef.current?.setCollabPeers?.([]);
+          setCollabBadges([]);
+          autoUpgradedRoomRef.current = null;
+          updateCollabUrlQuery(null);
+          if (!wasHost) {
+            setCollabModalOpen(false);
+            void restorePersonalLocalCanvas();
+            useGuratStore
+              .getState()
+              .showToast(`${reason} Returned to your own canvas.`);
+          }
+        },
+        onPeerLeft(peerId) {
+          collabVoiceRef.current?.handlePeerLeftRoom(peerId);
+        },
+        onNotice(message) {
+          // Avoid duplicate toast if room:closed already notified the ejected guest
+          if (message === 'Host ended the session.' || message === 'Room closed by host.') {
+            return;
+          }
+          useGuratStore.getState().showToast(message);
+        },
+        getLocalSnapshotJson() {
+          const activeEngine = engineRef.current;
+          if (!activeEngine) return null;
+          return serializeGuratProject(activeEngine.serializeProject());
+        },
       },
-      onWelcomeSnapshot(snapshotJson) {
-        engineRef.current?.applyRemoteSnapshotJson?.(snapshotJson);
+      {
+        cursorThrottleMs: 16,
+        liveStrokeThrottleMs: 16,
+        initialPingDelayMs: 180,
+        snapshotSyncDebounceMs: 6000,
       },
-      onRemoteLiveStroke(peerId, stroke) {
-        engineRef.current?.applyRemoteLiveStroke?.(peerId, stroke);
-      },
-      onRemoteStrokeUpsert(stroke) {
-        engineRef.current?.applyRemoteStrokeUpsert?.(stroke);
-      },
-      onRemoteStrokeDelete(strokeId) {
-        engineRef.current?.applyRemoteStrokeDelete?.(strokeId);
-      },
-      onRemoteFillUpsert(fill) {
-        engineRef.current?.applyRemoteFillUpsert?.(fill);
-      },
-      onRemoteFillDelete(fillId) {
-        engineRef.current?.applyRemoteFillDelete?.(fillId);
-      },
-      onRemoteScenePatch(patch) {
-        engineRef.current?.applyRemoteScenePatch?.(patch);
-      },
-      onRemoteStudioOp(op, revision) {
-        engineRef.current?.applyRemoteStudioOp?.(op, revision);
-      },
-      onStudioAck(result) {
-        engineRef.current?.recordLocalTargetRevision?.(result.targetId, result.revision);
-      },
-      onStudioConflict() {
-        useGuratStore
-          .getState()
-          .showToast('Sync conflict: your local copy was kept for re-apply after sync.');
-      },
-      onFollowCamera(camera, projection) {
-        engineRef.current?.followRemoteCamera?.(camera, projection);
-      },
-      onRemoteVoiceState(peerId, joined, muted) {
-        collabVoiceRef.current?.handleRemoteVoiceState(peerId, joined, muted);
-      },
-      onRemoteVoiceSignal(signal) {
-        void collabVoiceRef.current?.handleIncomingSignal(signal);
-      },
-      onPeerLeft(peerId) {
-        collabVoiceRef.current?.handlePeerLeftRoom(peerId);
-      },
-      onNotice(message) {
-        useGuratStore.getState().showToast(message);
-      },
-      getLocalSnapshotJson() {
-        const activeEngine = engineRef.current;
-        if (!activeEngine) return null;
-        return serializeGuratProject(activeEngine.serializeProject());
-      },
-    });
+    );
 
     collabClientRef.current = client;
     return client;
-  }, [getOrCreateCollabVoice]);
+  }, [getOrCreateCollabVoice, restorePersonalLocalCanvas, setCollabBadges, setCollabModalOpen]);
 
   const handleCreateCollabRoom = useCallback(async () => {
     const activeEngine = engineRef.current;
@@ -597,6 +669,8 @@ export default function App() {
   );
 
   const handleLeaveCollabRoom = useCallback(() => {
+    const prevCollab = useGuratStore.getState().collabState;
+    const wasGuestInHostRoom = prevCollab.roomId !== null && !prevCollab.self?.isHost;
     collabVoiceRef.current?.leaveVoice(false);
     collabClientRef.current?.disconnect();
     engineRef.current?.setReadOnlyViewerMode?.(false);
@@ -605,7 +679,13 @@ export default function App() {
     setCollabActionError(null);
     autoUpgradedRoomRef.current = null;
     updateCollabUrlQuery(null);
-  }, [setCollabBadges]);
+    if (wasGuestInHostRoom) {
+      void restorePersonalLocalCanvas();
+      useGuratStore.getState().showToast('Left live session. Returned to your own canvas.');
+    } else {
+      useGuratStore.getState().showToast('Left live session.');
+    }
+  }, [restorePersonalLocalCanvas, setCollabBadges]);
 
   const handleEndCollabRoomForAll = useCallback(() => {
     const roomId = useGuratStore.getState().collabState.roomId;
@@ -1722,6 +1802,13 @@ export default function App() {
 
   const handleQuickSave = useCallback(async () => {
     if (!engine) return;
+    const activeCollab = useGuratStore.getState().collabState;
+    if (activeCollab.roomId !== null && !activeCollab.self?.isHost) {
+      useGuratStore
+        .getState()
+        .showToast('This live canvas belongs to the Host and syncs automatically.');
+      return;
+    }
     const store = projectStoreRef.current;
     await flushAutoSaveNow(store);
     if (!store) return;

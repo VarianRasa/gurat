@@ -1222,7 +1222,7 @@ export class GuratCollabRoom {
       return;
     }
 
-    if (type === 'stroke:live') {
+    if (type === 'stroke:live' || type === 'stroke:live-delta') {
       if (peer.role !== 'editor') {
         this.sendJson(ws, {
           type: 'error',
@@ -1234,7 +1234,7 @@ export class GuratCollabRoom {
       this.broadcast(
         {
           ...msg,
-          type: 'stroke:live',
+          type,
           peerId: peer.peerId,
         },
         ws,

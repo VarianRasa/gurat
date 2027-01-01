@@ -26,7 +26,7 @@ interface PeerCursorVisual {
 }
 
 const DEFAULT_CURSOR_COLOR = '#38bdf8';
-const SMOOTHING_RATE = 22;
+const DEFAULT_SMOOTHING_RATE = 22;
 const IDLE_MARKER_SCALE = 1.0;
 const DRAWING_MARKER_SCALE = 1.32;
 const MAX_DT_SEC = 0.25;
@@ -42,9 +42,14 @@ export class CollabPresenceOverlay {
   private readonly dotGeometry: THREE.SphereGeometry;
   private readonly entries = new Map<string, PeerCursorVisual>();
   private readonly tmpProjected = new THREE.Vector3();
+  private readonly smoothingRate: number;
   private disposed = false;
 
-  constructor() {
+  constructor(smoothingRate = DEFAULT_SMOOTHING_RATE) {
+    this.smoothingRate =
+      Number.isFinite(smoothingRate) && smoothingRate > 0
+        ? smoothingRate
+        : DEFAULT_SMOOTHING_RATE;
     this.root = new THREE.Group();
     this.root.name = 'gurat-collab-presence';
 
@@ -94,6 +99,33 @@ export class CollabPresenceOverlay {
     }
   }
 
+  /**
+   * O(1) fast-path update for a single peer's 3D cursor without rebuilding the full peer list.
+   */
+  updatePeerCursor(peer: CollabPeerPresence): void {
+    if (this.disposed || !peer.cursor) return;
+    const colorHex = peer.cursor.color || peer.color || DEFAULT_CURSOR_COLOR;
+    const [px, py, pz] = peer.cursor.position;
+
+    const existing = this.entries.get(peer.peerId);
+    if (existing) {
+      existing.displayName = peer.displayName;
+      existing.role = peer.role;
+      existing.isDrawing = peer.cursor.isDrawing;
+      existing.targetPos.set(px, py, pz);
+      if (existing.colorHex !== colorHex) {
+        existing.colorHex = colorHex;
+        existing.haloMaterial.color.set(colorHex);
+        existing.dotMaterial.color.set(colorHex);
+        existing.dropLineMaterial.color.set(colorHex);
+      }
+    } else {
+      const entry = this.createEntry(peer, colorHex, px, py, pz);
+      this.entries.set(peer.peerId, entry);
+      this.root.add(entry.group);
+    }
+  }
+
   update(
     dtSec: number,
     camera: THREE.Camera,
@@ -107,7 +139,7 @@ export class CollabPresenceOverlay {
     camera.updateMatrixWorld();
 
     const clampedDt = Math.max(0, Math.min(MAX_DT_SEC, Number.isFinite(dtSec) ? dtSec : 0));
-    const lerpAlpha = clampedDt > 0 ? 1 - Math.exp(-SMOOTHING_RATE * clampedDt) : 0;
+    const lerpAlpha = clampedDt > 0 ? 1 - Math.exp(-this.smoothingRate * clampedDt) : 0;
     const badges: CollabProjectedBadge[] = [];
 
     for (const entry of this.entries.values()) {

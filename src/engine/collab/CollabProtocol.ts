@@ -7,6 +7,7 @@ import type {
   GroupData,
   GuideData,
   StrokeData,
+  StrokePoint,
   Vec3,
 } from '../core/types';
 
@@ -213,6 +214,7 @@ export type CollabClientMessage =
   | { type: 'ping'; ts: number }
   | { type: 'cursor'; cursor: CollabCursorPayload }
   | { type: 'stroke:live'; stroke: StrokeData | null }
+  | { type: 'stroke:live-delta'; strokeId: string; points: StrokePoint[] }
   | { type: 'stroke:upsert'; stroke: StrokeData }
   | { type: 'stroke:delete'; strokeId: string }
   | { type: 'fill:upsert'; fill: FillPolygonData }
@@ -256,6 +258,7 @@ export type CollabServerMessage =
   | { type: 'peer:leave'; peerId: string }
   | { type: 'cursor'; peerId: string; cursor: CollabCursorPayload }
   | { type: 'stroke:live'; peerId: string; stroke: StrokeData | null }
+  | { type: 'stroke:live-delta'; peerId: string; strokeId: string; points: StrokePoint[] }
   | { type: 'stroke:upsert'; peerId: string; seq: number; stroke: StrokeData }
   | { type: 'stroke:delete'; peerId: string; seq: number; strokeId: string }
   | { type: 'fill:upsert'; peerId: string; seq: number; fill: FillPolygonData }
