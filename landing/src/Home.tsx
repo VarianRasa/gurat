@@ -1,6 +1,7 @@
 ﻿import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Box, Brush, Layers3, MousePointer2, RotateCcw } from 'lucide-react';
-import { guides, studio } from './content';
+import { ArrowDown, ArrowUpRight, Brush, MousePointer2, RotateCcw } from 'lucide-react';
+import { studio } from './content';
+import { Tour } from './Tour';
 import type { mountScene } from './scene';
 
 const colors = [
@@ -35,7 +36,7 @@ export function Home() {
           <p>Tuangkan ide dalam goresan, bentuk, dan warna. Gurat adalah studio sketsa 3D yang langsung bisa kamu buka di browser.</p>
           <div className="hero-actions">
             <a className="button accent" href={studio}>Mulai menggambar <ArrowUpRight size={19} /></a>
-            <a className="quiet" href="/panduan">Baca panduan</a>
+            <a className="quiet" href="#tur">Jelajahi fitur <ArrowDown size={16} /></a>
           </div>
         </div>
         <div className="playground">
@@ -68,24 +69,6 @@ export function Home() {
         </div>
       </div>
     </section>
-    <section className="shell overview">
-      <div className="section-heading">
-        <h2>Dari garis pertama ke bentuk 3D.</h2>
-        <a className="quiet" href="/panduan">Semua panduan <ArrowUpRight size={16} /></a>
-      </div>
-      <div className="feature-grid">
-        {[{ icon: Box, guide: guides[1] }, { icon: Brush, guide: guides[2] }, { icon: Layers3, guide: guides[3] }].map(({ icon: Icon, guide }) =>
-          <a className="feature" key={guide.id} href={'/panduan#' + guide.id}>
-            <Icon size={26} />
-            <h3>{guide.title}</h3>
-            <p>{guide.intro}</p>
-            <ArrowUpRight className="feature-arrow" size={19} />
-          </a>)}
-      </div>
-      <div className="community-callout">
-        <div><h2>Temukan goresan baru.</h2><p>Jelajahi karya 3D dan preset brush yang dibagikan kreator Gurat.</p></div>
-        <a className="button accent" href="/komunitas">Jelajahi komunitas <ArrowUpRight size={18} /></a>
-      </div>
-    </section>
+    <Tour />
   </>;
 }
