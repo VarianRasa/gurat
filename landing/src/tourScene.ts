@@ -278,7 +278,7 @@ export function mountTour(host: HTMLDivElement, readProgress: () => number, onRe
     const ease = 1 - Math.exp(-11 * dt);
     const target = readProgress();
     progress = still ? Math.round(target) : THREE.MathUtils.lerp(progress, target, ease);
-    if (!still) time += dt;
+    if (!still && time < 4) time += dt;
     tilt.x = THREE.MathUtils.lerp(tilt.x, rotation.x + pointer.y * 0.23, still ? 1 : ease);
     tilt.y = THREE.MathUtils.lerp(tilt.y, rotation.y + pointer.x * 0.32, still ? 1 : ease);
 

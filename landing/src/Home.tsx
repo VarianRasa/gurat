@@ -1,29 +1,38 @@
 ﻿import { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUpRight, Brush, MousePointer2, RotateCcw } from 'lucide-react';
+import { Brush, MousePointer2, RotateCcw } from 'lucide-react';
 import { studio } from './content';
 import { Tour } from './Tour';
-import { RibbonFieldBackground } from '@designcodeio/threeui/components/RibbonFieldBackground';
 import { StudioFilm } from './StudioFilm';
-import { lazy, Suspense } from 'react';
-
-const Network = lazy(async () => ({
-  default: (await import('@designcodeio/threeui/components/ConstellationField')).ConstellationField,
-}));
-
-function FinaleBackground() {
-  const host = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting),
-      { rootMargin: '240px' });
-    if (host.current) observer.observe(host.current);
-    return () => observer.disconnect();
-  }, []);
-  return <div ref={host} className="star-field" aria-hidden="true" inert>
-    {visible && <Suspense fallback={null}><Network mode="dark" variant="particle-network" /></Suspense>}
-  </div>;
-}
 import type { mountScene } from './scene';
+
+function Atelier() {
+  const room = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const element = room.current!;
+    const media = matchMedia('(prefers-reduced-motion: reduce)');
+    function move(event: PointerEvent) {
+      if (media.matches) return;
+      element.style.setProperty('--yaw', (event.clientX / innerWidth - .5) * 6 + 'deg');
+      element.style.setProperty('--pitch', (.5 - event.clientY / innerHeight) * 4 + 'deg');
+    }
+    element.addEventListener('pointermove', move);
+    return () => element.removeEventListener('pointermove', move);
+  }, []);
+  return <section className="atelier" ref={room}>
+    <img src="/atelier.webp" alt="Maskot Gurat membawa tablet dan pena di studio bercat biru dan kuning" width="1920" height="1080" fetchPriority="high" />
+    <div className="wall left-wall">
+      <h1>Gurat <span>Studio 3D</span></h1>
+      <p>Gambar di ruang tiga dimensi<br />langsung dari browser.</p>
+      <a href={studio}>Mulai menggambar</a>
+    </div>
+    <nav className="wall right-wall" aria-label="Coba Gurat">
+      <strong>Coba sendiri</strong>
+      <a href="#maskot">Putar maskot</a>
+      <a href="#film">Tonton prosesnya</a>
+      <a href="#tur">Tur fitur 3D</a>
+    </nav>
+  </section>;
+}
 
 const colors = [
   { name: 'Koral', value: '#ff6b57' }, { name: 'Biru', value: '#5279ff' },
@@ -35,6 +44,7 @@ export function Home() {
   const scene = useRef<ReturnType<typeof mountScene> | null>(null);
   const [mode, setMode] = useState<'orbit' | 'draw'>('orbit');
   const [color, setColor] = useState(colors[0].value);
+  const [portrait, setPortrait] = useState(true);
   const [status, setStatus] = useState<'loading' | 'ready' | 'fallback'>('loading');
   const settings = useRef({ mode, color });
 
@@ -50,15 +60,18 @@ export function Home() {
   }, []);
 
   return <>
-    <section className="hero">
-      <div className="ribbon-sky" aria-hidden="true"><RibbonFieldBackground speed={0.45} pointerAmount={0.75} /></div>
+    <Atelier />
+    <section className="hero" id="maskot">
       <div className="shell hero-grid">
         <div className="hero-copy">
-          <h1>Sketsa<br />dalam <em>3D.</em></h1>
-          <p>Gambar di udara, putar kanvas, lalu lanjutkan dari sisi lain. Coba langsung di browser dengan Gurat Studio.</p>
+          <h2>{portrait ? 'Di balik logo Gurat' : 'Goresan di udara'}</h2>
+          <p>{portrait ? 'Potret ini dibuat di Gurat Studio. Putar ke samping untuk melihat jarak antara rambut, wajah, dan pena.' : 'Pilih warna, tarik garis di kanvas, lalu pilih Orbit untuk melihat hasilnya dari sisi lain.'}</p>
           <div className="hero-actions">
-            <a className="button accent" href={studio}>Mulai menggambar <ArrowUpRight size={19} /></a>
-            <a className="quiet" href="#tur">Jelajahi fitur <ArrowDown size={16} /></a>
+            {status === 'ready' && <button className="button accent" onClick={() => {
+              scene.current?.setPortrait(!portrait);
+              setPortrait(!portrait);
+            }}>{portrait ? 'Coba objek pita' : 'Lihat maskot'}</button>}
+            <a className="quiet" href="/panduan#ruang">Panduan kamera</a>
           </div>
         </div>
         <div className="playground">
@@ -86,7 +99,7 @@ export function Home() {
             {status === 'loading' ? 'Memuat kanvas 3D…'
               : status === 'fallback' ? 'Pratinjau statis. Demo memerlukan WebGL.'
               : mode === 'orbit' ? 'Seret atau gunakan tombol panah untuk memutar.'
-              : 'Seret di kanvas untuk membuat goresan.'}
+              : 'Seret untuk menggambar atau tekan Enter di kanvas untuk memberi titik.'}
           </p>
         </div>
       </div>
@@ -94,9 +107,8 @@ export function Home() {
     <StudioFilm />
     <Tour />
     <section className="studio-finale">
-      <FinaleBackground />
       <h2>Giliranmu menggambar.</h2>
-      <a className="button accent" href={studio}>Buka Gurat Studio <ArrowUpRight size={18} /></a>
+      <a className="button accent" href={studio}>Buka Gurat Studio</a>
     </section>
   </>;
 }

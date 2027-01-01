@@ -10,7 +10,7 @@ export function Clip({ orbit }: { orbit: boolean }) {
 
 export function StudioFilm() {
   const [orbit, setOrbit] = useState(false);
-  return <section className="film">
+  return <section className="film" id="film">
     <div className="shell film-layout">
       <div>
         <h2>{orbit ? 'Satu sketsa, tiga bidang.' : 'Lima garis jadi bunga.'}</h2>

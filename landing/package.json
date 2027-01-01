@@ -9,6 +9,8 @@
     "deploy": "wrangler pages deploy --branch main"
   },
   "dependencies": {
-    "@designcodeio/threeui": "^1.2.0"
+    "@designcodeio/threeui": "^1.2.0",
+    "@fontsource/barlow-condensed": "^6.0.3",
+    "@fontsource/plus-jakarta-sans": "^6.0.2"
   }
 }

@@ -1,5 +1,6 @@
 ﻿import * as THREE from 'three';
 
+import { makePortrait } from './portrait';
 type Settings = { mode: 'orbit' | 'draw'; color: string };
 const palette = [0x3658ff, 0xb79aff, 0xff6857, 0xffe9ce];
 
@@ -62,7 +63,7 @@ export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
   host.append(renderer.domElement);
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 60);
+  const camera = new THREE.PerspectiveCamera(36, 1, 1, 60);
   camera.position.set(0, 0.18, 9.5);
   camera.lookAt(0, 0, 0);
   scene.add(new THREE.HemisphereLight(0xe6edff, 0x242b57, 2.3));
@@ -76,7 +77,11 @@ export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
   const ink = new THREE.Group();
   scene.add(stage);
   stage.add(ink);
-  for (let i = 0; i < palette.length; i++) stage.add(ribbon(i));
+  const ribbons = new THREE.Group();
+  for (let i = 0; i < palette.length; i++) ribbons.add(ribbon(i));
+  const mascot = makePortrait();
+  ribbons.visible = false;
+  stage.add(mascot, ribbons);
 
   const guide = new THREE.Group();
   for (let index = 0; index < 3; index++) {
@@ -110,7 +115,7 @@ export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
     if (!visible || document.hidden) return;
     const dt = Math.min((time - previousTime) / 1000, 0.05);
     previousTime = time;
-    if (!reduce.matches && !gesture?.stroke) motionTime += dt;
+    if (!reduce.matches && motionTime < 4 && !gesture?.stroke) motionTime += dt;
     const damping = reduce.matches ? 1 : 1 - Math.exp(-9 * dt);
     if (!gesture?.stroke) {
       stage.rotation.x += (tilt.y + hover.y * 0.14 - stage.rotation.x) * damping;
@@ -211,6 +216,20 @@ export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
   function leave() { hover.set(0, 0); renderSoon(); }
 
   function keydown(event: KeyboardEvent) {
+    if (event.key === 'Enter' && readSettings().mode === 'draw') {
+      event.preventDefault();
+      const mark = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 8),
+        new THREE.MeshBasicMaterial({ color: readSettings().color }));
+      mark.position.copy(stage.worldToLocal(new THREE.Vector3(0, 0, 2.6)));
+      ink.add(mark);
+      if (ink.children.length > 32) {
+        const oldest = ink.children[0];
+        ink.remove(oldest);
+        disposeObject(oldest);
+      }
+      renderSoon();
+      return;
+    }
     const deltas: Record<string, [number, number]> = {
       ArrowLeft: [-0.19, 0], ArrowRight: [0.19, 0], ArrowUp: [0, -0.19], ArrowDown: [0, 0.19],
     };
@@ -230,6 +249,12 @@ export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
   renderSoon();
 
   return {
+    setPortrait(show: boolean) {
+      mascot.visible = show;
+      ribbons.visible = !show;
+      tilt.set(0, 0);
+      renderSoon();
+    },
     reset() {
       gesture = null;
       tilt.set(0, 0);
