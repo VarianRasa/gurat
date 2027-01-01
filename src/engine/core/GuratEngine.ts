@@ -1,6 +1,8 @@
 import { StudioController, type StudioId } from './StudioController';
 import { PenDraft } from '../vector/PenDraft';
 import { pencilPath, recoverPath, samplePath, type VectorNode } from '../vector/VectorPath';
+import { PixelBrush } from '../pixel/PixelBrush';
+import type { PixelTool } from '../pixel/PixelTools';
 import * as THREE from 'three';
 import {
   TransformControls,
@@ -261,6 +263,10 @@ export interface EngineSnapshot {
   projectName: string;
   activeTool: ToolId;
   activeStudio?: StudioId;
+  pixelTool?: PixelTool;
+  pickingPixelSource?: boolean;
+  pixelSelectedOnly?: boolean;
+  pixelVolume?: boolean;
   penNodeCount?: number;
   shapeKind: ShapeKind;
   brushId: string;
@@ -457,6 +463,7 @@ function decodePngDataUrlToBytes(dataUrl: string): Uint8Array | null {
 
 function cloneStroke(stroke: StrokeData): StrokeData {
   return {
+    ...(stroke.pixelPaint && { pixelPaint: stroke.pixelPaint }),
     id: stroke.id,
     groupId: stroke.groupId,
     guideId: stroke.guideId,
@@ -908,6 +915,12 @@ export class GuratEngine {
   private suppressActiveDrawUntilEnd = false;
   private studioSample: DrawPointerSample | null = null;
   private penDraft: PenDraft | null = null;
+  private readonly pixelBrush = new PixelBrush();
+  private pixelTool: PixelTool = 'smudge';
+  private pickingPixelSource = false;
+  private pixelSelectedOnly = false;
+  private pixelVolume = false;
+  private paintingPixels = false;
   private penDragStart: DrawPointerSample | null = null;
   private readonly studio = new StudioController(
     () => {
@@ -1399,6 +1412,10 @@ export class GuratEngine {
       projectName: this.projectName,
       activeTool: this.tools.getTool(),
       activeStudio: this.studio?.active ?? 'draw',
+      pixelTool: this.pixelTool,
+      pickingPixelSource: this.pickingPixelSource,
+      pixelSelectedOnly: this.pixelSelectedOnly,
+      pixelVolume: this.pixelVolume,
       penNodeCount: this.penDraft?.count ?? 0,
       shapeKind: this.tools.getShapeKind(),
       brushId: this.brushId,
@@ -8452,6 +8469,61 @@ export class GuratEngine {
     }
   }
 
+  configurePixels(tool: PixelTool, options: { source?: boolean; selected?: boolean; volume?: boolean } = {}): void {
+    if (this.studio.active !== 'pixel' || this.guardViewerMode()) return;
+    this.pixelTool = tool;
+    this.pickingPixelSource = options.source ?? false;
+    this.pixelSelectedOnly = options.selected ?? this.pixelSelectedOnly;
+    this.pixelVolume = options.volume ?? this.pixelVolume;
+    this.setTool('retouch');
+  }
+
+  private paintPixels(sample: DrawPointerSample): void {
+    const ray = this.sampleToRay(sample.clientX, sample.clientY);
+    const hit = this.pickAccessibleStrokeMesh(ray);
+    if (!hit || !(hit.object instanceof THREE.Mesh)) return;
+    const mesh = hit.object;
+    const stroke = this.strokes.get(mesh.userData.strokeId);
+    if (!stroke || stroke.isMaskStroke) return;
+    if (this.pickingPixelSource) {
+      this.pixelBrush.source(mesh, hit);
+      this.pickingPixelSource = false;
+      this.emitSnapshot();
+      return;
+    }
+    if (this.pixelSelectedOnly && !this.tools.getSelection().includes(stroke.id)) return;
+    const pressure = sample.pointerType === 'pen' ? sample.pressure : 1;
+    const radius = Math.max(.025, this.brushSize * (this.pixelVolume ? 4 : 2));
+    this.pixelBrush.dab(mesh, hit, radius, this.brushOpacity * pressure,
+      {volume: this.pixelVolume, alphaLocked: !!stroke.alphaLocked});
+  }
+
+  private finishPixels(): void {
+    if (!this.paintingPixels) return;
+    this.paintingPixels = false;
+    const command = this.pixelBrush.end();
+    if (!command) return;
+    const edits = command.meshes.flatMap(mesh => {
+      const id = mesh.userData.strokeId as string;
+      const stroke = this.strokes.get(id);
+      if (!stroke || this.strokeMeshes.get(id) !== mesh) return [];
+      const before = stroke.pixelPaint;
+      const after = this.pixelBrush.record(mesh);
+      stroke.pixelPaint = after;
+      return [{ id, before, after }];
+    });
+    if (!edits.length) return;
+    const apply = (side: 'before' | 'after') => {
+      for (const edit of edits) {
+        const stroke = this.strokes.get(edit.id);
+        if (stroke) this.replaceStrokeInternal({...stroke, pixelPaint: edit[side]});
+      }
+    };
+    this.history.pushExecuted({ label: command.label, execute: () => apply('after'), undo: () => apply('before') });
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
   private handleDrawStart(sample: DrawPointerSample): void {
     if (this.disposed) return;
     this.suppressActiveDrawUntilEnd = false;
@@ -8497,6 +8569,12 @@ export class GuratEngine {
     const tool = this.tools.getTool();
     if (tool === 'draw') {
       this.beginStrokeDraw(sample);
+    } else if (tool === 'retouch') {
+      if (!this.pickingPixelSource) {
+        this.pixelBrush.begin(this.pixelTool, this.material.color);
+        this.paintingPixels = true;
+      }
+      this.paintPixels(sample);
     } else if (tool === 'pen') {
       this.beginPenNode(sample);
     } else if (tool === 'shape') {
@@ -8550,6 +8628,8 @@ export class GuratEngine {
     const tool = this.tools.getTool();
     if (tool === 'draw') {
       this.moveStrokeDraw(sample);
+    } else if (tool === 'retouch' && this.paintingPixels) {
+      this.paintPixels(sample);
     } else if (tool === 'pen') {
       this.dragPenNode(sample);
     } else if (tool === 'shape') {
@@ -8595,6 +8675,8 @@ export class GuratEngine {
     const tool = this.tools.getTool();
     if (tool === 'draw') {
       this.endStrokeDraw(sample);
+    } else if (tool === 'retouch') {
+      this.finishPixels();
     } else if (tool === 'pen') {
       this.penDragStart = null;
     } else if (tool === 'shape') {
@@ -11186,6 +11268,10 @@ export class GuratEngine {
   }
 
   private cancelTransientDrawings(): void {
+    if (this.paintingPixels) {
+      this.pixelBrush.end()?.undo();
+      this.paintingPixels = false;
+    }
     if (this.penDraft) this.clearCurveHandlesOverlay();
     this.penDraft = null;
     this.penDragStart = null;
@@ -11254,6 +11340,7 @@ export class GuratEngine {
     }
 
     this.strokeMeshes.set(cloned.id, mesh);
+    if (cloned.pixelPaint) this.pixelBrush.restore(mesh, cloned.pixelPaint);
     this.applyRenderStateToMesh(
       mesh,
       cloned.groupId,
@@ -11324,6 +11411,7 @@ export class GuratEngine {
       preset.shaderSpeed,
     );
 
+    this.pixelBrush?.restore(existingMesh, cloned.pixelPaint);
     const targetParent =
       (cloned.canvasId ? this.canvases.getCanvasGroup(cloned.canvasId) : undefined) ??
       this.strokesRoot;

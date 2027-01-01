@@ -434,6 +434,7 @@ function applySurfaceState(
     material.depthWrite = !material.transparent;
   }
 
+  if (material.userData.pixelCorrections) material.transparent = true;
   if (material.transparent !== wasTransparent) {
     material.needsUpdate = true;
   }

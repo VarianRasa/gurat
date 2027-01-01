@@ -436,6 +436,7 @@ export interface FillPolygonData {
 }
 
 export interface StrokeData {
+  pixelPaint?: import('../pixel/PixelBrush').PaintRecord;
   id: string;
   groupId: string;
   guideId: string | null;
@@ -720,6 +721,7 @@ export interface CameraState {
 }
 
 export type ToolId =
+  | 'retouch'
   | 'pen'
   | 'draw'
   | 'shape'

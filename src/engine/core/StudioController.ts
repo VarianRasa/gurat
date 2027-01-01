@@ -10,7 +10,7 @@ type Studio = {
 export const studios: Record<StudioId, Studio> = {
   draw: { label: 'Draw', tools: { draw: 'b', shape: 'u', fill: 'f', erase: 'e', vacuum: 'v', select: 's', liquify: 'l', eyedropper: 'i' } },
   vector: { label: 'Vector', tools: { pen: 'p', shape: 'u', draw: 'n', select: 'v', fill: 'f', erase: 'e', eyedropper: 'i' } },
-  pixel: { label: 'Pixel', tools: { draw: 'b', erase: 'e', fill: 'f', select: 's', liquify: 'l', eyedropper: 'i' } },
+  pixel: { label: 'Pixel', tools: { retouch: 'r', draw: 'b', erase: 'e', fill: 'f', select: 's', liquify: 'l', eyedropper: 'i' } },
   comic: { label: 'Comic', tools: { select: 'v' } },
 };
 

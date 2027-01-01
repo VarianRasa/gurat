@@ -1,3 +1,4 @@
+import { validatePaintRecord } from '../engine/pixel/PixelBrush';
 import {
   createDefaultMaterial,
   createDefaultProject,
@@ -620,6 +621,7 @@ export function serializeGuratProject(project: GuratProject): string {
     lights: (project.lights ?? []).map(roundLight),
     strokes: project.strokes.map((s) => {
       const out: StrokeData = {
+        ...(s.pixelPaint && { pixelPaint: s.pixelPaint }),
         id: s.id,
         groupId: s.groupId,
         guideId: s.guideId,
@@ -1471,6 +1473,7 @@ function parseStroke(raw: unknown, index: number, defaultGroupId: string): Strok
   }
 
   const stroke: StrokeData = {
+    ...(raw.pixelPaint ? { pixelPaint: validatePaintRecord(raw.pixelPaint) } : {}),
     id: raw.id,
     groupId: isNonEmptyString(raw.groupId) ? raw.groupId : defaultGroupId,
     guideId: typeof raw.guideId === 'string' ? raw.guideId : null,

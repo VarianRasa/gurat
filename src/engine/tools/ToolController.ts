@@ -169,6 +169,7 @@ function strokePointsChanged(a: StrokeData, b: StrokeData): boolean {
 
 function cloneStroke(stroke: StrokeData): StrokeData {
   return {
+    ...(stroke.pixelPaint && { pixelPaint: stroke.pixelPaint }),
     id: stroke.id,
     groupId: stroke.groupId,
     guideId: stroke.guideId,
