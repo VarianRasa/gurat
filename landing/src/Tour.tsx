@@ -138,7 +138,7 @@ export function Tour() {
   return <section id="tur" className="tour" ref={root} aria-labelledby="tour-title">
     <div className="shell tour-heading">
       <h2 id="tour-title">Jelajahi Gurat.</h2>
-      <a className="tour-down" href="#tur-ruang">Mulai tur <ArrowDown size={18} /></a>
+      <a className="tour-down" href="#tur-ruang">Mulai tur <ArrowDown size={18} aria-hidden="true" /></a>
     </div>
     <div className="shell tour-layout">
       <div className="tour-sticky">
@@ -149,7 +149,7 @@ export function Tour() {
             <div ref={stage} className="tour-canvas" role={ready ? 'group' : undefined}
               aria-label={ready ? 'Adegan 3D tur. Seret ke samping atau gunakan tombol panah.' : undefined}
               aria-hidden={!ready} tabIndex={ready ? 0 : undefined} />
-            <div className="tour-view-heading" aria-hidden="true"><ScanLine size={17} /><span>{current.object}</span></div>
+            <div className="tour-view-heading" aria-hidden="true"><ScanLine size={17} aria-hidden="true" /><span>{current.object}</span></div>
           </div>
           <nav className="tour-nav" aria-label="Bagian tur Gurat">
             {chapters.map((item, i) =>
@@ -167,19 +167,19 @@ export function Tour() {
             style={{ '--chapter-accent': item.color, '--chapter-ink': item.ink } as CSSProperties}
             aria-labelledby={'tur-title-' + item.id}>
             <div className="tour-copy">
-              <div className="tour-topic"><Icon size={17} />{item.label}</div>
+              <div className="tour-topic"><Icon size={17} aria-hidden="true" />{item.label}</div>
               <h3 id={'tur-title-' + item.id}>{item.title}</h3>
               <p>{item.description}</p>
             </div>
             <div className="tour-cards">
               {item.details.map((detail) => <div className="tour-card-entry" key={detail.title}>
                 {'href' in detail ? <a className="tour-card" href={detail.href}>
-                  <strong>{detail.title}<ArrowUpRight size={16} /></strong><span>{detail.description}</span>
+                  <strong>{detail.title}<ArrowUpRight size={16} aria-hidden="true" /></strong><span>{detail.description}</span>
                 </a> : <div className="tour-card"><strong>{detail.title}</strong><span>{detail.description}</span></div>}
               </div>)}
             </div>
             <div className="tour-actions">
-              <a className="button tour-button" href={item.href}>{item.action} <ArrowUpRight size={18} /></a>
+              <a className="button tour-button" href={item.href}>{item.action} <ArrowUpRight size={18} aria-hidden="true" /></a>
               {index === chapters.length - 1 && <a className="quiet" href={studio}>Buka Studio</a>}
             </div>
           </section>;

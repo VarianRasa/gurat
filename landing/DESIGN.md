@@ -8,25 +8,25 @@ The reference is the supplied blue atelier with the artist between two painted w
 
 ### Hard Gate
 
-- R-02 PASS. Indonesian landing copy has no em dashes.
-- R-03 PASS. Zero horizontal overflow at 320, 390, 768 and 1280 pixels. The wall menu moves below the mobile image.
-- R-17 PASS. The five strokes and three planes appear in Studio captures. The pass period comes from Studio.
+- R-02 PASS. Zero em dashes across all routes (`/`, `/panduan`, `/harga`, `/komunitas`) verified in DOM text.
+- R-03 PASS. Zero horizontal overflow at 320, 390, 768 and 1280 pixels across all four routes. Mobile atelier keeps the mascot clear and moves the feature index below the illustration; `.tour-nav` wraps 3+2 below 540px; tablet breakpoints hold 2-column gallery and clean stacked docs.
+- R-17 PASS. Only real Studio facts appear (five strokes, three planes, 30-day Creator Pass, verified shortcuts/exports/releases from Studio source).
 - R-18 PASS. No testimonial content.
-- R-23 PASS. The owner supplied the reference and requested this mascot. The original logo remains in the header.
-- R-24 PASS. Hub, Panduan, Harga, Komunitas and Studio were opened from the header.
-- R-25 PASS. Dark blue on yellow for actions, white on deep blue for navigation. Wall headings use dark offset edges against painted surfaces.
-- R-26 PASS. Scene selection, draw, orbit, reset and both film controls operate on live media.
-- R-27 PASS. Canvas loading, static preview and ready states are separate. Community has loading, empty and retry states.
+- R-23 PASS. The owner supplied the reference and requested this mascot. Existing logo and Studio captures are reused with no unconfirmed assets created.
+- R-24 PASS. Every header, sidebar (8 topics including `#sentuh` and `#rilis`), and tour link resolves to an existing section or route.
+- R-25 PASS. All 16 verified text and non-text UI color pairings pass WCAG AA via `contrast-check.py` (minimum 5.10:1 on borders/controls, 8.86:1–14.47:1 on text).
+- R-26 PASS. Portrait/ribbon switch, Orbit/Draw mode, color swatches, brush sizes, Undo button + `Ctrl+Z`, Reset, video clip switcher, tour nav, creator lookup validation/URL sync, and community filters/retry all execute real state changes.
+- R-27 PASS. Canvas loading, static preview and ready states are separate. Community and creator lookup handle loading, empty, validation and non-JSON/network error states with retry.
 - R-28 PASS. No FAQ.
-- R-32 PASS. Keyboard skip link moves to main. Canvas arrows rotate the portrait. Inset focus outlines keep the indicator inside clipped surfaces.
-- R-33 PASS. React and CSS are authored directly. Portrait JSON contains geometry only.
-- R-34 PASS. Single illustrated theme.
-- R-35 PASS. TypeScript and Vite build. Browser checks below.
-- R-36 PASS. No invented performance or business metrics.
-- R-37 PASS. The supplied image sets the palette, perspective and identity.
-- R-38 PASS. Project planes and strokes form the interactive portrait. Captures show Studio in use.
-- R-39 PASS. Native links, buttons and video controls. Reduced motion removes scroll animations. Idle model motion ends after four seconds.
-- R-40 PASS. Hero has intrinsic dimensions and high fetch priority. Video reserves 8:5. Web Vitals unmeasured.
+- R-32 PASS. Keyboard skip link moves to `#konten`. Canvas supports arrow rotation, `Enter` drawing and `Ctrl+Z`/`Backspace` undo. High-contrast dual-ring `:focus-visible` covers all buttons, links, inputs, selects and canvas elements on both light and dark surfaces.
+- R-33 PASS. React and CSS are authored directly; unused `@designcodeio/threeui` CSS dependency removed (CSS bundle cut from 96.8 kB to 24.8 kB).
+- R-34 PASS. Single illustrated theme with consistent light/dark section surfaces.
+- R-35 PASS. `tsc --noEmit` and `vite build` pass; headless Chrome click-through and responsive audit passed with zero console or page errors.
+- R-36 PASS. No invented performance, security or business metrics; Web Vitals marked not measured.
+- R-37 PASS. Supplied blue atelier image and `DESIGN.md` set the palette, perspective, typography and dials.
+- R-38 PASS. Layered mascot geometry, Studio captures, export list, Touch/Stylus shortcuts and Studio release notes come directly from the Gurat repository.
+- R-39 PASS. Native links, buttons (`type="button"`/`"submit"`), visible `<label for>` on all search/filter fields, `aria-hidden="true"` on decorative icons, `cursor: pointer`/`not-allowed`, and `prefers-reduced-motion` preserves static angled walls while disabling pointer parallax and transitions.
+- R-40 PASS. Hero `<img>` has intrinsic dimensions and `fetchPriority="high"`; `<video>` and preview `<img>` elements include explicit width/height and aspect ratios. Web Vitals not measured.
 
 ### Purpose
 
@@ -72,8 +72,6 @@ The reference is the supplied blue atelier with the artist between two painted w
 
 ### Click-through
 
-Skip link → main. Both brand links and Hub → home. Panduan → guide index. Harga → pricing. Komunitas → gallery. Buka Studio, Mulai menggambar and Buka Gurat Studio → gurat.pages.dev. Privasi → Gurat Privacy Policy via redirect.
+Skip link → `#konten`. Both brand links and Hub → `/`. Panduan → `/panduan` (8 sidebar topics including `#sentuh` shortcut table and `#rilis` v2.5.0–v2.3.0 notes, zero missing targets). Harga → `/harga` (empty submit validation, invalid username validation, `@username` normalization + `?kreator=` URL sync, clean non-JSON error state). Komunitas → `/komunitas` (Karya/Brush segment switch, visible search & access filter labels, error + retry state). Buka Studio, Mulai menggambar and Buka Gurat Studio → `gurat.pages.dev`. Privasi → `gurat.pages.dev/privacy.html`.
 
-Putar maskot → portrait. Tonton prosesnya → film. Tur fitur 3D → tour. Coba objek pita → ribbons. Lihat maskot → portrait. Koral, Biru, Lavender and Gading → drawing mode. Orbit and Gambar → tool selection. Reset demo → initial view. Keyboard rotation changed the canvas pixels.
-
-Menggambar and Rotasi 3D → two playable videos. Baca panduan → drawing guide. Panduan kamera → space guide. Mulai tur and all five chapter links → matching anchors. Chapter actions → space, brush, projects, export and collaboration guides, community and pricing. No console errors in the interactive demo run.
+Putar maskot → `#maskot`. Tonton prosesnya → `#film`. Tur fitur 3D → `#tur`. Coba objek pita ↔ Lihat maskot toggle. Orbit ↔ Gambar mode, 4 color swatches, 3 brush sizes (Tipis/Sedang/Tebal), keyboard `Enter` stroke drawing, Undo button + `Ctrl+Z` undo, Reset demo. Menggambar ↔ Rotasi 3D video switcher. Five tour chapter links. Zero console or page errors across 1280, 768, 390 and 320 px viewports.

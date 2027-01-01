@@ -3,7 +3,6 @@ import { ArrowUpRight } from 'lucide-react';
 import { studio } from './content';
 import { Home } from './Home';
 import { Community, Docs, Pricing } from './Pages';
-import '@designcodeio/threeui/style.css';
 import './style.css';
 import './design.css';
 
@@ -16,7 +15,7 @@ const routes = [
 
 const path = location.pathname.replace(/\/+$/, '') || '/';
 const route = routes.find(({ href }) => href === path);
-const Page = route?.page ?? (() => <section className="shell content-page"><h1>Halaman tidak ditemukan.</h1><a className="quiet" href="/">Kembali ke Hub</a></section>);
+const Page = route?.page ?? (() => <section className="shell content-page"><h1>Halaman tidak ditemukan.</h1><p className="lede">Tautan yang kamu buka tidak tersedia di Gurat Hub.</p><p className="not-found-action"><a className="button dark" href="/">Kembali ke Hub</a></p></section>);
 if (path !== '/') document.title = (route?.label ?? 'Halaman tidak ditemukan') + ' | Gurat Hub';
 
 function Brand() {
@@ -37,7 +36,7 @@ createRoot(document.getElementById('root')!).render(
     <a className="skip" href="#konten">Lewati ke konten</a>
     <header className={path === '/' ? 'dark-header' : ''}>
       <div className="shell header-row"><Brand /><Navigation />
-        <a className="header-studio" href={studio}>Buka Studio <ArrowUpRight size={16} /></a>
+        <a className="header-studio" href={studio}>Buka Studio <ArrowUpRight size={16} aria-hidden="true" /></a>
       </div>
     </header>
     <main id="konten"><Page /></main>

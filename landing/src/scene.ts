@@ -1,7 +1,7 @@
 ﻿import * as THREE from 'three';
 
 import { makePortrait } from './portrait';
-type Settings = { mode: 'orbit' | 'draw'; color: string };
+type Settings = { mode: 'orbit' | 'draw'; color: string; size: number };
 const palette = [0x3658ff, 0xb79aff, 0xff6857, 0xffe9ce];
 
 function ribbon(index: number) {
@@ -56,7 +56,11 @@ function disposeObject(object: THREE.Object3D) {
   });
 }
 
-export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
+export function mountScene(
+  host: HTMLDivElement,
+  readSettings: () => Settings,
+  onStrokeCount?: (count: number) => void,
+) {
   const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.65));
   renderer.domElement.setAttribute('aria-hidden', 'true');
@@ -103,7 +107,7 @@ export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
   const mouse = new THREE.Vector2();
   const ray = new THREE.Raycaster();
   const paper = new THREE.Plane(new THREE.Vector3(0, 0, 1), -2.6);
-  let gesture: { id: number; x: number; y: number; stroke?: THREE.Vector3[]; mesh?: THREE.Mesh } | null = null;
+  let gesture: { id: number; x: number; y: number; stroke?: THREE.Vector3[]; mesh?: THREE.Mesh; radius?: number } | null = null;
   let frame = 0;
   let visible = true;
   let previousTime = 0;
@@ -159,16 +163,23 @@ export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
     return hit && stage.worldToLocal(hit);
   }
 
+  function notifyStrokes() {
+    onStrokeCount?.(ink.children.length);
+  }
+
   function down(event: PointerEvent) {
     if (event.button !== 0 || gesture) return;
     host.setPointerCapture(event.pointerId);
     gesture = { id: event.pointerId, x: event.clientX, y: event.clientY };
-    if (readSettings().mode !== 'draw') return;
+    const current = readSettings();
+    if (current.mode !== 'draw') return;
     const point = brushPoint(event);
     if (!point) return;
+    const radius = current.size || 0.052;
     gesture.stroke = [point];
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.052, 12, 8),
-      new THREE.MeshStandardMaterial({ color: readSettings().color, emissive: readSettings().color, emissiveIntensity: 0.2 }));
+    gesture.radius = radius;
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 12, 8),
+      new THREE.MeshStandardMaterial({ color: current.color, emissive: current.color, emissiveIntensity: 0.2 }));
     mesh.position.copy(point);
     gesture.mesh = mesh;
     ink.add(mesh);
@@ -177,6 +188,7 @@ export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
       ink.remove(oldest);
       disposeObject(oldest);
     }
+    notifyStrokes();
     renderSoon();
   }
 
@@ -189,7 +201,7 @@ export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
       return;
     }
     if (gesture.id !== event.pointerId) return;
-    const { stroke, mesh } = gesture;
+    const { stroke, mesh, radius = 0.052 } = gesture;
     if (stroke && mesh) {
       const point = brushPoint(event);
       if (point && stroke.length < 180 && point.distanceTo(stroke[stroke.length - 1]) > 0.025) {
@@ -197,7 +209,7 @@ export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
         mesh.geometry.dispose();
         const curve = new THREE.CatmullRomCurve3(stroke);
         mesh.position.set(0, 0, 0);
-        mesh.geometry = new THREE.TubeGeometry(curve, Math.min(stroke.length * 2, 260), 0.052, 8, false);
+        mesh.geometry = new THREE.TubeGeometry(curve, Math.min(stroke.length * 2, 260), radius, 8, false);
       }
     } else {
       tilt.x += (event.clientX - gesture.x) * 0.008;
@@ -215,11 +227,28 @@ export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
 
   function leave() { hover.set(0, 0); renderSoon(); }
 
+  function undoStroke() {
+    const latest = ink.children[ink.children.length - 1];
+    if (!latest) return;
+    ink.remove(latest);
+    disposeObject(latest);
+    notifyStrokes();
+    renderSoon();
+  }
+
   function keydown(event: KeyboardEvent) {
+    if (((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') || event.key === 'Backspace') {
+      if (ink.children.length > 0) {
+        event.preventDefault();
+        undoStroke();
+      }
+      return;
+    }
     if (event.key === 'Enter' && readSettings().mode === 'draw') {
       event.preventDefault();
-      const mark = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 8),
-        new THREE.MeshBasicMaterial({ color: readSettings().color }));
+      const current = readSettings();
+      const mark = new THREE.Mesh(new THREE.SphereGeometry(Math.max(0.045, (current.size || 0.052) * 1.3), 12, 8),
+        new THREE.MeshBasicMaterial({ color: current.color }));
       mark.position.copy(stage.worldToLocal(new THREE.Vector3(0, 0, 2.6)));
       ink.add(mark);
       if (ink.children.length > 32) {
@@ -227,6 +256,7 @@ export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
         ink.remove(oldest);
         disposeObject(oldest);
       }
+      notifyStrokes();
       renderSoon();
       return;
     }
@@ -255,6 +285,9 @@ export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
       tilt.set(0, 0);
       renderSoon();
     },
+    undo() {
+      undoStroke();
+    },
     reset() {
       gesture = null;
       tilt.set(0, 0);
@@ -262,6 +295,7 @@ export function mountScene(host: HTMLDivElement, readSettings: () => Settings) {
       motionTime = 0;
       disposeObject(ink);
       ink.clear();
+      notifyStrokes();
       renderSoon();
     },
     dispose() {

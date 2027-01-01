@@ -1,5 +1,5 @@
 ﻿import { useEffect, useRef, useState } from 'react';
-import { Brush, MousePointer2, RotateCcw } from 'lucide-react';
+import { Brush, MousePointer2, RotateCcw, Undo2 } from 'lucide-react';
 import { studio } from './content';
 import { Tour } from './Tour';
 import { StudioFilm } from './StudioFilm';
@@ -39,21 +39,31 @@ const colors = [
   { name: 'Lavender', value: '#be9fff' }, { name: 'Gading', value: '#fff1dc' },
 ];
 
+const sizes = [
+  { name: 'Tipis', value: 0.032, dot: 7 },
+  { name: 'Sedang', value: 0.052, dot: 11 },
+  { name: 'Tebal', value: 0.084, dot: 15 },
+];
+
 export function Home() {
   const host = useRef<HTMLDivElement>(null);
   const scene = useRef<ReturnType<typeof mountScene> | null>(null);
   const [mode, setMode] = useState<'orbit' | 'draw'>('orbit');
   const [color, setColor] = useState(colors[0].value);
+  const [size, setSize] = useState(sizes[1].value);
+  const [strokeCount, setStrokeCount] = useState(0);
   const [portrait, setPortrait] = useState(true);
   const [status, setStatus] = useState<'loading' | 'ready' | 'fallback'>('loading');
-  const settings = useRef({ mode, color });
+  const settings = useRef({ mode, color, size });
 
-  useEffect(() => { settings.current = { mode, color }; }, [mode, color]);
+  useEffect(() => { settings.current = { mode, color, size }; }, [mode, color, size]);
   useEffect(() => {
     let active = true;
     import('./scene').then(({ mountScene }) => {
       if (!active || !host.current) return;
-      scene.current = mountScene(host.current, () => settings.current);
+      scene.current = mountScene(host.current, () => settings.current, (count) => {
+        if (active) setStrokeCount(count);
+      });
       setStatus('ready');
     }).catch(() => { if (active) setStatus('fallback'); });
     return () => { active = false; scene.current?.dispose(); scene.current = null; };
@@ -65,9 +75,9 @@ export function Home() {
       <div className="shell hero-grid">
         <div className="hero-copy">
           <h2>{portrait ? 'Di balik logo Gurat' : 'Goresan di udara'}</h2>
-          <p>{portrait ? 'Potret ini dibuat di Gurat Studio. Putar ke samping untuk melihat jarak antara rambut, wajah, dan pena.' : 'Pilih warna, tarik garis di kanvas, lalu pilih Orbit untuk melihat hasilnya dari sisi lain.'}</p>
+          <p>{portrait ? 'Potret ini dibuat di Gurat Studio. Putar ke samping untuk melihat jarak antara rambut, wajah, dan pena.' : 'Pilih warna dan ukuran kuas, tarik garis di kanvas, lalu pilih Orbit untuk melihat hasilnya dari sisi lain.'}</p>
           <div className="hero-actions">
-            {status === 'ready' && <button className="button accent" onClick={() => {
+            {status === 'ready' && <button type="button" className="button accent" onClick={() => {
               scene.current?.setPortrait(!portrait);
               setPortrait(!portrait);
             }}>{portrait ? 'Coba objek pita' : 'Lihat maskot'}</button>}
@@ -82,23 +92,35 @@ export function Home() {
           </div>
           <div className="scene-tools" aria-label="Alat demo">
             <div className="tool-modes">
-              <button type="button" disabled={status !== 'ready'} aria-pressed={mode === 'orbit'} onClick={() => setMode('orbit')}><MousePointer2 size={16} /> Orbit</button>
-              <button type="button" disabled={status !== 'ready'} aria-pressed={mode === 'draw'} onClick={() => setMode('draw')}><Brush size={16} /> Gambar</button>
+              <button type="button" disabled={status !== 'ready'} aria-pressed={mode === 'orbit'} onClick={() => setMode('orbit')}><MousePointer2 size={16} aria-hidden="true" /> Orbit</button>
+              <button type="button" disabled={status !== 'ready'} aria-pressed={mode === 'draw'} onClick={() => setMode('draw')}><Brush size={16} aria-hidden="true" /> Gambar</button>
             </div>
-            <div className="swatches" aria-label="Warna goresan">
-              {colors.map((item) => <button key={item.value} type="button" title={item.name} aria-label={item.name}
+            <div className="swatches" role="group" aria-label="Warna goresan">
+              {colors.map((item) => <button key={item.value} type="button" title={item.name} aria-label={'Warna ' + item.name}
                 disabled={status !== 'ready'} aria-pressed={item.value === color}
                 onClick={() => { setMode('draw'); setColor(item.value); }}>
                 <span style={{ backgroundColor: item.value }} />
               </button>)}
             </div>
-            <button className="scene-reset" type="button" disabled={status !== 'ready'} title="Reset demo" aria-label="Reset demo"
-              onClick={() => scene.current?.reset()}><RotateCcw size={17} /></button>
+            <div className="brush-sizes" role="group" aria-label="Ukuran goresan">
+              {sizes.map((item) => <button key={item.name} type="button" title={'Ukuran ' + item.name} aria-label={'Ukuran ' + item.name}
+                disabled={status !== 'ready'} aria-pressed={item.value === size}
+                onClick={() => { setMode('draw'); setSize(item.value); }}>
+                <span style={{ width: item.dot, height: item.dot }} />
+              </button>)}
+            </div>
+            <div className="tool-actions">
+              <button className="scene-action" type="button" disabled={status !== 'ready' || strokeCount === 0} title="Urungkan goresan terakhir" aria-label="Urungkan goresan terakhir"
+                onClick={() => scene.current?.undo()}><Undo2 size={17} aria-hidden="true" /></button>
+              <button className="scene-action" type="button" disabled={status !== 'ready'} title="Reset demo" aria-label="Reset demo"
+                onClick={() => scene.current?.reset()}><RotateCcw size={17} aria-hidden="true" /></button>
+            </div>
           </div>
           <p className="scene-help" id="scene-help" aria-live="polite">
             {status === 'loading' ? 'Memuat kanvas 3D…'
               : status === 'fallback' ? 'Pratinjau statis. Demo memerlukan WebGL.'
               : mode === 'orbit' ? 'Seret atau gunakan tombol panah untuk memutar.'
+              : strokeCount > 0 ? `${strokeCount} goresan di kanvas. Seret untuk menggambar atau tekan Ctrl+Z untuk mengurungkan.`
               : 'Seret untuk menggambar atau tekan Enter di kanvas untuk memberi titik.'}
           </p>
         </div>
