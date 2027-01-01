@@ -2,7 +2,7 @@
 
 Persuade and Experience. ENERGY 3 / RHYTHM 3 / MOTION 3.
 
-The reference is the supplied blue atelier with the artist between two painted walls. Keep each wall readable and leave the middle clear for the face, stylus and tablet. On narrow screens move the feature index below the illustration. Yellow paint identifies a route into the Studio. Use Barlow Condensed for painted signage and Plus Jakarta Sans for instructions. The original layered portrait and live sketch recordings provide the visual evidence.
+The reference is the supplied blue atelier with the artist between two painted walls. Keep each wall readable and leave the middle clear for the face, stylus and tablet. On narrow screens move the feature index below the illustration. Yellow paint identifies a route into the Studio. Barlow Condensed fits the angled signs. Full-width Barlow keeps the same letterforms legible in controls and instructions. The original layered portrait and live sketch recordings provide the visual evidence.
 
 ## Delivery Gate
 
