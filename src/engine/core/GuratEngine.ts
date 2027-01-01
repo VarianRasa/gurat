@@ -2,6 +2,7 @@ import { StudioController, type StudioId } from './StudioController';
 import { PenDraft } from '../vector/PenDraft';
 import { pencilPath, recoverPath, samplePath, type VectorNode } from '../vector/VectorPath';
 import { PixelBrush } from '../pixel/PixelBrush';
+import { editNode, splitPath, type NodeAction } from '../vector/PathOperations';
 import type { PixelTool } from '../pixel/PixelTools';
 import * as THREE from 'three';
 import {
@@ -264,6 +265,7 @@ export interface EngineSnapshot {
   activeTool: ToolId;
   activeStudio?: StudioId;
   pixelTool?: PixelTool;
+  vectorNodeIndex?: number;
   pickingPixelSource?: boolean;
   pixelSelectedOnly?: boolean;
   pixelVolume?: boolean;
@@ -897,6 +899,7 @@ export class GuratEngine {
   private lastTransformRecord: { mode: TransformMode; delta: Vec3 } | null = null;
   private studioRoot = new THREE.Group();
   private editingCurveStrokeId: string | null = null;
+  private vectorNodeIndex = 0;
   private snapToEndpoint = false;
   private pendingModifierSnapshots = new Map<string, GroupModifiers | null>();
   private curveDragState: {
@@ -1413,6 +1416,7 @@ export class GuratEngine {
       activeTool: this.tools.getTool(),
       activeStudio: this.studio?.active ?? 'draw',
       pixelTool: this.pixelTool,
+      vectorNodeIndex: this.vectorNodeIndex,
       pickingPixelSource: this.pickingPixelSource,
       pixelSelectedOnly: this.pixelSelectedOnly,
       pixelVolume: this.pixelVolume,
@@ -3347,7 +3351,48 @@ export class GuratEngine {
     return true;
   }
 
+  editVectorNode(action: NodeAction): void {
+    const id = this.editingCurveStrokeId;
+    if (!id || this.guardViewerMode() || !this.isStrokeCurveEditable(id) || this.curveDragState) return;
+    const stroke = this.strokes.get(id);
+    if (!stroke) return;
+    const path = recoverPath(stroke.points);
+    if (!path) {
+      this.emitToast('Choose a Vector Pen or Pencil path.');
+      return;
+    }
+    if (stroke.pixelPaint && (action === 'knife' || action === 'insert')) {
+      this.emitToast('This path has surface paint. Splitting it could move the paint.');
+      return;
+    }
+    const i = Math.min(this.vectorNodeIndex, path.nodes.length - 1);
+    const segment = !path.closed && i === path.nodes.length - 1 ? i - 1 : i;
+    const parts = action === 'knife' ? splitPath(path, segment, .5)
+      : [editNode(path, action === 'insert' ? segment : i, action)];
+    const before = cloneStroke(stroke);
+    const after = parts.map((part, n) => ({
+      ...cloneStroke(stroke), id: n ? crypto.randomUUID() : id, points: samplePath(part),
+    }));
+    this.history.execute({
+      label: 'Vector ' + action,
+      execute: () => {
+        this.replaceStrokeInternal(after[0]);
+        if (after[1]) this.addStrokeInternal(after[1]);
+      },
+      undo: () => {
+        if (after[1]) this.removeStrokeInternal(after[1].id);
+        this.replaceStrokeInternal(before);
+      },
+    });
+    this.vectorNodeIndex = action === 'insert' ? segment + 1 : Math.min(i, parts[0].nodes.length - 1);
+    this.updateSelectionOverlay();
+    this.updateCurveHandlesOverlay();
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+  }
+
   setCurveEditMode(enabled: boolean): void {
+    this.vectorNodeIndex = 0;
     this.curveDragState = null;
     if (!enabled) {
       this.editingCurveStrokeId = null;
@@ -10267,6 +10312,7 @@ export class GuratEngine {
     if (this.curveDragState != null) {
       const drag = this.curveDragState;
       this.curveDragState = null;
+      this.vectorNodeIndex = drag.handleIndex;
       const activeMesh = this.curveHandleMeshes[drag.handleMeshIndex];
       if (activeMesh) {
         activeMesh.material = this.curveHandleMat;
@@ -10277,6 +10323,7 @@ export class GuratEngine {
         this.tools.replaceStrokeWithHistory(drag.beforeStroke, currentStroke, 'Edit Curve Handle');
       this.updateCurveHandlesOverlay();
       this.updateSelectionOverlay();
+      if (!changed) this.emitSnapshot();
       if (changed) {
         this.emitSnapshot();
         this.events.emit('mutated', undefined);

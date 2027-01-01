@@ -504,6 +504,7 @@ export function TopBar({
                 </>
               ) : (
               <>
+              {!(studio === 'vector' && snapshot.editingCurveStrokeId) && <>
               {studio === 'vector' && (
                 <button type="button" aria-label="Pen" title="Pen (P). Click to add points, drag to bend."
                   onClick={() => engine?.setTool('pen')}
@@ -621,13 +622,28 @@ export function TopBar({
                 <MousePointer2 className="h-4 w-4" strokeWidth={1.7} />
               </button>
 
+              </>}
               {studio === 'vector' && snapshot.activeTool === 'select' && snapshot.selectedStrokeIds.length === 1 && (
+                <>
+                {snapshot.editingCurveStrokeId && (
+                  <select className="studio-chip min-h-10 max-w-24" aria-label="Node actions" value=""
+                    onChange={e => engine?.editVectorNode(e.target.value as import('../../engine/vector/PathOperations').NodeAction)}>
+                    <option value="" disabled>Node {(snapshot.vectorNodeIndex ?? 0) + 1}</option>
+                    <option value="smooth">Smooth</option>
+                    <option value="corner">Corner</option>
+                    <option value="wider">Wider</option>
+                    <option value="narrower">Narrower</option>
+                    <option value="insert">Insert midpoint</option>
+                    <option value="knife">Cut at midpoint</option>
+                  </select>
+                )}
                 <button type="button" aria-label="Edit nodes" title="Edit nodes (A)"
                   aria-pressed={!!snapshot.editingCurveStrokeId}
                   onClick={() => engine?.setCurveEditMode(!snapshot.editingCurveStrokeId)}
                   className={`studio-btn ${snapshot.editingCurveStrokeId ? 'studio-btn-active' : ''}`}>
                   <Spline className="h-4 w-4" strokeWidth={1.7} />
                 </button>
+                </>
               )}
               {studio !== 'vector' && <button
                 type="button"
