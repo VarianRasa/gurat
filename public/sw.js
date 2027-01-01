@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gurat-shell-v3';
+const CACHE_NAME = 'gurat-shell-v4';
 const PRECACHE_URLS = [
   '/',
   '/index.html',
@@ -58,17 +58,22 @@ self.addEventListener('fetch', (event) => {
   if (
     url.pathname.startsWith('/api/') ||
     url.pathname === '/sw.js' ||
-    url.pathname === '/release-manifest.json'
+    url.pathname === '/release-manifest.json' ||
+    url.pathname === '/privacy.html' ||
+    url.pathname === '/terms.html' ||
+    url.pathname === '/robots.txt' ||
+    url.pathname === '/sitemap.xml'
   ) {
     return;
   }
 
   // Navigation requests: network-first with cached /index.html fallback when offline.
   if (request.mode === 'navigate') {
+    const isShellEntry = url.pathname === '/' || url.pathname === '/index.html';
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (isCacheableResponse(response)) {
+          if (isShellEntry && isCacheableResponse(response)) {
             const copy = response.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy)).catch(() => {});
           }

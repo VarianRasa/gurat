@@ -3,6 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Privacy Policy for Gurat 3D Drawing Studio, local-first storage, Community Hub, Cloud Sync, and Live Collaboration." />
+    <link rel="canonical" href="https://gurat.pages.dev/privacy.html" />
     <title>Gurat Privacy Policy</title>
     <style>
       :root {
@@ -10,8 +12,8 @@
         --bg: #f5f5f7;
         --card: #ffffff;
         --fg: #14161a;
-        --muted: #525864;
-        --border: rgba(15, 23, 42, 0.1);
+        --muted: #4b5260;
+        --border: rgba(15, 23, 42, 0.14);
         --accent: #1d4ed8;
       }
       @media (prefers-color-scheme: dark) {
@@ -19,14 +21,12 @@
           --bg: #111318;
           --card: #181b22;
           --fg: #f4f5f7;
-          --muted: #9ca4b2;
-          --border: rgba(255, 255, 255, 0.13);
+          --muted: #b0b7c4;
+          --border: rgba(255, 255, 255, 0.16);
           --accent: #60a5fa;
         }
       }
-      * {
-        box-sizing: border-box;
-      }
+      * { box-sizing: border-box; }
       body {
         margin: 0;
         padding: 32px 16px;
@@ -40,71 +40,63 @@
         margin: 0 auto;
         background: var(--card);
         border: 1px solid var(--border);
-        border-radius: 20px;
+        border-radius: 16px;
         padding: 28px 32px;
       }
-      h1 {
-        margin: 0 0 8px;
-        font-size: 1.75rem;
-        letter-spacing: -0.02em;
-      }
-      h2 {
-        margin: 24px 0 8px;
-        font-size: 1.05rem;
-      }
-      p,
-      li {
-        color: var(--muted);
-        font-size: 0.95rem;
-      }
-      ul {
-        padding-left: 20px;
-      }
-      a {
-        color: var(--accent);
-      }
-      .back {
-        display: inline-block;
-        margin-bottom: 16px;
-        font-size: 0.875rem;
-        font-weight: 600;
-        text-decoration: none;
-      }
+      h1 { margin: 0 0 8px; font-size: 1.75rem; letter-spacing: -0.02em; }
+      h2 { margin: 24px 0 8px; font-size: 1.05rem; }
+      p, li { color: var(--muted); font-size: 0.95rem; }
+      ul { padding-left: 20px; }
+      a { color: var(--accent); }
+      .nav-links { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 16px; font-size: 0.875rem; font-weight: 600; }
+      .nav-links a { text-decoration: none; }
+      .nav-links a:hover { text-decoration: underline; }
     </style>
   </head>
   <body>
     <main>
-      <a class="back" href="/">Back to Gurat 3D Studio</a>
+      <nav class="nav-links" aria-label="Legal navigation">
+        <a href="/">Back to Gurat 3D Studio</a>
+        <a href="/terms.html">Terms of Service</a>
+        <a href="https://gurat-hub.pages.dev">Gurat Hub</a>
+      </nav>
       <h1>Gurat Privacy Policy</h1>
-      <p>Effective date: December 30, 2026</p>
+      <p>Effective date: January 2, 2027</p>
 
       <h2>1. Local-First 3D Sketching</h2>
       <p>
         Gurat works offline and locally by default. Your 3D sketches, layers, and custom brushes are stored
-        locally in your browser (IndexedDB and localStorage) and are never uploaded to our servers unless you
-        explicitly publish them to the Gurat Community Hub.
+        locally in your browser (IndexedDB and localStorage) and are not uploaded unless you explicitly choose
+        Cloud Sync, Live Collaboration, AI Image-to-3D, or publishing to the Gurat Community Hub.
       </p>
 
-      <h2>2. Optional Community Account &amp; Authentication</h2>
+      <h2>2. Optional Account &amp; Authentication</h2>
       <p>
-        If you choose to sign in using Email &amp; Password, Google OAuth, or GitHub OAuth, we store only the
-        minimum account data required to operate your profile: your email address, username, display name,
-        optional avatar URL, and securely hashed credentials (PBKDF2-SHA256 for password accounts). Sessions use
-        HttpOnly, Secure cookies.
+        If you sign in using Email &amp; Password, Google OAuth, or GitHub OAuth, we store only the minimum account
+        data required to operate your profile: email address, username, display name, optional avatar URL, and
+        salted PBKDF2-SHA256 password hashes for password accounts. Sessions use HttpOnly, Secure cookies.
       </p>
 
-      <h2>3. Published Artworks, Custom Brushes &amp; Creator Passes</h2>
+      <h2>3. Cloud Projects, Published Artworks &amp; Creator Passes</h2>
       <p>
-        Content you explicitly publish to the Community Hub (3D artworks, thumbnails, and custom brushes) is
-        stored on Cloudflare D1 and Cloudflare R2. Subscriber-only content is access-controlled server-side.
-        Payment processing for 30-Day Creator Passes is handled by Stripe or Midtrans; Gurat does not store your
-        credit card or bank credentials.
+        Cloud-synced projects and content you publish to the Community Hub (3D artworks, thumbnails, and custom
+        brushes) are stored on Cloudflare D1 and Cloudflare R2. Subscriber-only content is access-controlled
+        server-side. Payment processing for 30-Day Creator Passes is handled by Stripe or Midtrans; Gurat does
+        not store your credit card or bank credentials.
       </p>
 
-      <h2>4. Data Deletion &amp; Contact</h2>
+      <h2>4. Live Collaboration &amp; Optional AI Tools</h2>
       <p>
-        You may delete your published artworks, custom brushes, or local browser data at any time directly inside
-        Gurat. For privacy inquiries or account removal requests, contact
+        When you join a Live Collaboration room, real-time strokes, presence, and chat messages are relayed
+        through our Cloudflare Durable Objects collaboration worker. Voice chat is opt-in and uses WebRTC
+        microphone audio only while enabled. If you invoke the optional AI Image-to-3D proxy, the submitted
+        reference image is forwarded to the selected provider (Meshy or Tripo) to generate the 3D model.
+      </p>
+
+      <h2>5. Data Deletion &amp; Contact</h2>
+      <p>
+        You may delete your published artworks, cloud projects, custom brushes, or local browser data at any time
+        directly inside Gurat. For privacy inquiries or account removal requests, contact
         <a href="mailto:m.varianwarrick04@gmail.com">m.varianwarrick04@gmail.com</a>.
       </p>
     </main>
