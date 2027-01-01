@@ -5,9 +5,12 @@ import {
   Clock,
   Copy,
   Download,
+  Hand,
   Minus,
+  Mouse,
   Pencil,
   PenLine,
+  PenTool,
   Plus,
   Search,
   Sparkles,
@@ -16,6 +19,10 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import type {
+  ActiveInputDevice,
+  AdaptiveInputSettings,
+} from '../../engine/input/AdaptivePressureEngine';
 import { getBrushDimensionSupport } from '../../engine/brushes/BrushDimension';
 import {
   BRUSH_PACKS,
@@ -495,6 +502,7 @@ export function BrushLibraryPopover({
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const openCustomBrushStudio = useGuratStore((s) => s.openCustomBrushStudio);
   const showToast = useGuratStore((s) => s.showToast);
+  const adaptiveInputSettings = useGuratStore((s) => s.adaptiveInputSettings);
 
   const isLeftHanded = handedness === 'left';
   const idPrefix = useId();
@@ -1526,41 +1534,92 @@ export function BrushLibraryPopover({
             </div>
           );
         })()}
-        <div className="flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => engine?.setPressureEnabled(!snapshot.pressureEnabled)}
-            aria-label="Pressure Sensitivity"
-            aria-pressed={snapshot.pressureEnabled}
-            className={`studio-chip gap-1.5 px-2.5 text-[11px] ${
-              snapshot.pressureEnabled ? 'studio-chip-active' : ''
-            }`}
-          >
-            <PenLine className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-            <span>Pressure</span>
-          </button>
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5 pl-1">
-            <div className="flex items-center justify-between text-[10.5px]">
-              <label htmlFor={`${idPrefix}-stab`} className="font-medium text-[var(--studio-fg-muted)]">
-                Stabilization
-              </label>
-              <span className="tabular-nums text-[var(--studio-fg-muted)]">
-                {Math.round(snapshot.stabilization * 100)}%
-              </span>
+        {(() => {
+          const activeDevice: ActiveInputDevice = snapshot.activeInputDevice ?? 'mouse';
+          const effectiveAdaptive: AdaptiveInputSettings =
+            adaptiveInputSettings ?? snapshot.adaptiveInputSettings;
+          const stylusCurveLabels: Record<AdaptiveInputSettings['stylusCurve'], string> = {
+            soft: 'Soft',
+            linear: 'Linear',
+            firm: 'Firm',
+            custom: 'Custom',
+          };
+          const touchModeLabels: Record<AdaptiveInputSettings['touchPressureMode'], string> = {
+            adaptive: 'Adaptive',
+            velocity: 'Velocity',
+            constant: 'Constant',
+          };
+          const mouseModeLabels: Record<AdaptiveInputSettings['mousePressureMode'], string> = {
+            velocity: 'Velocity',
+            'taper-only': 'Taper Only',
+            constant: 'Constant',
+          };
+          const deviceLabel =
+            activeDevice === 'pen'
+              ? 'Stylus'
+              : activeDevice === 'touch'
+                ? 'Touch'
+                : 'Mouse';
+          const activeInputTitle =
+            activeDevice === 'pen'
+              ? `Active input: Stylus (${stylusCurveLabels[effectiveAdaptive.stylusCurve]} curve)`
+              : activeDevice === 'touch'
+                ? `Active input: Touch (${touchModeLabels[effectiveAdaptive.touchPressureMode]})`
+                : `Active input: Mouse (${mouseModeLabels[effectiveAdaptive.mousePressureMode]})`;
+          const DeviceIcon =
+            activeDevice === 'pen' ? PenTool : activeDevice === 'touch' ? Hand : Mouse;
+
+          return (
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => engine?.setPressureEnabled(!snapshot.pressureEnabled)}
+                  aria-label="Pressure Sensitivity"
+                  aria-pressed={snapshot.pressureEnabled}
+                  className={`studio-chip gap-1.5 px-2.5 text-[11px] ${
+                    snapshot.pressureEnabled ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  <PenLine className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                  <span>Pressure</span>
+                </button>
+                <span
+                  data-testid="active-input-device-badge"
+                  title={activeInputTitle}
+                  className="inline-flex h-10 shrink-0 items-center gap-1 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2 text-[11px] font-medium text-[var(--studio-fg-muted)] select-none"
+                >
+                  <DeviceIcon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                  <span>{deviceLabel}</span>
+                </span>
+              </div>
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5 pl-1">
+                <div className="flex items-center justify-between text-[10.5px]">
+                  <label
+                    htmlFor={`${idPrefix}-stab`}
+                    className="font-medium text-[var(--studio-fg-muted)]"
+                  >
+                    Stabilization
+                  </label>
+                  <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                    {Math.round(snapshot.stabilization * 100)}%
+                  </span>
+                </div>
+                <input
+                  id={`${idPrefix}-stab`}
+                  type="range"
+                  aria-label="Stroke Stabilization"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={snapshot.stabilization}
+                  onChange={(e) => engine?.setStabilization(Number(e.target.value))}
+                  className="studio-slider w-full"
+                />
+              </div>
             </div>
-            <input
-              id={`${idPrefix}-stab`}
-              type="range"
-              aria-label="Stroke Stabilization"
-              min={0}
-              max={1}
-              step={0.01}
-              value={snapshot.stabilization}
-              onChange={(e) => engine?.setStabilization(Number(e.target.value))}
-              className="studio-slider w-full"
-            />
-          </div>
-        </div>
+          );
+        })()}
       </div>
     </section>
 

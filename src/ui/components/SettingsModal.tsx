@@ -3,6 +3,7 @@ import {
   Check,
   FlipHorizontal2,
   Grid3x3,
+  Hand,
   Keyboard,
   Laptop,
   LayoutGrid,
@@ -11,11 +12,19 @@ import {
   Orbit,
   Palette,
   PenTool,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Sun,
   X,
 } from 'lucide-react';
+import {
+  resolveStylusGamma,
+  type ActiveInputDevice,
+  type MousePressureMode,
+  type StylusPressureCurve,
+  type TouchPressureMode,
+} from '../../engine/input/AdaptivePressureEngine';
 import {
   STARTER_TEMPLATES,
   type StarterTemplateId,
@@ -53,6 +62,71 @@ const DRAWING_PLANES: Array<{ id: DefaultPlaneMode; label: string; detail: strin
 ];
 
 const MIRROR_AXES: Array<MirrorPlaneConfig['axis']> = ['x', 'y', 'z'];
+
+const INPUT_DEVICE_INDICATORS: ReadonlyArray<{
+  id: ActiveInputDevice;
+  label: string;
+}> = [
+  { id: 'pen', label: 'Stylus' },
+  { id: 'touch', label: 'Touch' },
+  { id: 'mouse', label: 'Mouse' },
+];
+
+const STYLUS_CURVE_PRESETS: ReadonlyArray<{
+  id: StylusPressureCurve;
+  label: string;
+}> = [
+  { id: 'soft', label: 'Soft' },
+  { id: 'linear', label: 'Linear' },
+  { id: 'firm', label: 'Firm' },
+  { id: 'custom', label: 'Custom' },
+];
+
+const TOUCH_PRESSURE_MODES: ReadonlyArray<{
+  id: TouchPressureMode;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'adaptive',
+    label: 'Adaptive',
+    description: 'Uses finger contact area + gentle speed smoothing.',
+  },
+  {
+    id: 'velocity',
+    label: 'Velocity',
+    description: 'Modulates stroke weight smoothly from finger drawing speed.',
+  },
+  {
+    id: 'constant',
+    label: 'Constant',
+    description: 'Keeps steady stroke pressure regardless of finger speed or contact size.',
+  },
+];
+
+const MOUSE_PRESSURE_MODES: ReadonlyArray<{
+  id: MousePressureMode;
+  label: string;
+}> = [
+  { id: 'velocity', label: 'Velocity' },
+  { id: 'taper-only', label: 'Taper Only' },
+  { id: 'constant', label: 'Constant' },
+];
+
+function buildStylusCurvePath(gamma: number, minPressure: number): string {
+  const safeMin = Math.min(0.95, Math.max(0.02, Number.isFinite(minPressure) ? minPressure : 0.05));
+  const safeGamma = Math.min(2.8, Math.max(0.35, Number.isFinite(gamma) ? gamma : 1.0));
+  const steps = 16;
+  const parts: string[] = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const xNorm = i / steps;
+    const yNorm = safeMin + Math.pow(xNorm, safeGamma) * (1 - safeMin);
+    const px = 4 + xNorm * 48;
+    const py = 28 - yNorm * 24;
+    parts.push(`${i === 0 ? 'M' : 'L'} ${px.toFixed(2)} ${py.toFixed(2)}`);
+  }
+  return parts.join(' ');
+}
 
 const SHORTCUTS: Array<{ keys: string; action: string }> = [
   { keys: 'B', action: 'Draw tool' },
@@ -207,6 +281,9 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
   const theme = useGuratStore((s) => s.theme);
   const handedness = useGuratStore((s) => s.handedness);
   const syncBackdropWithTheme = useGuratStore((s) => s.syncBackdropWithTheme);
+  const adaptive = useGuratStore((s) => s.adaptiveInputSettings);
+  const updateAdaptiveInputSettings = useGuratStore((s) => s.updateAdaptiveInputSettings);
+  const resetAdaptiveInputSettings = useGuratStore((s) => s.resetAdaptiveInputSettings);
   const setSettingsOpen = useGuratStore((s) => s.setSettingsOpen);
   const setSettingsTab = useGuratStore((s) => s.setSettingsTab);
   const setTheme = useGuratStore((s) => s.setTheme);
@@ -541,6 +618,368 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
                     className="studio-slider w-full"
                   />
                 </div>
+
+                {/* Adaptive Input & Per-Device Pressure */}
+                {(() => {
+                  const activeDevice: ActiveInputDevice = snapshot.activeInputDevice ?? 'mouse';
+                  const resolvedGamma = resolveStylusGamma(
+                    adaptive.stylusCurve,
+                    adaptive.stylusGamma,
+                  );
+                  const curvePath = buildStylusCurvePath(
+                    resolvedGamma,
+                    adaptive.stylusMinPressure,
+                  );
+                  const activeTouchModeMeta =
+                    TOUCH_PRESSURE_MODES.find((m) => m.id === adaptive.touchPressureMode) ??
+                    TOUCH_PRESSURE_MODES[0];
+
+                  return (
+                    <div className="mt-1 flex flex-col gap-3 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <h4 className="text-[12.5px] font-semibold tracking-tight text-[var(--studio-fg)]">
+                            Adaptive Input &amp; Per-Device Pressure
+                          </h4>
+                          <p className="text-[11px] text-[var(--studio-fg-muted)]">
+                            Auto-switches pressure response for stylus, touch, and mouse.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label="Reset input pressure defaults"
+                          onClick={resetAdaptiveInputSettings}
+                          className="studio-chip min-h-10 gap-1.5 border-[var(--studio-border)] px-3 text-[11.5px]"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                          <span>Reset Defaults</span>
+                        </button>
+                      </div>
+
+                      {/* Live Active Input Indicator */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 py-2">
+                        <span className="text-[11.5px] font-medium text-[var(--studio-fg-muted)]">
+                          Active Input
+                        </span>
+                        <div
+                          role="status"
+                          aria-label="Active input device"
+                          className="flex flex-wrap items-center gap-1.5"
+                        >
+                          {INPUT_DEVICE_INDICATORS.map((device) => {
+                            const isActive = activeDevice === device.id;
+                            const Icon =
+                              device.id === 'pen'
+                                ? PenTool
+                                : device.id === 'touch'
+                                  ? Hand
+                                  : Mouse;
+                            return (
+                              <span
+                                key={device.id}
+                                data-input-device={device.id}
+                                data-active={isActive ? 'true' : 'false'}
+                                aria-current={isActive ? 'true' : undefined}
+                                className={`inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                                  isActive
+                                    ? 'border-[var(--studio-active-bg)] bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
+                                    : 'border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] text-[var(--studio-fg-muted)]'
+                                }`}
+                              >
+                                <Icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                                <span>{device.label}</span>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Stylus (Pen) Subsection */}
+                      <div className="flex flex-col gap-2.5 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <PenTool
+                              className="h-4 w-4 shrink-0 text-[var(--studio-fg-muted)]"
+                              strokeWidth={1.75}
+                            />
+                            <span className="text-[12.5px] font-semibold tracking-tight text-[var(--studio-fg)]">
+                              Stylus (Pen)
+                            </span>
+                          </div>
+                          <svg
+                            width={56}
+                            height={32}
+                            viewBox="0 0 56 32"
+                            aria-hidden="true"
+                            data-testid="stylus-curve-preview"
+                            className="shrink-0 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] text-[var(--studio-fg)]"
+                          >
+                            <line
+                              x1="4"
+                              y1="28"
+                              x2="52"
+                              y2="4"
+                              stroke="currentColor"
+                              strokeOpacity="0.22"
+                              strokeWidth="1"
+                              strokeDasharray="2 2"
+                            />
+                            <path
+                              d={curvePath}
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        </div>
+
+                        <div
+                          role="group"
+                          aria-label="Stylus pressure curve"
+                          className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
+                        >
+                          {STYLUS_CURVE_PRESETS.map((preset) => {
+                            const active = adaptive.stylusCurve === preset.id;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() =>
+                                  updateAdaptiveInputSettings({ stylusCurve: preset.id })
+                                }
+                                className={`studio-chip min-h-10 ${
+                                  active
+                                    ? 'studio-chip-active'
+                                    : 'border-[var(--studio-border)] bg-[var(--studio-surface-elevated)]'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {adaptive.stylusCurve === 'custom' ? (
+                          <div className="flex flex-col gap-0.5 pt-0.5">
+                            <div className="flex items-center justify-between text-[12px]">
+                              <label
+                                htmlFor={`${idPrefix}-stylus-gamma`}
+                                className="font-medium text-[var(--studio-fg)]"
+                              >
+                                Custom Curve Gamma
+                              </label>
+                              <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                                {adaptive.stylusGamma.toFixed(2)}
+                              </span>
+                            </div>
+                            <input
+                              id={`${idPrefix}-stylus-gamma`}
+                              type="range"
+                              aria-label="Stylus pressure gamma"
+                              min={0.35}
+                              max={2.8}
+                              step={0.05}
+                              value={adaptive.stylusGamma}
+                              onChange={(e) =>
+                                updateAdaptiveInputSettings({
+                                  stylusGamma: Number(e.target.value),
+                                })
+                              }
+                              className="studio-slider w-full"
+                            />
+                          </div>
+                        ) : null}
+
+                        <div className="flex flex-col gap-0.5 pt-0.5">
+                          <div className="flex items-center justify-between text-[12px]">
+                            <label
+                              htmlFor={`${idPrefix}-stylus-tilt`}
+                              className="font-medium text-[var(--studio-fg)]"
+                            >
+                              Tilt Sensitivity
+                            </label>
+                            <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                              {Math.round(adaptive.stylusTiltSensitivity * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            id={`${idPrefix}-stylus-tilt`}
+                            type="range"
+                            aria-label="Stylus tilt sensitivity"
+                            min={0}
+                            max={200}
+                            step={5}
+                            value={Math.round(adaptive.stylusTiltSensitivity * 100)}
+                            onChange={(e) =>
+                              updateAdaptiveInputSettings({
+                                stylusTiltSensitivity: Number(e.target.value) / 100,
+                              })
+                            }
+                            className="studio-slider w-full"
+                          />
+                        </div>
+
+                        <SettingSwitchRow
+                          label="Stylus-Only Draw (Finger Orbit)"
+                          description="Only stylus draws; single finger orbits the 3D view while palm and fingers never leave stray strokes."
+                          checked={adaptive.stylusOnlyDraw}
+                          onToggle={() =>
+                            updateAdaptiveInputSettings({
+                              stylusOnlyDraw: !adaptive.stylusOnlyDraw,
+                            })
+                          }
+                        />
+                      </div>
+
+                      {/* Touch (Hand / Finger) Subsection */}
+                      <div className="flex flex-col gap-2.5 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3">
+                        <div className="flex items-center gap-2">
+                          <Hand
+                            className="h-4 w-4 shrink-0 text-[var(--studio-fg-muted)]"
+                            strokeWidth={1.75}
+                          />
+                          <span className="text-[12.5px] font-semibold tracking-tight text-[var(--studio-fg)]">
+                            Touch (Hand / Finger)
+                          </span>
+                        </div>
+
+                        <div
+                          role="group"
+                          aria-label="Touch pressure mode"
+                          className="grid grid-cols-3 gap-1.5"
+                        >
+                          {TOUCH_PRESSURE_MODES.map((mode) => {
+                            const active = adaptive.touchPressureMode === mode.id;
+                            return (
+                              <button
+                                key={mode.id}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() =>
+                                  updateAdaptiveInputSettings({ touchPressureMode: mode.id })
+                                }
+                                className={`studio-chip min-h-10 ${
+                                  active
+                                    ? 'studio-chip-active'
+                                    : 'border-[var(--studio-border)] bg-[var(--studio-surface-elevated)]'
+                                }`}
+                              >
+                                {mode.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <p className="text-[11.5px] leading-snug text-[var(--studio-fg-muted)]">
+                          {activeTouchModeMeta.description}
+                        </p>
+
+                        <div className="flex flex-col gap-0.5">
+                          <div className="flex items-center justify-between text-[12px]">
+                            <label
+                              htmlFor={`${idPrefix}-touch-min-pressure`}
+                              className="font-medium text-[var(--studio-fg)]"
+                            >
+                              Touch Minimum Pressure
+                            </label>
+                            <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                              {Math.round(adaptive.touchMinPressure * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            id={`${idPrefix}-touch-min-pressure`}
+                            type="range"
+                            aria-label="Touch minimum pressure"
+                            min={15}
+                            max={90}
+                            step={5}
+                            disabled={adaptive.touchPressureMode === 'constant'}
+                            value={Math.round(adaptive.touchMinPressure * 100)}
+                            onChange={(e) =>
+                              updateAdaptiveInputSettings({
+                                touchMinPressure: Number(e.target.value) / 100,
+                              })
+                            }
+                            className="studio-slider w-full"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Mouse / Trackpad Subsection */}
+                      <div className="flex flex-col gap-2.5 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3">
+                        <div className="flex items-center gap-2">
+                          <Mouse
+                            className="h-4 w-4 shrink-0 text-[var(--studio-fg-muted)]"
+                            strokeWidth={1.75}
+                          />
+                          <span className="text-[12.5px] font-semibold tracking-tight text-[var(--studio-fg)]">
+                            Mouse / Trackpad
+                          </span>
+                        </div>
+
+                        <div
+                          role="group"
+                          aria-label="Mouse pressure mode"
+                          className="grid grid-cols-3 gap-1.5"
+                        >
+                          {MOUSE_PRESSURE_MODES.map((mode) => {
+                            const active = adaptive.mousePressureMode === mode.id;
+                            return (
+                              <button
+                                key={mode.id}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() =>
+                                  updateAdaptiveInputSettings({ mousePressureMode: mode.id })
+                                }
+                                className={`studio-chip min-h-10 ${
+                                  active
+                                    ? 'studio-chip-active'
+                                    : 'border-[var(--studio-border)] bg-[var(--studio-surface-elevated)]'
+                                }`}
+                              >
+                                {mode.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex flex-col gap-0.5">
+                          <div className="flex items-center justify-between text-[12px]">
+                            <label
+                              htmlFor={`${idPrefix}-mouse-speed-response`}
+                              className="font-medium text-[var(--studio-fg)]"
+                            >
+                              Mouse Speed Response
+                            </label>
+                            <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                              {Math.round(adaptive.mouseVelocityResponse * 100)}%
+                            </span>
+                          </div>
+                          <input
+                            id={`${idPrefix}-mouse-speed-response`}
+                            type="range"
+                            aria-label="Mouse speed response"
+                            min={0}
+                            max={100}
+                            step={5}
+                            disabled={adaptive.mousePressureMode !== 'velocity'}
+                            value={Math.round(adaptive.mouseVelocityResponse * 100)}
+                            onChange={(e) =>
+                              updateAdaptiveInputSettings({
+                                mouseVelocityResponse: Number(e.target.value) / 100,
+                              })
+                            }
+                            className="studio-slider w-full"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="studio-divider-x" aria-hidden="true" />

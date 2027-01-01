@@ -18,6 +18,11 @@ import {
   type CollabStateSnapshot,
   type CollabVoiceStateSnapshot,
 } from '../../engine/collab/CollabProtocol';
+import {
+  createDefaultAdaptiveInputSettings,
+  sanitizeAdaptiveInputSettings,
+  type AdaptiveInputSettings,
+} from '../../engine/input/AdaptivePressureEngine';
 
 export type OpenPopover =
   | 'none'
@@ -69,6 +74,7 @@ interface StoredUiPrefs {
   theme: ThemeMode;
   handedness: Handedness;
   syncBackdropWithTheme: boolean;
+  adaptiveInputSettings: AdaptiveInputSettings;
 }
 
 function readStoredPrefs(): StoredUiPrefs {
@@ -76,6 +82,7 @@ function readStoredPrefs(): StoredUiPrefs {
     theme: 'light',
     handedness: 'right',
     syncBackdropWithTheme: true,
+    adaptiveInputSettings: createDefaultAdaptiveInputSettings(),
   };
   if (typeof window === 'undefined') return defaults;
   try {
@@ -89,6 +96,7 @@ function readStoredPrefs(): StoredUiPrefs {
         typeof parsed.syncBackdropWithTheme === 'boolean'
           ? parsed.syncBackdropWithTheme
           : true,
+      adaptiveInputSettings: sanitizeAdaptiveInputSettings(parsed.adaptiveInputSettings),
     };
   } catch {
     return defaults;
@@ -113,6 +121,7 @@ export interface GuratStoreState {
   theme: ThemeMode;
   handedness: Handedness;
   syncBackdropWithTheme: boolean;
+  adaptiveInputSettings: AdaptiveInputSettings;
   settingsOpen: boolean;
   settingsTab: SettingsTab;
   canvasesRailOpen: boolean;
@@ -170,6 +179,8 @@ export interface GuratStoreState {
   setTheme(t: ThemeMode): void;
   setHandedness(h: Handedness): void;
   setSyncBackdropWithTheme(sync: boolean): void;
+  updateAdaptiveInputSettings(patch: Partial<AdaptiveInputSettings>): void;
+  resetAdaptiveInputSettings(): void;
   setSettingsOpen(open: boolean): void;
   setSettingsTab(tab: SettingsTab): void;
   openSettings(tab?: SettingsTab): void;
@@ -238,6 +249,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   theme: initialPrefs.theme,
   handedness: initialPrefs.handedness,
   syncBackdropWithTheme: initialPrefs.syncBackdropWithTheme,
+  adaptiveInputSettings: initialPrefs.adaptiveInputSettings,
   settingsOpen: false,
   settingsTab: 'workspace',
   canvasesRailOpen: false,
@@ -274,9 +286,12 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   attachEngine(engine) {
     applyThemeToDocument(get().theme);
     applyHandednessToDocument(get().handedness);
+    const savedAdaptive = sanitizeAdaptiveInputSettings(get().adaptiveInputSettings);
+    engine.setAdaptiveInputSettings?.(savedAdaptive);
     set({
       engine,
       snapshot: engine.getSnapshot(),
+      adaptiveInputSettings: savedAdaptive,
     });
 
     const unsubSnapshot = engine.events.on('snapshot', (snapshot) => {
@@ -442,26 +457,55 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
 
   setTheme(theme) {
     applyThemeToDocument(theme);
-    const { engine, snapshot, handedness, syncBackdropWithTheme } = get();
+    const { engine, snapshot, handedness, syncBackdropWithTheme, adaptiveInputSettings } = get();
     set({ theme });
-    persistStoredPrefs({ theme, handedness, syncBackdropWithTheme });
+    persistStoredPrefs({ theme, handedness, syncBackdropWithTheme, adaptiveInputSettings });
     syncSceneBackdropForTheme(engine, snapshot, theme, syncBackdropWithTheme);
   },
 
   setHandedness(handedness) {
     applyHandednessToDocument(handedness);
-    const { theme, syncBackdropWithTheme } = get();
+    const { theme, syncBackdropWithTheme, adaptiveInputSettings } = get();
     set({ handedness });
-    persistStoredPrefs({ theme, handedness, syncBackdropWithTheme });
+    persistStoredPrefs({ theme, handedness, syncBackdropWithTheme, adaptiveInputSettings });
   },
 
   setSyncBackdropWithTheme(syncBackdropWithTheme) {
-    const { theme, handedness, engine, snapshot } = get();
+    const { theme, handedness, engine, snapshot, adaptiveInputSettings } = get();
     set({ syncBackdropWithTheme });
-    persistStoredPrefs({ theme, handedness, syncBackdropWithTheme });
+    persistStoredPrefs({ theme, handedness, syncBackdropWithTheme, adaptiveInputSettings });
     if (syncBackdropWithTheme) {
       syncSceneBackdropForTheme(engine, snapshot, theme, true);
     }
+  },
+
+  updateAdaptiveInputSettings(patch) {
+    const { theme, handedness, syncBackdropWithTheme, adaptiveInputSettings, engine } = get();
+    const next = sanitizeAdaptiveInputSettings({
+      ...adaptiveInputSettings,
+      ...patch,
+    });
+    set({ adaptiveInputSettings: next });
+    persistStoredPrefs({
+      theme,
+      handedness,
+      syncBackdropWithTheme,
+      adaptiveInputSettings: next,
+    });
+    engine?.setAdaptiveInputSettings?.(next);
+  },
+
+  resetAdaptiveInputSettings() {
+    const { theme, handedness, syncBackdropWithTheme, engine } = get();
+    const next = createDefaultAdaptiveInputSettings();
+    set({ adaptiveInputSettings: next });
+    persistStoredPrefs({
+      theme,
+      handedness,
+      syncBackdropWithTheme,
+      adaptiveInputSettings: next,
+    });
+    engine?.setAdaptiveInputSettings?.(next);
   },
 
   setSettingsOpen(settingsOpen) {

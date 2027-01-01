@@ -9,6 +9,8 @@ export interface DrawPointerSample {
   pointerType: 'mouse' | 'pen' | 'touch';
   timestamp: number;
   shiftKey: boolean;
+  contactWidth?: number;
+  contactHeight?: number;
 }
 
 export interface InputCallbacks {
@@ -24,6 +26,7 @@ export interface InputCallbacks {
   onQuickRedo?: () => void;
   onTouchEyedropper?: (clientX: number, clientY: number) => void;
   onStylusDetected?(detected: boolean): void;
+  onActiveInputDeviceChange?(device: 'mouse' | 'pen' | 'touch'): void;
 }
 
 export type UniversalInputCallbacks = InputCallbacks;
@@ -99,6 +102,10 @@ function toDrawSample(e: PointerEvent, pointerType: PointerKind): DrawPointerSam
   const pressure = Number.isFinite(e.pressure) ? clamp01(e.pressure) : 0.5;
   const tiltX = Number.isFinite(e.tiltX) ? e.tiltX : 0;
   const tiltY = Number.isFinite(e.tiltY) ? e.tiltY : 0;
+  const contactWidth =
+    typeof e.width === 'number' && Number.isFinite(e.width) && e.width > 0 ? e.width : 1;
+  const contactHeight =
+    typeof e.height === 'number' && Number.isFinite(e.height) && e.height > 0 ? e.height : 1;
 
   return {
     clientX: e.clientX,
@@ -109,6 +116,8 @@ function toDrawSample(e: PointerEvent, pointerType: PointerKind): DrawPointerSam
     pointerType,
     timestamp: getEventTimestamp(e),
     shiftKey: Boolean(e.shiftKey),
+    contactWidth,
+    contactHeight,
   };
 }
 
@@ -126,6 +135,8 @@ export class UniversalInputManager {
   private navigationMode: NavigationMode = 'mouse';
   private touchOrbitMode = false;
   private stylusMode = false;
+  private activeInputDevice: PointerKind = 'mouse';
+  private stylusOnlyDraw = false;
   private traceViewLocked = false;
   private spaceHeld = false;
   private externalDragActive = false;
@@ -213,6 +224,18 @@ export class UniversalInputManager {
     return this.stylusMode;
   }
 
+  setStylusOnlyDraw(enabled: boolean): void {
+    this.stylusOnlyDraw = Boolean(enabled);
+  }
+
+  getStylusOnlyDraw(): boolean {
+    return this.stylusOnlyDraw;
+  }
+
+  getActiveInputDevice(): PointerKind {
+    return this.activeInputDevice;
+  }
+
   setSpaceHeld(held: boolean): void {
     this.spaceHeld = held;
   }
@@ -288,6 +311,7 @@ export class UniversalInputManager {
     const timestamp = getEventTimestamp(e);
 
     if (pointerType === 'pen') {
+      this.reportActiveInputDevice('pen');
       this.registerPenActivity(timestamp, true);
       this.cancelTouchState(true);
       this.capturePointer(e.pointerId);
@@ -308,6 +332,7 @@ export class UniversalInputManager {
     }
 
     if (pointerType === 'mouse') {
+      this.reportActiveInputDevice('mouse');
       this.capturePointer(e.pointerId);
       const kind = this.resolveMouseOrPenAction(e);
       const sample = toDrawSample(e, 'mouse');
@@ -329,6 +354,7 @@ export class UniversalInputManager {
       return;
     }
 
+    this.reportActiveInputDevice('touch');
     this.capturePointer(e.pointerId);
     const sample = toDrawSample(e, 'touch');
     this.activeTouches.set(e.pointerId, {
@@ -350,7 +376,7 @@ export class UniversalInputManager {
       this.prevCentroid = { x: e.clientX, y: e.clientY };
 
       const hasTouchEyedropper = typeof this.callbacks.onTouchEyedropper === 'function';
-      if (!this.stylusMode && !this.touchOrbitMode) {
+      if (!this.stylusMode && !this.touchOrbitMode && !this.stylusOnlyDraw) {
         if (hasTouchEyedropper) {
           this.clearPendingTouchTimer();
           this.pendingTouchDraw = { pointerId: e.pointerId, sample };
@@ -404,6 +430,7 @@ export class UniversalInputManager {
     const timestamp = getEventTimestamp(e);
 
     if (pointerType === 'pen') {
+      this.reportActiveInputDevice('pen');
       const isActivePen =
         this.activePenAction !== null && this.activePenAction.pointerId === e.pointerId;
       this.registerPenActivity(timestamp, isActivePen);
@@ -417,6 +444,7 @@ export class UniversalInputManager {
     }
 
     if (pointerType === 'mouse') {
+      this.reportActiveInputDevice('mouse');
       if (!this.activeMouseAction || this.activeMouseAction.pointerId !== e.pointerId) {
         return;
       }
@@ -472,7 +500,7 @@ export class UniversalInputManager {
     }
 
     if (this.activeTouches.size === 1 && !this.gestureMultiTouchActive) {
-      if (this.stylusMode || this.touchOrbitMode) {
+      if (this.stylusMode || this.touchOrbitMode || this.stylusOnlyDraw) {
         if (this.prevCentroid !== null) {
           const dx = touch.x - this.prevCentroid.x;
           const dy = touch.y - this.prevCentroid.y;
@@ -771,6 +799,12 @@ export class UniversalInputManager {
       return;
     }
     this.callbacks.onDrawMove(toDrawSample(e, pointerType));
+  }
+
+  private reportActiveInputDevice(device: PointerKind): void {
+    if (this.activeInputDevice === device) return;
+    this.activeInputDevice = device;
+    this.callbacks.onActiveInputDeviceChange?.(device);
   }
 
   private registerPenActivity(timestamp: number, inContact: boolean): void {

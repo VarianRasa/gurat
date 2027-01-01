@@ -75,6 +75,13 @@ import {
   type LoadedReferenceMesh,
 } from '../guides/ReferenceLoader';
 import { exportGuideGeometryToObj } from '../../storage/GuideTemplateSerializer';
+import {
+  createDefaultAdaptiveInputSettings,
+  evaluateAdaptivePressure,
+  sanitizeAdaptiveInputSettings,
+  type ActiveInputDevice,
+  type AdaptiveInputSettings,
+} from '../input/AdaptivePressureEngine';
 import { StrokeStabilizer } from '../input/StrokeStabilizer';
 import {
   UniversalInputManager,
@@ -293,6 +300,8 @@ export interface EngineSnapshot {
   navigationMode: NavigationMode;
   touchOrbitMode: boolean;
   stylusDetected: boolean;
+  activeInputDevice: ActiveInputDevice;
+  adaptiveInputSettings: AdaptiveInputSettings;
   canUndo: boolean;
   canRedo: boolean;
   strokeCount: number;
@@ -578,6 +587,8 @@ export function createDefaultEngineSnapshot(): EngineSnapshot {
     navigationMode: 'mouse',
     touchOrbitMode: false,
     stylusDetected: false,
+    activeInputDevice: 'mouse',
+    adaptiveInputSettings: createDefaultAdaptiveInputSettings(),
     canUndo: false,
     canRedo: false,
     strokeCount: 0,
@@ -803,6 +814,9 @@ export class GuratEngine {
   private transformMode: TransformMode = 'move';
   private showGizmo = false;
   private stylusDetected = false;
+  private activeInputDevice: ActiveInputDevice = 'mouse';
+  private adaptiveInputSettings: AdaptiveInputSettings = createDefaultAdaptiveInputSettings();
+  private lastSmoothedPressure = 0.75;
   private previousToolBeforeEyedropper: ToolId | null = null;
   private activeFillTexture: FillTextureConfig | null = null;
   private activeEditFillId: string | null = null;
@@ -1283,6 +1297,12 @@ export class GuratEngine {
           this.emitSnapshot();
         }
       },
+      onActiveInputDeviceChange: (device) => {
+        if (this.activeInputDevice !== device) {
+          this.activeInputDevice = device;
+          this.emitSnapshot();
+        }
+      },
     });
     this.input.attach();
 
@@ -1373,6 +1393,10 @@ export class GuratEngine {
       navigationMode: this.input.getNavigationMode(),
       touchOrbitMode: this.input.isTouchOrbitMode(),
       stylusDetected: this.stylusDetected,
+      activeInputDevice: this.activeInputDevice ?? 'mouse',
+      adaptiveInputSettings: {
+        ...(this.adaptiveInputSettings ?? createDefaultAdaptiveInputSettings()),
+      },
       canUndo: this.history.canUndo(),
       canRedo: this.history.canRedo(),
       strokeCount: this.strokes.size,
@@ -3251,6 +3275,24 @@ export class GuratEngine {
   setTouchOrbitMode(enabled: boolean): void {
     this.input.setTouchOrbitMode(enabled);
     this.emitSnapshot();
+  }
+
+  setAdaptiveInputSettings(patch: Partial<AdaptiveInputSettings>): void {
+    const current = this.adaptiveInputSettings ?? createDefaultAdaptiveInputSettings();
+    this.adaptiveInputSettings = sanitizeAdaptiveInputSettings({
+      ...current,
+      ...patch,
+    });
+    if (this.input) {
+      this.input.setStylusOnlyDraw(this.adaptiveInputSettings.stylusOnlyDraw);
+    }
+    this.emitSnapshot();
+  }
+
+  getAdaptiveInputSettings(): AdaptiveInputSettings {
+    return {
+      ...(this.adaptiveInputSettings ?? createDefaultAdaptiveInputSettings()),
+    };
   }
 
   startDrawGuideMode(active: boolean): void {
@@ -7985,6 +8027,7 @@ export class GuratEngine {
     const activeGroupId = this.stage.getActiveGroupId();
     const activeCanvasId = this.canvases.getActiveCanvasId();
     this.stabilizer.reset();
+    this.lastSmoothedPressure = 0.75;
     const filtered = this.stabilizer.filter2D(sample.clientX, sample.clientY, sample.timestamp);
     const ray = this.sampleToRay(filtered.x, filtered.y);
 
@@ -8005,7 +8048,7 @@ export class GuratEngine {
       this.activeStrokeCanvasId = canvasHit.canvasId;
 
       const strokeId = this.allocateStrokeId('stroke');
-      const pressure = this.computePressure(sample, null);
+      const adaptive = this.computeAdaptiveSample(sample, null);
       const startPos =
         this.resolveEndpointSnap(canvasHit.localPos, canvasHit.canvasId, null) ??
         canvasHit.localPos;
@@ -8032,8 +8075,8 @@ export class GuratEngine {
           {
             position: cloneVec3(startPos),
             normal: [0, 0, 1],
-            pressure,
-            tilt: [sample.tiltX / 90, sample.tiltY / 90],
+            pressure: adaptive.pressure,
+            tilt: adaptive.tilt,
             t: 0,
           },
         ],
@@ -8063,7 +8106,7 @@ export class GuratEngine {
     this.activeStrokePlaneAnchor = planeAnchor;
 
     const strokeId = this.allocateStrokeId('stroke');
-    const pressure = this.computePressure(sample, null);
+    const adaptive = this.computeAdaptiveSample(sample, null);
     const startPos =
       this.resolveEndpointSnap(hit.position, null, null) ?? hit.position;
     const worldAnim = this.timeline.getConfig();
@@ -8080,8 +8123,8 @@ export class GuratEngine {
         {
           position: cloneVec3(startPos),
           normal: cloneVec3(hit.normal),
-          pressure,
-          tilt: [sample.tiltX / 90, sample.tiltY / 90],
+          pressure: adaptive.pressure,
+          tilt: adaptive.tilt,
           t: 0,
         },
       ],
@@ -8158,13 +8201,13 @@ export class GuratEngine {
     );
     if (dist < minSpacing) return;
 
-    const pressure = this.computePressure(sample, this.prevDrawSample);
+    const adaptive = this.computeAdaptiveSample(sample, this.prevDrawSample);
     this.prevDrawSample = sample;
     pts.push({
       position: cloneVec3(projected.position),
       normal: cloneVec3(projected.normal),
-      pressure,
-      tilt: [sample.tiltX / 90, sample.tiltY / 90],
+      pressure: adaptive.pressure,
+      tilt: adaptive.tilt,
       t: 1,
     });
     recomputeArcLengthT(pts);
@@ -8195,8 +8238,9 @@ export class GuratEngine {
       if (tailPoints.length > 0) {
         const pts = stroke.points;
         const startPressure = pts[pts.length - 1].pressure;
-        const endPressure = this.computePressure(sample, this.prevDrawSample);
-        const tilt: [number, number] = [sample.tiltX / 90, sample.tiltY / 90];
+        const adaptiveEnd = this.computeAdaptiveSample(sample, this.prevDrawSample);
+        const endPressure = adaptiveEnd.pressure;
+        const tilt = adaptiveEnd.tilt;
         const minSpacing = Math.max(0.004, this.brushSize * 0.12);
         for (let i = 0; i < tailPoints.length; i++) {
           const isFinal = i === tailPoints.length - 1;
@@ -8226,6 +8270,7 @@ export class GuratEngine {
     this.activeStrokeCanvasId = null;
     this.activeStrokePlaneAnchor = null;
     this.prevDrawSample = null;
+    this.lastSmoothedPressure = 0.75;
     this.hideStrokePreviews();
 
     if (stroke && !this.isApplyingRemoteOp && !this.isHydratingProject) {
@@ -8347,6 +8392,7 @@ export class GuratEngine {
     const points = this.buildShapePoints(start, end);
     if (points.length < 2) return;
 
+    const shapeTilt = this.computeAdaptiveSample(sample, null).tilt;
     const shapeAnim = this.timeline.getConfig();
     const stroke: StrokeData = {
       id: this.allocateStrokeId('stroke'),
@@ -8360,7 +8406,7 @@ export class GuratEngine {
       material: { ...this.material, opacity: this.brushOpacity },
       points: points.map((pt) => ({
         ...pt,
-        tilt: [sample.tiltX / 90, sample.tiltY / 90],
+        tilt: [shapeTilt[0], shapeTilt[1]],
       })),
     };
     this.tools.commitDrawnStroke(stroke);
@@ -9691,19 +9737,24 @@ export class GuratEngine {
     return [_planeHit.x, _planeHit.y, _planeHit.z];
   }
 
-  private computePressure(sample: DrawPointerSample, prev: DrawPointerSample | null): number {
-    if (!this.pressureEnabled) {
-      return 1;
-    }
-    if (sample.pointerType === 'pen' && sample.pressure > 0) {
-      return clamp(sample.pressure, 0.05, 1);
-    }
-    if (!prev) {
-      return 0.75;
-    }
-    const dtSec = Math.max((sample.timestamp - prev.timestamp) / 1000, 1 / 240);
-    const speedPxPerSec = Math.hypot(sample.clientX - prev.clientX, sample.clientY - prev.clientY) / dtSec;
-    return this.stabilizer.computeVelocityPressure(speedPxPerSec, 0.25, 1.0);
+  private computeAdaptiveSample(
+    sample: DrawPointerSample,
+    prev: DrawPointerSample | null,
+  ): { pressure: number; tilt: [number, number] } {
+    const settings = this.adaptiveInputSettings ?? createDefaultAdaptiveInputSettings();
+    const prevSmoothed =
+      typeof this.lastSmoothedPressure === 'number' && Number.isFinite(this.lastSmoothedPressure)
+        ? this.lastSmoothedPressure
+        : 0.75;
+    const result = evaluateAdaptivePressure({
+      sample,
+      prevSample: prev,
+      prevSmoothedPressure: prevSmoothed,
+      pressureEnabled: this.pressureEnabled,
+      settings,
+    });
+    this.lastSmoothedPressure = result.pressure;
+    return result;
   }
 
   private updatePreviewStroke(stroke: StrokeData): void {
