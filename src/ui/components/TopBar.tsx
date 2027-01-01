@@ -44,6 +44,7 @@ import {
 } from 'lucide-react';
 import type { MirrorPlaneConfig, ShapeKind } from '../../engine/core/types';
 import { useGuratStore } from '../store/useGuratStore';
+import { studios, type StudioId } from '../../engine/core/StudioController';
 
 export interface TopBarProps {
   onOpenGallery(): void;
@@ -83,6 +84,7 @@ export function TopBar({
 }: TopBarProps) {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
+  const studio = snapshot.activeStudio ?? 'draw';
   const openPopover = useGuratStore((s) => s.openPopover);
   const stageOpen = useGuratStore((s) => s.stageOpen);
   const theme = useGuratStore((s) => s.theme);
@@ -409,18 +411,41 @@ export function TopBar({
           }`}
         >
           <div className="studio-pill pointer-events-auto flex max-w-full items-center gap-0.5 rounded-full px-1.5 py-1">
+              <select
+                aria-label="Studio"
+                value={studio}
+                onChange={event => {
+                  if (engine?.switchStudio(event.target.value as StudioId)) setOpenPopover('none');
+                }}
+                className="min-h-10 min-w-0 cursor-pointer rounded-full bg-transparent px-1 text-xs font-medium text-[var(--studio-fg)] focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)]"
+              >
+                {Object.entries(studios).map(([id, item]) => (
+                  <option key={id} value={id} className="bg-[var(--studio-surface)]">{item.label}</option>
+                ))}
+              </select>
+              {studio === 'comic' ? (
+                <button
+                  type="button"
+                  className="studio-chip min-h-10 px-3"
+                  onClick={() => useGuratStore.getState().openStudioHub('storyboard')}
+                >
+                  <Film className="h-4 w-4" aria-hidden="true" />
+                  Storyboard
+                </button>
+              ) : (
+              <>
               <button
                 type="button"
                 onClick={() => engine?.setTool('draw')}
-                aria-label="Draw"
+                aria-label={studio === 'vector' ? 'Pencil' : 'Draw'}
                 aria-pressed={snapshot.activeTool === 'draw'}
-                title="Draw (B)"
+                title={studio === 'vector' ? 'Pencil (N)' : 'Draw (B)'}
                 className={`studio-btn ${snapshot.activeTool === 'draw' ? 'studio-btn-active' : ''}`}
               >
                 <PenTool className="h-4 w-4" strokeWidth={1.7} />
               </button>
 
-              <div className="relative">
+              {studio !== 'pixel' && <div className="relative">
                 <button
                   type="button"
                   onClick={handleShapeButtonClick}
@@ -465,7 +490,7 @@ export function TopBar({
                     })}
                   </div>
                 ) : null}
-              </div>
+              </div>}
 
               <button
                 type="button"
@@ -482,11 +507,11 @@ export function TopBar({
 
               <button
                 type="button"
-                onClick={handleEraseClick}
+                onClick={studio === 'draw' ? handleEraseClick : () => engine?.setTool('erase')}
                 aria-label={isVacuum ? 'Erase (Vacuum mode)' : 'Erase'}
                 aria-pressed={isEraseGroupActive}
                 title={
-                  isVacuum
+                  studio !== 'draw' ? 'Erase (E)' : isVacuum
                     ? 'Vacuum (V) - deletes whole strokes · Tap again for Erase'
                     : 'Erase (E) · Tap again for Vacuum (V)'
                 }
@@ -511,13 +536,13 @@ export function TopBar({
                 onClick={() => engine?.setTool('select')}
                 aria-label="Select"
                 aria-pressed={snapshot.activeTool === 'select'}
-                title="Select (S): click to pick or drag to multi-select"
+                title={studio === 'vector' ? 'Select (V)' : 'Select (S)'}
                 className={`studio-btn ${snapshot.activeTool === 'select' ? 'studio-btn-active' : ''}`}
               >
                 <MousePointer2 className="h-4 w-4" strokeWidth={1.7} />
               </button>
 
-              <button
+              {studio !== 'vector' && <button
                 type="button"
                 onClick={() => engine?.setTool('liquify')}
                 aria-label="Liquify"
@@ -526,7 +551,9 @@ export function TopBar({
                 className={`studio-btn ${snapshot.activeTool === 'liquify' ? 'studio-btn-active' : ''}`}
               >
                 <Waves className="h-4 w-4" strokeWidth={1.7} />
-              </button>
+              </button>}
+              </>
+              )}
             </div>
         </nav>
 

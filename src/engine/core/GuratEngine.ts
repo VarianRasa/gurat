@@ -1,3 +1,4 @@
+import { StudioController, type StudioId } from './StudioController';
 import * as THREE from 'three';
 import {
   TransformControls,
@@ -257,6 +258,7 @@ export interface EngineSnapshot {
   projectId: string;
   projectName: string;
   activeTool: ToolId;
+  activeStudio?: StudioId;
   shapeKind: ShapeKind;
   brushId: string;
   brushDimensionMode: BrushDimensionMode;
@@ -895,6 +897,24 @@ export class GuratEngine {
   private strokeIdSeq = 1;
   private fillIdSeq = 1;
   private suppressActiveDrawUntilEnd = false;
+  private studioSample: DrawPointerSample | null = null;
+  private readonly studio = new StudioController(
+    () => {
+      if (this.assetPlacement?.getState().active || this.volumePushPull?.getState().active ||
+          (this.canvasMeasure && this.canvasMeasure.getState().mode !== 'none')) {
+        this.emitToast('Finish the current operation or press Escape first.');
+        return false;
+      }
+      if (this.studioSample) {
+        const sample = this.studioSample;
+        this.studioSample = null;
+        this.handleDrawEnd(sample);
+        this.suppressActiveDrawUntilEnd = true;
+      }
+      return true;
+    },
+    tool => this.setTool(tool),
+  );
   private activeStroke: StrokeData | null = null;
   private activeStrokeStartedOnGuideId: string | null = null;
   private activeStrokeCanvasId: string | null = null;
@@ -1362,6 +1382,7 @@ export class GuratEngine {
       projectId: this.projectId,
       projectName: this.projectName,
       activeTool: this.tools.getTool(),
+      activeStudio: this.studio?.active ?? 'draw',
       shapeKind: this.tools.getShapeKind(),
       brushId: this.brushId,
       brushDimensionMode: this.brushDimensionMode,
@@ -1867,7 +1888,12 @@ export class GuratEngine {
     });
   }
 
+  switchStudio(id: StudioId): boolean {
+    return this.studio.switchStudio(id);
+  }
+
   setTool(tool: ToolId): void {
+    this.studio?.remember(tool);
     const prevTool = this.tools.getTool();
     if (tool === 'eyedropper' && prevTool !== 'eyedropper') {
       this.previousToolBeforeEyedropper = prevTool;
@@ -8398,6 +8424,7 @@ export class GuratEngine {
 
   private handleDrawStart(sample: DrawPointerSample): void {
     if (this.disposed) return;
+    this.suppressActiveDrawUntilEnd = false;
     if (this.guardViewerMode()) {
       this.suppressActiveDrawUntilEnd = true;
       return;
@@ -8429,6 +8456,7 @@ export class GuratEngine {
       return;
     }
 
+    this.studioSample = sample;
     this.events.emit('strokeStart', undefined);
 
     if (this.isDrawingGuide) {
@@ -8458,6 +8486,7 @@ export class GuratEngine {
   private handleDrawMove(sample: DrawPointerSample): void {
     if (this.disposed) return;
     if (this.suppressActiveDrawUntilEnd) return;
+    if (this.studioSample) this.studioSample = sample;
 
     if (this.assetPlacement?.getState().active) {
       const pt = this.projectScreenToPlacementPoint(sample.clientX, sample.clientY);
@@ -8503,6 +8532,7 @@ export class GuratEngine {
   }
 
   private handleDrawEnd(sample: DrawPointerSample): void {
+    this.studioSample = null;
     if (this.disposed) return;
     if (this.suppressActiveDrawUntilEnd) {
       this.suppressActiveDrawUntilEnd = false;
@@ -11012,6 +11042,7 @@ export class GuratEngine {
   }
 
   private cancelTransientDrawings(): void {
+    this.studioSample = null;
     const hadActiveStroke = this.activeStroke !== null;
     this.cancelSelectDrag();
     this.activeStroke = null;

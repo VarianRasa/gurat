@@ -73,6 +73,7 @@ import {
   ColorMaterialPopover,
   SAVED_PALETTES_STORAGE_KEY,
 } from './ui/components/ColorMaterialPopover';
+import { studioShortcut } from './engine/core/StudioController';
 import { CanvasesRail } from './ui/components/CanvasesRail';
 import { CanvasMeasureHud } from './ui/components/CanvasMeasureHud';
 import { BottomContextDock } from './ui/components/BottomContextDock';
@@ -2511,6 +2512,15 @@ export default function App() {
         return;
       }
 
+      if (snap.activeStudio && snap.activeStudio !== 'draw' && !mod && !e.altKey) {
+        const tool = studioShortcut(snap.activeStudio, key);
+        if (tool) {
+          e.preventDefault();
+          engine.setTool(tool);
+          return;
+        }
+        if ('bevslfi'.includes(key)) return;
+      }
       if (key === 'b') {
         engine.setTool('draw');
       } else if (key === 'e') {
