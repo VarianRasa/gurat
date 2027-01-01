@@ -13,6 +13,7 @@ export type AppearanceCornerStyle = 'sharp' | 'crisp' | 'rounded' | 'pill';
 export type AppearanceBorderWeight = 'hairline' | 'standard' | 'bold';
 export type AppearanceFontFamily = 'system' | 'geometric' | 'editorial' | 'mono';
 export type AppearanceComponentSize = 'compact' | 'comfortable' | 'spacious';
+export type AppearanceLogoStyle = 'blue' | 'transparent' | 'surface';
 
 export interface AppearanceSettings {
   accent: AppearanceAccentId;
@@ -20,6 +21,8 @@ export interface AppearanceSettings {
   cornerStyle: AppearanceCornerStyle;
   borderWeight: AppearanceBorderWeight;
   fontFamily: AppearanceFontFamily;
+  /** Brand mascot emblem background treatment: royal blue default, transparent cutout, or theme surface. */
+  logoStyle: AppearanceLogoStyle;
   /** Global font scale multiplier (0.90 to 1.20). */
   fontScale: number;
   /** Control height & spacing density. */
@@ -158,6 +161,7 @@ const VALID_CORNERS = new Set<AppearanceCornerStyle>(['sharp', 'crisp', 'rounded
 const VALID_BORDERS = new Set<AppearanceBorderWeight>(['hairline', 'standard', 'bold']);
 const VALID_FONTS = new Set<AppearanceFontFamily>(['system', 'geometric', 'editorial', 'mono']);
 const VALID_SIZES = new Set<AppearanceComponentSize>(['compact', 'comfortable', 'spacious']);
+const VALID_LOGO_STYLES = new Set<AppearanceLogoStyle>(['blue', 'transparent', 'surface']);
 
 export function createDefaultAppearanceSettings(): AppearanceSettings {
   return {
@@ -166,6 +170,7 @@ export function createDefaultAppearanceSettings(): AppearanceSettings {
     cornerStyle: 'rounded',
     borderWeight: 'standard',
     fontFamily: 'system',
+    logoStyle: 'blue',
     fontScale: 1,
     componentSize: 'comfortable',
     designScale: 1,
@@ -190,6 +195,7 @@ export const APPEARANCE_PRESETS: readonly AppearancePreset[] = [
       cornerStyle: 'sharp',
       borderWeight: 'bold',
       fontFamily: 'mono',
+      logoStyle: 'surface',
       fontScale: 0.95,
       componentSize: 'compact',
       designScale: 0.95,
@@ -206,6 +212,7 @@ export const APPEARANCE_PRESETS: readonly AppearancePreset[] = [
       cornerStyle: 'crisp',
       borderWeight: 'hairline',
       fontFamily: 'editorial',
+      logoStyle: 'transparent',
       fontScale: 1.05,
       componentSize: 'comfortable',
       designScale: 1,
@@ -222,6 +229,7 @@ export const APPEARANCE_PRESETS: readonly AppearancePreset[] = [
       cornerStyle: 'pill',
       borderWeight: 'standard',
       fontFamily: 'system',
+      logoStyle: 'blue',
       fontScale: 1.1,
       componentSize: 'spacious',
       designScale: 1.05,
@@ -259,6 +267,9 @@ export function sanitizeAppearanceSettings(input: unknown): AppearanceSettings {
     fontFamily: VALID_FONTS.has(obj.fontFamily as AppearanceFontFamily)
       ? (obj.fontFamily as AppearanceFontFamily)
       : defaults.fontFamily,
+    logoStyle: VALID_LOGO_STYLES.has(obj.logoStyle as AppearanceLogoStyle)
+      ? (obj.logoStyle as AppearanceLogoStyle)
+      : defaults.logoStyle,
     fontScale: clampStep(obj.fontScale, 0.9, 1.2, defaults.fontScale),
     componentSize: VALID_SIZES.has(obj.componentSize as AppearanceComponentSize)
       ? (obj.componentSize as AppearanceComponentSize)

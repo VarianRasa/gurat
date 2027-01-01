@@ -120,6 +120,7 @@ export class CollabClient {
   private authRejected = false;
   private reconnectAttempt = 0;
   private initialSnapshotUploaded = false;
+  private hasAppliedWelcomeSnapshot = false;
 
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -183,6 +184,7 @@ export class CollabClient {
     this.authRejected = false;
     this.reconnectAttempt = 0;
     this.initialSnapshotUploaded = false;
+    this.hasAppliedWelcomeSnapshot = false;
 
     this.state = {
       status: 'connecting',
@@ -218,6 +220,7 @@ export class CollabClient {
     }
 
     this.connectParams = null;
+    this.hasAppliedWelcomeSnapshot = false;
     this.targetRevisions.clear();
     this.inFlightOps.clear();
     this.conflictCopies.clear();
@@ -608,6 +611,7 @@ export class CollabClient {
         }
 
         if (msg.snapshotJson !== null && msg.snapshotJson.length > 0) {
+          this.hasAppliedWelcomeSnapshot = true;
           this.handlers.onWelcomeSnapshot(msg.snapshotJson);
         } else if (
           this.connectParams?.isInitialHost &&
@@ -616,6 +620,7 @@ export class CollabClient {
           msg.self.role === 'editor'
         ) {
           this.initialSnapshotUploaded = true;
+          this.hasAppliedWelcomeSnapshot = true;
           this.sendMessage({
             type: 'sync:snapshot',
             snapshotJson: this.connectParams.initialSnapshotJson,
@@ -651,6 +656,20 @@ export class CollabClient {
         }
         this.emitState();
         this.handlers.onNotice?.(`${msg.peer.displayName} joined`);
+        // If host is connected and hasn't uploaded the room snapshot yet, push it immediately for the newcomer.
+        if (this.state.self?.isHost && !this.initialSnapshotUploaded) {
+          const snapshotJson =
+            this.handlers.getLocalSnapshotJson?.() ??
+            this.connectParams?.initialSnapshotJson ??
+            null;
+          if (snapshotJson) {
+            this.initialSnapshotUploaded = true;
+            this.sendMessage({
+              type: 'sync:snapshot',
+              snapshotJson,
+            });
+          }
+        }
         break;
       }
 
@@ -767,6 +786,15 @@ export class CollabClient {
       }
 
       case 'sync:ack': {
+        break;
+      }
+
+      case 'sync:snapshot': {
+        if (msg.peerId === selfPeerId) return;
+        if (!this.hasAppliedWelcomeSnapshot && typeof msg.snapshotJson === 'string' && msg.snapshotJson.length > 0) {
+          this.hasAppliedWelcomeSnapshot = true;
+          this.handlers.onWelcomeSnapshot(msg.snapshotJson);
+        }
         break;
       }
 

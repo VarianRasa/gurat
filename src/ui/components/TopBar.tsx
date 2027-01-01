@@ -8,6 +8,7 @@ import {
   ClipboardPaste,
   Contrast,
   Copy,
+  Crosshair,
   Download,
   Eraser,
   Film,
@@ -16,6 +17,7 @@ import {
   Globe,
   Image as ImageIcon,
   Layers,
+  Lock,
   Magnet,
   Menu,
   Mic,
@@ -48,6 +50,7 @@ import {
 import type { MirrorPlaneConfig, ShapeKind } from '../../engine/core/types';
 import { useGuratStore } from '../store/useGuratStore';
 import { studios, type StudioId } from '../../engine/core/StudioController';
+import { GuratLogo } from './GuratLogo';
 
 export interface TopBarProps {
   onOpenComic?: () => void;
@@ -244,17 +247,21 @@ export function TopBar({
               <button
                 type="button"
                 onClick={onOpenGallery}
+                aria-label={`${snapshot.projectName} (Open Projects)`}
                 title={`${snapshot.projectName} (Open Projects)`}
-                className="hidden min-h-10 min-w-0 flex-col justify-center rounded-full px-1.5 text-left transition-colors hover:bg-[var(--studio-hover)] sm:flex sm:px-2"
+                className="flex min-h-10 min-w-10 items-center gap-2 rounded-full px-1 text-left transition-colors hover:bg-[var(--studio-hover)] sm:pl-1.5 sm:pr-2.5"
               >
-                <span className="max-w-[120px] truncate text-[12.5px] font-semibold leading-tight tracking-tight lg:max-w-[152px]">
-                  {snapshot.projectName}
-                </span>
-                {saveStatus ? (
-                  <span className="max-w-[120px] truncate text-[11px] leading-tight text-[var(--studio-fg-muted)] lg:max-w-[152px]">
-                    {saveStatus}
+                <GuratLogo size={30} alt="Gurat logo" />
+                <span className="hidden min-w-0 flex-col justify-center sm:flex">
+                  <span className="max-w-[120px] truncate text-[12.5px] font-semibold leading-tight tracking-tight lg:max-w-[152px]">
+                    {snapshot.projectName}
                   </span>
-                ) : null}
+                  {saveStatus ? (
+                    <span className="max-w-[120px] truncate text-[11px] leading-tight text-[var(--studio-fg-muted)] lg:max-w-[152px]">
+                      {saveStatus}
+                    </span>
+                  ) : null}
+                </span>
               </button>
             </div>
 
@@ -266,6 +273,18 @@ export function TopBar({
                   isLeftHanded ? 'left-0 md:left-auto md:right-0' : 'left-0'
                 }`}
               >
+                <div className="flex items-center gap-2.5 px-2.5 py-1.5">
+                  <GuratLogo size={32} alt="" />
+                  <div className="min-w-0">
+                    <div className="truncate text-[13px] font-semibold leading-tight tracking-tight">
+                      Gurat
+                    </div>
+                    <div className="truncate text-[11px] leading-tight text-[var(--studio-fg-muted)]">
+                      3D Sketch Studio
+                    </div>
+                  </div>
+                </div>
+                <div className="studio-divider-x my-0.5" aria-hidden="true" />
                 <button
                   type="button"
                   role="menuitem"
@@ -1084,6 +1103,71 @@ export function TopBar({
 
               {/* Precision & Sampling */}
               <div className="flex flex-col gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    engine?.setSmartSnap?.({
+                      enabled: !(snapshot.smartSnap?.enabled ?? true),
+                    })
+                  }
+                  aria-label="Smart 3D Snap"
+                  aria-pressed={snapshot.smartSnap?.enabled ?? true}
+                  className={`studio-chip w-full justify-between gap-2 px-3 ${
+                    snapshot.smartSnap?.enabled ?? true ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Magnet className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                    <span>Smart 3D Snap</span>
+                  </span>
+                  <kbd className="font-mono text-[11px] text-[var(--studio-fg-muted)]">
+                    J
+                  </kbd>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const isLocked = snapshot.depthAnchor?.mode === 'locked';
+                    if (isLocked) {
+                      engine?.setDepthAnchorMode?.('auto');
+                    } else {
+                      engine?.setDepthAnchorMode?.('locked');
+                    }
+                  }}
+                  aria-label="Lock 3D Depth"
+                  aria-pressed={snapshot.depthAnchor?.mode === 'locked'}
+                  className={`studio-chip w-full justify-between gap-2 px-3 ${
+                    snapshot.depthAnchor?.mode === 'locked' ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Lock className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                    <span>Lock 3D Depth</span>
+                  </span>
+                  <kbd className="font-mono text-[11px] text-[var(--studio-fg-muted)]">
+                    K
+                  </kbd>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    engine?.setPickDepthMode?.(!snapshot.depthAnchor?.pickingDepth);
+                    setOpenPopover('none');
+                  }}
+                  aria-label="Pick Stroke Depth"
+                  aria-pressed={Boolean(snapshot.depthAnchor?.pickingDepth)}
+                  className={`studio-chip w-full justify-between gap-2 px-3 ${
+                    snapshot.depthAnchor?.pickingDepth ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Crosshair className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                    <span>Pick Stroke Depth</span>
+                  </span>
+                  <kbd className="font-mono text-[11px] text-[var(--studio-fg-muted)]">
+                    Shift+K
+                  </kbd>
+                </button>
                 <button
                   type="button"
                   onClick={() => engine?.setSnapToEndpoint(!snapshot.snapToEndpoint)}

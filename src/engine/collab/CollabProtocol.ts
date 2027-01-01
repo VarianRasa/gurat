@@ -221,7 +221,7 @@ export type CollabClientMessage =
   | { type: 'studio:op'; op: StudioOperation }
   | { type: 'asset:put'; assetId: string; mimeType: string; dataBase64: string; sha256?: string }
   | { type: 'asset:get'; roomId: string; assetId: string }
-  | { type: 'sync:snapshot'; snapshotJson: string }
+  | { type: 'sync:snapshot'; snapshotJson: string; broadcast?: boolean }
   | { type: 'chat:send'; text: string }
   | { type: 'voice:join'; muted?: boolean }
   | { type: 'voice:leave' }
@@ -268,6 +268,7 @@ export type CollabServerMessage =
   | { type: 'asset:ack'; assetRef: StudioAssetRef }
   | { type: 'asset:data'; assetRef: StudioAssetRef; dataBase64: string }
   | { type: 'sync:ack'; seq: number }
+  | { type: 'sync:snapshot'; peerId: string; seq: number; snapshotJson: string }
   | { type: 'chat:msg'; message: CollabChatMessage }
   | { type: 'voice:state'; peerId: string; joined: boolean; muted: boolean }
   | {

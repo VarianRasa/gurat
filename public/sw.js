@@ -1,5 +1,15 @@
-const CACHE_NAME = 'gurat-shell-v1';
-const PRECACHE_URLS = ['/', '/index.html', '/manifest.webmanifest'];
+const CACHE_NAME = 'gurat-shell-v2';
+const PRECACHE_URLS = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/favicon.ico',
+  '/favicon-32x32.png',
+  '/apple-touch-icon.png',
+  '/logo-blue-128.png',
+  '/logo-mark-128.png',
+  '/icons/icon-192.png',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

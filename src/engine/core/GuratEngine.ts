@@ -202,12 +202,24 @@ import {
   AssetPlacementController,
   type AssetPlacementState,
 } from '../assets/AssetPlacementController';
+import {
+  applySmoothEndSnapTransition,
+  computeStrokeAnchorWorldPoint,
+  findScreenSpaceStrokeSnap,
+  getSnapRadiusPxForPointer,
+  sanitizeSmartSnapConfig,
+  type ScreenSpaceSnapMatch,
+  type ScreenSpaceSnapStroke,
+  type SnapPointerKind,
+} from '../tools/StrokeSnapEngine';
 import type { RevisionNote } from '../../storage/PrivateStudioStore';
 import {
   createDefaultAnimationConfig,
+  createDefaultDepthAnchorState,
   createDefaultMaterial,
   createDefaultProject,
   createDefaultRadialSymmetry,
+  createDefaultSmartSnapConfig,
   type AnimationConfig,
   type AnimationFps,
   type AssetDefinitionData,
@@ -221,6 +233,8 @@ import {
   type CanvasPlaneData,
   type CustomBrushDefinition,
   type DefaultPlaneMode,
+  type DepthAnchorMode,
+  type DepthAnchorState,
   type DimensionAnnotationData,
   type DrawingGuideConfig,
   type EnvironmentConfig,
@@ -245,6 +259,8 @@ import {
   type ReferenceSwatchKind,
   type SceneLightData,
   type ShapeKind,
+  type SmartSnapConfig,
+  type SnapHoverPreview,
   type StencilInstanceData,
   type StoryboardShotData,
   type BrushDimensionMode,
@@ -291,6 +307,8 @@ export interface EngineSnapshot {
   editingCurveStrokeId: string | null;
   cameraProjection: CameraProjection;
   snapToEndpoint: boolean;
+  smartSnap: SmartSnapConfig;
+  depthAnchor: DepthAnchorState;
   groups: GroupData[];
   activeGroupId: string;
   soloGroupId: string | null;
@@ -363,6 +381,7 @@ export type GuratEngineEvents = {
   toast: { message: string };
   cameraChange: CameraQuaternion;
   selectionMarquee: SelectionMarqueeOverlay | null;
+  snapPreview: SnapHoverPreview | null;
   collabLiveStroke: StrokeData | null;
   collabStrokeUpsert: StrokeData;
   collabStrokeDelete: string;
@@ -608,6 +627,8 @@ export function createDefaultEngineSnapshot(): EngineSnapshot {
     editingCurveStrokeId: null,
     cameraProjection: 'perspective',
     snapToEndpoint: false,
+    smartSnap: createDefaultSmartSnapConfig(),
+    depthAnchor: createDefaultDepthAnchorState(),
     groups: project.groups.map((g) => ({ ...g })),
     activeGroupId: project.activeGroupId,
     soloGroupId: null,
@@ -803,6 +824,9 @@ export class GuratEngine {
   private readonly snapIndicatorGeo: THREE.RingGeometry;
   private readonly snapIndicatorMat: THREE.MeshBasicMaterial;
   private readonly snapIndicatorMesh: THREE.Mesh;
+  private readonly depthAnchorRingGeo: THREE.RingGeometry;
+  private readonly depthAnchorRingMat: THREE.MeshBasicMaterial;
+  private readonly depthAnchorRingMesh: THREE.Mesh;
   private readonly curveHandlesGroup = new THREE.Group();
   private readonly tangentLines = new THREE.LineSegments(
     new THREE.BufferGeometry(),
@@ -907,6 +931,14 @@ export class GuratEngine {
   private editingCurveStrokeId: string | null = null;
   private vectorNodeIndex = 0;
   private snapToEndpoint = false;
+  private smartSnap: SmartSnapConfig = createDefaultSmartSnapConfig();
+  private depthAnchor: DepthAnchorState = createDefaultDepthAnchorState();
+  private activeStrokeStartScreen: { x: number; y: number } | null = null;
+  private activeStrokePointerType: SnapPointerKind = 'mouse';
+  private pendingEndSnap: ScreenSpaceSnapMatch | null = null;
+  private lastCommittedStrokeId: string | null = null;
+  private lastSnapPreviewKey = '';
+  private lastHoverSnapTimeMs = 0;
   private pendingModifierSnapshots = new Map<string, GroupModifiers | null>();
   private curveDragState: {
     strokeId: string;
@@ -1179,6 +1211,19 @@ export class GuratEngine {
     this.snapIndicatorMesh.name = 'gurat-endpoint-snap-indicator';
     this.snapIndicatorMesh.visible = false;
     this.snapIndicatorMesh.renderOrder = 23;
+    this.depthAnchorRingGeo = new THREE.RingGeometry(0.11, 0.145, 32);
+    this.depthAnchorRingMat = new THREE.MeshBasicMaterial({
+      color: 0x2563eb,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.85,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.depthAnchorRingMesh = new THREE.Mesh(this.depthAnchorRingGeo, this.depthAnchorRingMat);
+    this.depthAnchorRingMesh.name = 'gurat-depth-anchor-ring';
+    this.depthAnchorRingMesh.visible = false;
+    this.depthAnchorRingMesh.renderOrder = 22;
     this.curveHandlesGroup.name = 'gurat-curve-edit-handles';
     this.curveHandlesGroup.visible = false;
     this.curveHandleGeo = new THREE.SphereGeometry(0.06, 12, 10);
@@ -1308,6 +1353,7 @@ export class GuratEngine {
       this.mirrorPreviewMesh,
       this.radialOverlayGroup,
       this.snapIndicatorMesh,
+      this.depthAnchorRingMesh,
       this.curveHandlesGroup,
       this.fillPreviewMesh,
       this.fillCloseLine,
@@ -1462,6 +1508,13 @@ export class GuratEngine {
           ? this.cameraRig.getProjection()
           : 'perspective',
       snapToEndpoint: Boolean(this.snapToEndpoint),
+      smartSnap: { ...(this.smartSnap ?? createDefaultSmartSnapConfig()) },
+      depthAnchor: {
+        ...(this.depthAnchor ?? createDefaultDepthAnchorState()),
+        lockedPoint: this.depthAnchor?.lockedPoint
+          ? cloneVec3(this.depthAnchor.lockedPoint)
+          : null,
+      },
       groups: this.stage.getGroups(),
       activeGroupId: this.stage.getActiveGroupId(),
       soloGroupId: this.stage.getSoloGroupId(),
@@ -2197,11 +2250,171 @@ export class GuratEngine {
   }
 
   setSnapToEndpoint(enabled: boolean): void {
-    this.snapToEndpoint = Boolean(enabled);
-    if (!this.snapToEndpoint && this.snapIndicatorMesh) {
-      this.snapIndicatorMesh.visible = false;
+    const next = Boolean(enabled);
+    this.snapToEndpoint = next;
+    this.smartSnap = {
+      ...this.smartSnap,
+      snapToEndpoints: next,
+      ...(next ? { enabled: true } : {}),
+    };
+    if (!this.smartSnap.enabled || (!this.smartSnap.snapToEndpoints && !this.smartSnap.snapToStrokes)) {
+      this.clearHoverSnap();
     }
     this.emitSnapshot();
+  }
+
+  setSmartSnap(patch: Partial<SmartSnapConfig>): void {
+    this.smartSnap = sanitizeSmartSnapConfig(patch, this.smartSnap);
+    if (patch.snapToEndpoints !== undefined) {
+      this.snapToEndpoint = this.smartSnap.snapToEndpoints;
+    }
+    if (!this.smartSnap.enabled) {
+      this.clearHoverSnap();
+    }
+    this.emitSnapshot();
+  }
+
+  setDepthAnchorMode(mode: DepthAnchorMode): void {
+    const valid: DepthAnchorMode =
+      mode === 'auto' || mode === 'locked' || mode === 'view' ? mode : 'auto';
+    if (valid === 'locked') {
+      if (!this.depthAnchor.lockedPoint) {
+        const anchor = this.resolvePreferredStrokeDepthPoint();
+        if (anchor) {
+          this.depthAnchor = {
+            mode: 'locked',
+            lockedPoint: anchor.point,
+            sourceLabel: anchor.label,
+            pickingDepth: false,
+          };
+        } else {
+          const t = this.cameraRig.getTarget();
+          this.depthAnchor = {
+            mode: 'locked',
+            lockedPoint: [t.x, t.y, t.z],
+            sourceLabel: 'Camera Target',
+            pickingDepth: false,
+          };
+        }
+      } else {
+        this.depthAnchor = {
+          ...this.depthAnchor,
+          mode: 'locked',
+          pickingDepth: false,
+        };
+      }
+    } else {
+      this.depthAnchor = {
+        ...this.depthAnchor,
+        mode: valid,
+        pickingDepth: false,
+      };
+    }
+    this.updateDepthAnchorRingOverlay();
+    this.updateAxisPlaneOverlay();
+    this.emitSnapshot();
+  }
+
+  lockDepthToPoint(point: Vec3, sourceLabel = 'Picked Depth'): void {
+    this.depthAnchor = {
+      mode: 'locked',
+      lockedPoint: cloneVec3(point),
+      sourceLabel,
+      pickingDepth: false,
+    };
+    this.updateDepthAnchorRingOverlay();
+    this.updateAxisPlaneOverlay();
+    this.emitSnapshot();
+  }
+
+  lockDepthToLastStroke(): boolean {
+    const anchor = this.resolvePreferredStrokeDepthPoint();
+    if (!anchor) {
+      this.emitToast('Draw a stroke first to match its depth.');
+      return false;
+    }
+    this.depthAnchor = {
+      mode: 'locked',
+      lockedPoint: anchor.point,
+      sourceLabel: anchor.label,
+      pickingDepth: false,
+    };
+    this.updateDepthAnchorRingOverlay();
+    this.updateAxisPlaneOverlay();
+    this.emitToast(`Depth locked (${anchor.label})`);
+    this.emitSnapshot();
+    return true;
+  }
+
+  setPickDepthMode(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.depthAnchor.pickingDepth === next) return;
+    this.depthAnchor = {
+      ...this.depthAnchor,
+      pickingDepth: next,
+    };
+    if (!next) {
+      this.clearHoverSnap();
+    } else {
+      this.emitToast('Tap or click any 3D stroke to lock drawing depth.');
+    }
+    this.emitSnapshot();
+  }
+
+  queryHoverSnap(
+    clientX: number,
+    clientY: number,
+    pointerType: SnapPointerKind = 'mouse',
+  ): SnapHoverPreview | null {
+    if (this.disposed) return null;
+    if (this.activeStroke !== null || this.isDrawingGuide) return null;
+    const tool = this.tools.getTool();
+    const picking = this.depthAnchor.pickingDepth;
+    if (!picking && tool !== 'draw' && tool !== 'shape' && tool !== 'pen') {
+      this.clearHoverSnap();
+      return null;
+    }
+    if (!picking && !this.smartSnap.enabled) {
+      this.clearHoverSnap();
+      return null;
+    }
+    const activeCanvasId = this.canvases.getActiveCanvasId();
+    const match = this.resolveScreenSpaceSnap(
+      clientX,
+      clientY,
+      pointerType,
+      activeCanvasId,
+      null,
+      {
+        forceSearchAll: picking,
+        radiusOverridePx: picking
+          ? Math.max(getSnapRadiusPxForPointer(this.smartSnap, pointerType), 28)
+          : undefined,
+        isDrawing: false,
+      },
+    );
+    if (!match) {
+      this.clearHoverSnap();
+      return null;
+    }
+    return {
+      screenX: match.screenX,
+      screenY: match.screenY,
+      worldPos: cloneVec3(match.worldPos),
+      localPos: cloneVec3(match.localPos),
+      distancePx: match.distancePx,
+      kind: match.kind,
+      strokeId: match.strokeId,
+      pointerType,
+      isDrawing: false,
+    };
+  }
+
+  clearHoverSnap(): void {
+    if (this.snapIndicatorMesh) {
+      this.snapIndicatorMesh.visible = false;
+    }
+    this.emitSnapPreviewIfChanged(null);
   }
 
   pickColorAt(clientX: number, clientY: number): string | null {
@@ -8366,6 +8579,10 @@ export class GuratEngine {
       this.traceModeState = null;
       this.maskPaintLayerKey = null;
       this.lastTransformRecord = null;
+      this.lastCommittedStrokeId = null;
+      this.depthAnchor = createDefaultDepthAnchorState();
+      this.updateDepthAnchorRingOverlay();
+      this.clearHoverSnap();
       this.input?.setTraceViewLock?.(false);
       this.measurementConfig = project.measurement
         ? { ...project.measurement, referenceOrigin: cloneVec3(project.measurement.referenceOrigin) }
@@ -8595,6 +8812,8 @@ export class GuratEngine {
     this.clearRadialOverlayGeometry();
     this.snapIndicatorGeo?.dispose();
     this.snapIndicatorMat?.dispose();
+    this.depthAnchorRingGeo?.dispose();
+    this.depthAnchorRingMat?.dispose();
     this.clearCurveHandlesOverlay();
     this.curveHandleGeo?.dispose();
     this.tangentLines?.geometry.dispose();
@@ -8789,6 +9008,52 @@ export class GuratEngine {
 
     if (this.volumePushPull?.getState().active) {
       this.volumePushPull.beginDrag(sample.clientY);
+      return;
+    }
+
+    if (this.depthAnchor?.pickingDepth) {
+      const snapCfg = this.smartSnap ?? createDefaultSmartSnapConfig();
+      const activeCanvasId = this.canvases.getActiveCanvasId();
+      const pickRadius = Math.max(
+        getSnapRadiusPxForPointer(snapCfg, sample.pointerType),
+        sample.pointerType === 'touch' ? 36 : 26,
+      );
+      const snapMatch = this.resolveScreenSpaceSnap(
+        sample.clientX,
+        sample.clientY,
+        sample.pointerType,
+        activeCanvasId,
+        null,
+        { forceSearchAll: true, radiusOverridePx: pickRadius, isDrawing: false },
+      );
+      let pickedPoint: Vec3 | null = snapMatch ? snapMatch.worldPos : null;
+      let pickedLabel = snapMatch
+        ? snapMatch.kind === 'endpoint'
+          ? 'Endpoint Depth'
+          : 'Stroke Depth'
+        : 'Surface Depth';
+
+      if (!pickedPoint) {
+        const ray = this.sampleToRay(sample.clientX, sample.clientY);
+        const strokeHit = this.pickAccessibleStrokeMesh(ray);
+        const fillHit = this.pickAccessibleFillMesh(ray);
+        if (strokeHit && (!fillHit || strokeHit.distance <= fillHit.distance)) {
+          pickedPoint = [strokeHit.point.x, strokeHit.point.y, strokeHit.point.z];
+          pickedLabel = 'Stroke Depth';
+        } else if (fillHit) {
+          pickedPoint = [fillHit.point.x, fillHit.point.y, fillHit.point.z];
+          pickedLabel = 'Surface Depth';
+        }
+      }
+
+      if (pickedPoint) {
+        this.lockDepthToPoint(pickedPoint, pickedLabel);
+        this.emitToast(`Depth locked (${pickedLabel})`);
+      } else {
+        this.emitToast('No stroke found here. Tap closer to a line or press Esc.');
+      }
+      this.clearHoverSnap();
+      this.suppressActiveDrawUntilEnd = true;
       return;
     }
 
@@ -9106,6 +9371,13 @@ export class GuratEngine {
     this.lastSmoothedPressure = 0.75;
     const filtered = this.stabilizer.filter2D(sample.clientX, sample.clientY, sample.timestamp);
     const ray = this.sampleToRay(filtered.x, filtered.y);
+    const rect = this.renderer?.domElement?.getBoundingClientRect?.() ?? { left: 0, top: 0 };
+    this.activeStrokeStartScreen = {
+      x: filtered.x - rect.left,
+      y: filtered.y - rect.top,
+    };
+    this.activeStrokePointerType = sample.pointerType;
+    this.pendingEndSnap = null;
 
     if (activeCanvasId !== null) {
       const canvasHit = this.canvases.raycastActiveCanvas(ray);
@@ -9125,7 +9397,16 @@ export class GuratEngine {
 
       const strokeId = this.allocateStrokeId('stroke');
       const adaptive = this.computeAdaptiveSample(sample, null);
+      const screenSnap = this.resolveScreenSpaceSnap(
+        filtered.x,
+        filtered.y,
+        sample.pointerType,
+        canvasHit.canvasId,
+        null,
+        { isDrawing: true },
+      );
       const startPos =
+        screenSnap?.localPos ??
         this.resolveEndpointSnap(canvasHit.localPos, canvasHit.canvasId, null) ??
         canvasHit.localPos;
       const canvasAnim = this.timeline.getConfig();
@@ -9166,7 +9447,26 @@ export class GuratEngine {
     }
 
     if (!this.stage.isGroupEditable(activeGroupId)) return;
-    const planeAnchor = this.resolveDrawingAnchor(ray);
+
+    // Evaluate screen-space 3D magnet snap BEFORE projecting onto the drawing plane,
+    // so snapping works reliably from any camera angle or zoom level and anchors stroke depth.
+    const guideLockActive =
+      this.guides.isGuideLockEnabled() && this.guides.getActiveGuideId() !== null;
+    const screenSnap = guideLockActive
+      ? null
+      : this.resolveScreenSpaceSnap(
+          filtered.x,
+          filtered.y,
+          sample.pointerType,
+          null,
+          null,
+          { isDrawing: true },
+        );
+
+    const planeAnchor = this.resolveDrawingAnchor(
+      ray,
+      screenSnap && this.smartSnap?.autoAnchorDepth ? screenSnap.worldPos : null,
+    );
     const hit = this.guides.raycastSurface(
       ray,
       this.cameraRig.camera,
@@ -9184,7 +9484,19 @@ export class GuratEngine {
     const strokeId = this.allocateStrokeId('stroke');
     const adaptive = this.computeAdaptiveSample(sample, null);
     const startPos =
-      this.resolveEndpointSnap(hit.position, null, null) ?? hit.position;
+      (screenSnap && hit.guideId === null ? screenSnap.worldPos : null) ??
+      this.resolveEndpointSnap(hit.position, null, null) ??
+      hit.position;
+
+    // Ensure the active stroke plane stays strictly anchored at the snapped 3D start depth.
+    if (screenSnap && hit.guideId === null && this.smartSnap?.autoAnchorDepth) {
+      this.activeStrokePlaneAnchor = new THREE.Vector3(
+        startPos[0],
+        startPos[1],
+        startPos[2],
+      );
+    }
+
     const worldAnim = this.timeline.getConfig();
     this.activeStroke = {
       id: strokeId,
@@ -9216,18 +9528,34 @@ export class GuratEngine {
   private projectActiveStrokeScreenPoint(
     clientX: number,
     clientY: number,
+    options?: { allowEndpointSnap?: boolean; pointerType?: SnapPointerKind },
   ): { position: Vec3; normal: Vec3 } | null {
     if (!this.activeStroke) return null;
+    const allowSnap = options?.allowEndpointSnap ?? true;
+    const pointerType = options?.pointerType ?? this.activeStrokePointerType ?? 'mouse';
     const ray = this.sampleToRay(clientX, clientY);
     if (this.activeStrokeCanvasId !== null) {
       const canvasHit = this.canvases.raycastActiveCanvas(ray);
       if (!canvasHit || canvasHit.canvasId !== this.activeStrokeCanvasId) return null;
-      let nextPos =
-        this.resolveEndpointSnap(
-          canvasHit.localPos,
+      let nextPos = canvasHit.localPos;
+      if (allowSnap) {
+        const snap = this.resolveScreenSpaceSnap(
+          clientX,
+          clientY,
+          pointerType,
           this.activeStrokeCanvasId,
           this.activeStroke.id,
-        ) ?? canvasHit.localPos;
+          { isDrawing: true },
+        );
+        nextPos =
+          snap?.localPos ??
+          this.resolveEndpointSnap(
+            canvasHit.localPos,
+            this.activeStrokeCanvasId,
+            this.activeStroke.id,
+          ) ??
+          canvasHit.localPos;
+      }
       if (this.drawingGuideConfig?.assistedDrawing && this.activeStroke.points.length > 0) {
         const startPt = this.activeStroke.points[0].position;
         const [ax, ay] = applyDrawingAssist2D(
@@ -9247,8 +9575,24 @@ export class GuratEngine {
       this.activeStrokeStartedOnGuideId,
     );
     if (!hit) return null;
-    let nextPos =
-      this.resolveEndpointSnap(hit.position, null, this.activeStroke.id) ?? hit.position;
+    let nextPos = hit.position;
+    if (allowSnap) {
+      const snap =
+        this.activeStrokeStartedOnGuideId !== null
+          ? null
+          : this.resolveScreenSpaceSnap(
+              clientX,
+              clientY,
+              pointerType,
+              null,
+              this.activeStroke.id,
+              { isDrawing: true },
+            );
+      nextPos =
+        snap?.worldPos ??
+        this.resolveEndpointSnap(hit.position, null, this.activeStroke.id) ??
+        hit.position;
+    }
     if (this.drawingGuideConfig?.assistedDrawing && this.activeStroke.points.length > 0) {
       const startPt = this.activeStroke.points[0].position;
       const [ax, az] = applyDrawingAssist2D(
@@ -9264,8 +9608,44 @@ export class GuratEngine {
   private moveStrokeDraw(sample: DrawPointerSample): void {
     if (!this.activeStroke) return;
     const filtered = this.stabilizer.filter2D(sample.clientX, sample.clientY, sample.timestamp);
-    const projected = this.projectActiveStrokeScreenPoint(filtered.x, filtered.y);
+    // Mid-stroke points project smoothly along the anchored 3D plane without re-gluing to nearby lines;
+    // instead, live end-snap previews target joints and smoothly welds on lift (endStrokeDraw).
+    const projected = this.projectActiveStrokeScreenPoint(filtered.x, filtered.y, {
+      allowEndpointSnap: false,
+      pointerType: sample.pointerType,
+    });
     if (!projected) return;
+
+    if (
+      this.smartSnap?.enabled &&
+      this.smartSnap.autoConnectEnd &&
+      this.activeStrokeStartedOnGuideId === null
+    ) {
+      const radiusPx = getSnapRadiusPxForPointer(this.smartSnap, sample.pointerType);
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      const sx = filtered.x - rect.left;
+      const sy = filtered.y - rect.top;
+      const startScreen = this.activeStrokeStartScreen;
+      const travelPx = startScreen ? Math.hypot(sx - startScreen.x, sy - startScreen.y) : Infinity;
+      if (travelPx >= radiusPx * 1.45) {
+        this.pendingEndSnap = this.resolveScreenSpaceSnap(
+          filtered.x,
+          filtered.y,
+          sample.pointerType,
+          this.activeStrokeCanvasId,
+          this.activeStroke.id,
+          {
+            isDrawing: true,
+            ignoreNearScreenPoint: startScreen
+              ? { x: startScreen.x, y: startScreen.y, minDistancePx: radiusPx * 1.1 }
+              : null,
+          },
+        );
+      } else {
+        this.pendingEndSnap = null;
+        this.clearHoverSnap();
+      }
+    }
 
     const pts = this.activeStroke.points;
     const last = pts[pts.length - 1];
@@ -9309,6 +9689,12 @@ export class GuratEngine {
 
   private endStrokeDraw(sample?: DrawPointerSample): void {
     const stroke = this.activeStroke;
+    const activeCanvasId = this.activeStrokeCanvasId;
+    const startedOnGuideId = this.activeStrokeStartedOnGuideId;
+    const startScreen = this.activeStrokeStartScreen;
+    const pointerType = sample?.pointerType ?? this.activeStrokePointerType ?? 'mouse';
+    let endSnap = this.pendingEndSnap;
+
     if (stroke && sample && stroke.points.length > 0) {
       const tailPoints = this.stabilizer.flushToEndpoint(sample.clientX, sample.clientY, 5);
       if (tailPoints.length > 0) {
@@ -9320,7 +9706,11 @@ export class GuratEngine {
         const minSpacing = Math.max(0.004, this.brushSize * 0.12);
         for (let i = 0; i < tailPoints.length; i++) {
           const isFinal = i === tailPoints.length - 1;
-          const projected = this.projectActiveStrokeScreenPoint(tailPoints[i].x, tailPoints[i].y);
+          const projected = this.projectActiveStrokeScreenPoint(
+            tailPoints[i].x,
+            tailPoints[i].y,
+            { allowEndpointSnap: false, pointerType },
+          );
           if (!projected) continue;
           const last = pts[pts.length - 1];
           const dist = Math.hypot(
@@ -9339,12 +9729,48 @@ export class GuratEngine {
           });
         }
       }
+
+      // Smoothly connect the ending tip onto a nearby 3D stroke/endpoint when finishing.
+      if (
+        this.smartSnap?.enabled &&
+        this.smartSnap.autoConnectEnd &&
+        startedOnGuideId === null &&
+        stroke.points.length >= 2
+      ) {
+        const radiusPx = getSnapRadiusPxForPointer(this.smartSnap, pointerType);
+        const rect = this.renderer.domElement.getBoundingClientRect();
+        const sx = sample.clientX - rect.left;
+        const sy = sample.clientY - rect.top;
+        const travelPx = startScreen ? Math.hypot(sx - startScreen.x, sy - startScreen.y) : Infinity;
+        if (travelPx >= radiusPx * 1.2) {
+          endSnap =
+            this.resolveScreenSpaceSnap(
+              sample.clientX,
+              sample.clientY,
+              pointerType,
+              activeCanvasId,
+              stroke.id,
+              {
+                isDrawing: true,
+                ignoreNearScreenPoint: startScreen
+                  ? { x: startScreen.x, y: startScreen.y, minDistancePx: radiusPx * 1.05 }
+                  : null,
+              },
+            ) ?? endSnap;
+          if (endSnap) {
+            const targetPos = activeCanvasId !== null ? endSnap.localPos : endSnap.worldPos;
+            applySmoothEndSnapTransition(stroke.points, targetPos, 6);
+          }
+        }
+      }
     }
 
     this.activeStroke = null;
     this.activeStrokeStartedOnGuideId = null;
     this.activeStrokeCanvasId = null;
     this.activeStrokePlaneAnchor = null;
+    this.activeStrokeStartScreen = null;
+    this.pendingEndSnap = null;
     this.prevDrawSample = null;
     this.lastSmoothedPressure = 0.75;
     this.hideStrokePreviews();
@@ -9367,6 +9793,7 @@ export class GuratEngine {
       }
     }
     recomputeArcLengthT(stroke.points);
+    this.lastCommittedStrokeId = stroke.id;
     this.tools.commitDrawnStroke(stroke);
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
@@ -9390,7 +9817,16 @@ export class GuratEngine {
       if (!eff.editable) return;
       this.shapeCanvasId = canvasHit.canvasId;
       this.shapeCanvasLayerId = canvasHit.layerId;
+      const shapeScreenSnap = this.resolveScreenSpaceSnap(
+        sample.clientX,
+        sample.clientY,
+        sample.pointerType,
+        canvasHit.canvasId,
+        null,
+        { isDrawing: true },
+      );
       const snappedStart =
+        shapeScreenSnap?.localPos ??
         this.resolveEndpointSnap(canvasHit.localPos, canvasHit.canvasId, null) ??
         canvasHit.localPos;
       const localGuideHit: GuideHit = {
@@ -9406,7 +9842,22 @@ export class GuratEngine {
     }
 
     if (!this.stage.isGroupEditable(activeGroupId)) return;
-    const shapeAnchor = this.resolveDrawingAnchor(ray);
+    const guideLockActive =
+      this.guides.isGuideLockEnabled() && this.guides.getActiveGuideId() !== null;
+    const shapeScreenSnap = guideLockActive
+      ? null
+      : this.resolveScreenSpaceSnap(
+          sample.clientX,
+          sample.clientY,
+          sample.pointerType,
+          null,
+          null,
+          { isDrawing: true },
+        );
+    const shapeAnchor = this.resolveDrawingAnchor(
+      ray,
+      shapeScreenSnap && this.smartSnap?.autoAnchorDepth ? shapeScreenSnap.worldPos : null,
+    );
     const hit = this.guides.raycastSurface(
       ray,
       this.cameraRig.camera,
@@ -9416,14 +9867,19 @@ export class GuratEngine {
     );
     if (!hit) return;
     const snappedWorldStart =
-      this.resolveEndpointSnap(hit.position, null, null) ?? hit.position;
+      (shapeScreenSnap && hit.guideId === null ? shapeScreenSnap.worldPos : null) ??
+      this.resolveEndpointSnap(hit.position, null, null) ??
+      hit.position;
     const startHit: GuideHit = {
       ...hit,
       position: cloneVec3(snappedWorldStart),
     };
     this.shapeCanvasId = null;
     this.shapeCanvasLayerId = null;
-    this.shapePlaneAnchor = shapeAnchor;
+    this.shapePlaneAnchor =
+      shapeScreenSnap && hit.guideId === null && this.smartSnap?.autoAnchorDepth
+        ? new THREE.Vector3(snappedWorldStart[0], snappedWorldStart[1], snappedWorldStart[2])
+        : shapeAnchor;
     this.shapeStartHit = startHit;
     this.shapeCurrentHit = startHit;
     this.updateShapePreview();
@@ -9435,7 +9891,16 @@ export class GuratEngine {
     if (this.shapeCanvasId !== null) {
       const canvasHit = this.canvases.raycastActiveCanvas(ray);
       if (!canvasHit || canvasHit.canvasId !== this.shapeCanvasId) return;
+      const shapeSnap = this.resolveScreenSpaceSnap(
+        sample.clientX,
+        sample.clientY,
+        sample.pointerType,
+        this.shapeCanvasId,
+        null,
+        { isDrawing: true },
+      );
       const snappedLocal =
+        shapeSnap?.localPos ??
         this.resolveEndpointSnap(canvasHit.localPos, this.shapeCanvasId, null) ??
         canvasHit.localPos;
       this.shapeCurrentHit = {
@@ -9455,7 +9920,21 @@ export class GuratEngine {
       this.shapeStartHit.guideId,
     );
     if (!hit) return;
-    const snappedWorld = this.resolveEndpointSnap(hit.position, null, null) ?? hit.position;
+    const shapeSnap =
+      this.shapeStartHit.guideId !== null
+        ? null
+        : this.resolveScreenSpaceSnap(
+            sample.clientX,
+            sample.clientY,
+            sample.pointerType,
+            null,
+            null,
+            { isDrawing: true },
+          );
+    const snappedWorld =
+      shapeSnap?.worldPos ??
+      this.resolveEndpointSnap(hit.position, null, null) ??
+      hit.position;
     this.shapeCurrentHit = {
       ...hit,
       position: cloneVec3(snappedWorld),
@@ -10962,6 +11441,209 @@ export class GuratEngine {
     if (this.snapIndicatorMesh) {
       this.snapIndicatorMesh.visible = false;
     }
+    this.emitSnapPreviewIfChanged(null);
+  }
+
+  private emitSnapPreviewIfChanged(preview: SnapHoverPreview | null): void {
+    const key = preview
+      ? `${preview.kind}:${preview.strokeId}:${Math.round(preview.screenX)}:${Math.round(preview.screenY)}:${preview.pointerType}:${preview.isDrawing ? 1 : 0}`
+      : '';
+    if (key === this.lastSnapPreviewKey) return;
+    this.lastSnapPreviewKey = key;
+    this.events.emit('snapPreview', preview);
+  }
+
+  private collectAccessibleSnapStrokes(activeCanvasId: string | null): ScreenSpaceSnapStroke[] {
+    const result: ScreenSpaceSnapStroke[] = [];
+    const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
+    const matrixCache = new Map<string, THREE.Matrix4 | null>();
+
+    for (const stroke of this.strokes.values()) {
+      if (stroke.points.length === 0) continue;
+      if (activeCanvasId !== null && stroke.canvasId !== activeCanvasId) continue;
+      const mesh = this.strokeMeshes.get(stroke.id);
+      if (!mesh || !mesh.visible) continue;
+      if (!evaluateFrameVisibility(stroke.frameIndex, animConfig, false).editable) continue;
+      const eff = this.canvases.evaluateEffectiveRenderState({
+        groupId: stroke.groupId,
+        canvasId: stroke.canvasId ?? null,
+        canvasLayerId: stroke.canvasLayerId ?? null,
+        stage: this.stage,
+        contextFadeEnabled: false,
+      });
+      if (!eff.editable) continue;
+      if (!this.guides.isStrokeAccessibleUnderIsolation(stroke)) continue;
+
+      let canvasMatrixWorld: THREE.Matrix4 | null = null;
+      if (stroke.canvasId) {
+        if (matrixCache.has(stroke.canvasId)) {
+          canvasMatrixWorld = matrixCache.get(stroke.canvasId) ?? null;
+        } else {
+          const group = this.canvases.getCanvasGroup(stroke.canvasId);
+          if (group) {
+            group.updateMatrixWorld(true);
+            canvasMatrixWorld = group.matrixWorld;
+          }
+          matrixCache.set(stroke.canvasId, canvasMatrixWorld);
+        }
+      }
+
+      result.push({
+        id: stroke.id,
+        points: stroke.points,
+        canvasMatrixWorld,
+        sameActiveCanvas: activeCanvasId !== null && stroke.canvasId === activeCanvasId,
+      });
+    }
+    return result;
+  }
+
+  private resolveScreenSpaceSnap(
+    clientX: number,
+    clientY: number,
+    pointerType: SnapPointerKind,
+    activeCanvasId: string | null,
+    excludeStrokeId: string | null,
+    options?: {
+      forceSearchAll?: boolean;
+      radiusOverridePx?: number;
+      ignoreNearScreenPoint?: { x: number; y: number; minDistancePx: number } | null;
+      isDrawing?: boolean;
+    },
+  ): ScreenSpaceSnapMatch | null {
+    const forceSearchAll = options?.forceSearchAll ?? false;
+    const snapCfg = this.smartSnap;
+    if (!snapCfg || (!forceSearchAll && !snapCfg.enabled)) {
+      return null;
+    }
+    const domEl = this.renderer?.domElement;
+    if (!domEl || typeof domEl.getBoundingClientRect !== 'function') {
+      return null;
+    }
+    const rect = domEl.getBoundingClientRect();
+    const viewportWidth = rect.width > 0 ? rect.width : this.container?.clientWidth || 1280;
+    const viewportHeight = rect.height > 0 ? rect.height : this.container?.clientHeight || 720;
+    const pointerX = clientX - rect.left;
+    const pointerY = clientY - rect.top;
+
+    let activeCanvasInvMatrix: THREE.Matrix4 | null = null;
+    if (activeCanvasId !== null) {
+      const group = this.canvases.getCanvasGroup(activeCanvasId);
+      if (group) {
+        group.updateMatrixWorld(true);
+        if (Math.abs(group.matrixWorld.determinant()) > 1e-12) {
+          activeCanvasInvMatrix = new THREE.Matrix4().copy(group.matrixWorld).invert();
+        }
+      }
+    }
+
+    const strokes = this.collectAccessibleSnapStrokes(activeCanvasId);
+    const match = findScreenSpaceStrokeSnap({
+      pointerX,
+      pointerY,
+      viewportWidth,
+      viewportHeight,
+      camera: this.cameraRig.camera,
+      pointerType,
+      config: this.smartSnap,
+      strokes,
+      activeCanvasInvMatrix,
+      excludeStrokeId,
+      radiusOverridePx: options?.radiusOverridePx,
+      forceSearchAll,
+      ignoreNearScreenPoint: options?.ignoreNearScreenPoint ?? null,
+    });
+
+    if (match) {
+      this.positionZoomInvariantSnapRing(match.worldPos, match.kind);
+      this.emitSnapPreviewIfChanged({
+        screenX: match.screenX,
+        screenY: match.screenY,
+        worldPos: cloneVec3(match.worldPos),
+        localPos: cloneVec3(match.localPos),
+        distancePx: match.distancePx,
+        kind: match.kind,
+        strokeId: match.strokeId,
+        pointerType,
+        isDrawing: Boolean(options?.isDrawing),
+      });
+      return match;
+    }
+
+    if (this.snapIndicatorMesh) {
+      this.snapIndicatorMesh.visible = false;
+    }
+    this.emitSnapPreviewIfChanged(null);
+    return null;
+  }
+
+  private positionZoomInvariantSnapRing(worldPos: Vec3, kind: 'endpoint' | 'on-stroke'): void {
+    if (!this.snapIndicatorMesh || !this.snapIndicatorMat) return;
+    this.snapIndicatorMesh.position.set(worldPos[0], worldPos[1], worldPos[2]);
+    this.snapIndicatorMesh.quaternion.copy(this.cameraRig.camera.quaternion);
+    const dist = this.cameraRig.camera.position.distanceTo(this.snapIndicatorMesh.position);
+    const scale = Math.max(0.25, Math.min(8, dist * 0.14));
+    this.snapIndicatorMesh.scale.setScalar(scale);
+    this.snapIndicatorMat.color.setHex(kind === 'endpoint' ? 0x10b981 : 0x2563eb);
+    this.snapIndicatorMesh.visible = true;
+  }
+
+  private updateDepthAnchorRingOverlay(): void {
+    if (!this.depthAnchorRingMesh) return;
+    const locked =
+      this.depthAnchor?.mode === 'locked' && this.depthAnchor.lockedPoint !== null;
+    const activeCanvas = this.canvases.getActiveCanvasId() !== null;
+    const show = locked && !activeCanvas;
+    this.depthAnchorRingMesh.visible = show;
+    if (!show || !this.depthAnchor.lockedPoint) return;
+
+    const [x, y, z] = this.depthAnchor.lockedPoint;
+    this.depthAnchorRingMesh.position.set(x, y, z);
+    this.depthAnchorRingMesh.quaternion.copy(this.cameraRig.camera.quaternion);
+    const dist = this.cameraRig.camera.position.distanceTo(this.depthAnchorRingMesh.position);
+    const scale = Math.max(0.25, Math.min(10, dist * 0.13));
+    this.depthAnchorRingMesh.scale.setScalar(scale);
+  }
+
+  private resolvePreferredStrokeDepthPoint(): { point: Vec3; label: string } | null {
+    const selected = this.tools.getSelection();
+    if (selected.length > 0) {
+      const s = this.strokes.get(selected[selected.length - 1]);
+      if (s) {
+        const group = s.canvasId ? this.canvases.getCanvasGroup(s.canvasId) : null;
+        group?.updateMatrixWorld(true);
+        const pt = computeStrokeAnchorWorldPoint(s, group?.matrixWorld ?? null);
+        if (pt) return { point: pt, label: 'Selected Stroke' };
+      }
+    }
+
+    if (this.lastCommittedStrokeId) {
+      const last = this.strokes.get(this.lastCommittedStrokeId);
+      if (last) {
+        const group = last.canvasId ? this.canvases.getCanvasGroup(last.canvasId) : null;
+        group?.updateMatrixWorld(true);
+        const pt = computeStrokeAnchorWorldPoint(last, group?.matrixWorld ?? null);
+        if (pt) return { point: pt, label: 'Last Stroke' };
+      }
+    }
+
+    // Fallback to the most recently added visible stroke in the scene
+    let fallbackStroke: StrokeData | null = null;
+    for (const s of this.strokes.values()) {
+      const mesh = this.strokeMeshes.get(s.id);
+      if (mesh && mesh.visible && s.points.length > 0) {
+        fallbackStroke = s;
+      }
+    }
+    if (fallbackStroke) {
+      const group = fallbackStroke.canvasId
+        ? this.canvases.getCanvasGroup(fallbackStroke.canvasId)
+        : null;
+      group?.updateMatrixWorld(true);
+      const pt = computeStrokeAnchorWorldPoint(fallbackStroke, group?.matrixWorld ?? null);
+      if (pt) return { point: pt, label: 'Latest Stroke' };
+    }
+    return null;
   }
 
   private ensureRadialPreviewPool(count: number): void {
@@ -11469,15 +12151,40 @@ export class GuratEngine {
     this.tools.cancelTransformSession();
   }
 
-  private resolveDrawingAnchor(ray: THREE.Ray): THREE.Vector3 {
+  private resolveDrawingAnchor(
+    ray: THREE.Ray,
+    startSnapWorldPos?: Vec3 | null,
+  ): THREE.Vector3 {
     const fallback = this.cameraRig.getTarget();
+    if (this.guides.getActiveGuideId() !== null) {
+      return fallback;
+    }
+
+    // Priority 1: When Smart 3D Snap locked onto a stroke/endpoint, anchor the plane to that exact 3D point.
+    if (startSnapWorldPos && this.smartSnap?.autoAnchorDepth) {
+      return new THREE.Vector3(
+        startSnapWorldPos[0],
+        startSnapWorldPos[1],
+        startSnapWorldPos[2],
+      );
+    }
+
+    // Priority 2: Explicit Depth Lock keeps View / XY / YZ anchored at the locked 3D coordinate across any orbit/zoom.
+    if (this.depthAnchor?.mode === 'locked' && this.depthAnchor.lockedPoint) {
+      return new THREE.Vector3(
+        this.depthAnchor.lockedPoint[0],
+        this.depthAnchor.lockedPoint[1],
+        this.depthAnchor.lockedPoint[2],
+      );
+    }
+
     if (
-      this.guides.getActiveGuideId() !== null ||
-      this.guides.getDefaultPlaneMode() !== 'view'
+      this.guides.getDefaultPlaneMode() !== 'view' ||
+      this.depthAnchor?.mode === 'view'
     ) {
       return fallback;
     }
-    // In free 3D View mode, starting a stroke/fill directly on an existing 3D stroke or fill
+    // In Auto 3D View mode, starting a stroke/fill directly on an existing 3D stroke or fill
     // anchors the camera-facing plane at that exact 3D depth so users can build across X/Y/Z seamlessly.
     const strokeHit = this.pickAccessibleStrokeMesh(ray);
     const fillHit = this.pickAccessibleFillMesh(ray);
@@ -11499,8 +12206,16 @@ export class GuratEngine {
     this.activeAxisPlaneGrid.visible = show;
     if (!show) return;
 
-    const target = this.cameraRig.getTarget();
-    this.activeAxisPlaneGrid.position.copy(target);
+    if (this.depthAnchor?.mode === 'locked' && this.depthAnchor.lockedPoint) {
+      this.activeAxisPlaneGrid.position.set(
+        this.depthAnchor.lockedPoint[0],
+        this.depthAnchor.lockedPoint[1],
+        this.depthAnchor.lockedPoint[2],
+      );
+    } else {
+      const target = this.cameraRig.getTarget();
+      this.activeAxisPlaneGrid.position.copy(target);
+    }
     if (mode === 'xy') {
       this.activeAxisPlaneGrid.rotation.set(Math.PI / 2, 0, 0);
     } else {
@@ -13224,6 +13939,20 @@ export class GuratEngine {
       if (pt) {
         this.emitCollabCursorMove(pt);
       }
+      // Live hover magnetic snap preview for mouse & stylus hover before pressing down.
+      const pType: SnapPointerKind =
+        event.pointerType === 'pen'
+          ? 'pen'
+          : event.pointerType === 'touch'
+            ? 'touch'
+            : 'mouse';
+      if (pType !== 'touch' && event.buttons === 0) {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        if (now - this.lastHoverSnapTimeMs >= 16) {
+          this.lastHoverSnapTimeMs = now;
+          this.queryHoverSnap(event.clientX, event.clientY, pType);
+        }
+      }
     }
   }
 
@@ -13250,6 +13979,9 @@ export class GuratEngine {
   private handleLiquifyPointerLeave(): void {
     if (!this.liquifyActive && this.liquifyCursorMesh) {
       this.liquifyCursorMesh.visible = false;
+    }
+    if (this.activeStroke === null) {
+      this.clearHoverSnap();
     }
   }
 
@@ -13420,6 +14152,7 @@ export class GuratEngine {
           this.materialFactory?.updateTime?.(this.shaderClockSec);
         }
         this.updateAxisPlaneOverlay();
+        this.updateDepthAnchorRingOverlay();
         if (this.collabPresence) {
           const peerCount = this.collabPresence.getRenderedPeerCount();
           if (peerCount > 0) {

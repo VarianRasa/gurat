@@ -741,6 +741,62 @@ export type ThemeMode = 'light' | 'dark';
 
 export type DefaultPlaneMode = 'ground' | 'view' | 'xy' | 'yz';
 
+export type DepthAnchorMode = 'auto' | 'locked' | 'view';
+
+export type StrokeSnapKind = 'endpoint' | 'on-stroke';
+
+export interface SmartSnapConfig {
+  enabled: boolean;
+  snapToEndpoints: boolean;
+  snapToStrokes: boolean;
+  autoAnchorDepth: boolean;
+  autoConnectEnd: boolean;
+  mouseRadiusPx: number;
+  stylusRadiusPx: number;
+  touchRadiusPx: number;
+}
+
+export interface DepthAnchorState {
+  mode: DepthAnchorMode;
+  lockedPoint: Vec3 | null;
+  sourceLabel: string | null;
+  pickingDepth: boolean;
+}
+
+export interface SnapHoverPreview {
+  screenX: number;
+  screenY: number;
+  worldPos: Vec3;
+  localPos: Vec3;
+  distancePx: number;
+  kind: StrokeSnapKind;
+  strokeId: string;
+  pointerType: 'mouse' | 'pen' | 'touch';
+  isDrawing: boolean;
+}
+
+export function createDefaultSmartSnapConfig(): SmartSnapConfig {
+  return {
+    enabled: true,
+    snapToEndpoints: false,
+    snapToStrokes: true,
+    autoAnchorDepth: true,
+    autoConnectEnd: true,
+    mouseRadiusPx: 14,
+    stylusRadiusPx: 16,
+    touchRadiusPx: 26,
+  };
+}
+
+export function createDefaultDepthAnchorState(): DepthAnchorState {
+  return {
+    mode: 'auto',
+    lockedPoint: null,
+    sourceLabel: null,
+    pickingDepth: false,
+  };
+}
+
 export interface GuratProject {
   schemaVersion: 1 | 2 | 3 | 4 | 5;
   comic?: import('../comic/ComicDocument').ComicDocument;

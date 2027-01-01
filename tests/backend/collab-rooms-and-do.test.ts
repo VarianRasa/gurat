@@ -794,6 +794,12 @@ describe('GuratCollabRoom Durable Object (WebSocket Hibernation + SQLite)', () =
       },
     });
     expect(viewerSocket.sent[0]).toMatchObject({
+      type: 'sync:snapshot',
+      peerId: 'peer-editor',
+      seq: 2,
+      snapshotJson,
+    });
+    expect(viewerSocket.sent[1]).toMatchObject({
       type: 'chat:msg',
       message: {
         peerId: 'peer-editor',

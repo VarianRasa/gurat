@@ -584,6 +584,11 @@ export default function App() {
           err instanceof Error ? err.message : 'Failed to join live session.';
         setCollabActionError(message);
         useGuratStore.getState().showToast(message);
+        // If this was an auto-join from ?collab= URL, open the modal so the error is visible
+        // and fall back to hydrating the user's local sketch if the canvas hasn't been hydrated yet.
+        if (autoJoinedUrlRef.current && !useGuratStore.getState().collabState.roomId) {
+          setCollabModalOpen(true);
+        }
       } finally {
         setCollabBusy(false);
       }
@@ -620,6 +625,10 @@ export default function App() {
 
   const handleJoinVoice = useCallback(() => {
     const currentCollab = useGuratStore.getState().collabState;
+    if (currentCollab.status !== 'connected') {
+      useGuratStore.getState().showToast('Waiting for live room connection before joining voice.');
+      return;
+    }
     const selfPeerId = currentCollab.self?.peerId;
     if (!selfPeerId) return;
     const existingVoicePeers = currentCollab.peers
@@ -1171,6 +1180,25 @@ export default function App() {
         const summaries = await store.listProjects();
         if (cancelled) return;
 
+        // If user opened a shared ?collab= invite link or is already connected to a remote room,
+        // do NOT overwrite the live remote canvas with their personal local IndexedDB project.
+        const urlHasCollabInvite =
+          typeof window !== 'undefined' &&
+          new URLSearchParams(window.location.search).has('collab');
+        const activeCollab = useGuratStore.getState().collabState;
+        const preserveRemoteCollabCanvas =
+          urlHasCollabInvite ||
+          (activeCollab.roomId !== null && !activeCollab.self?.isHost);
+
+        if (preserveRemoteCollabCanvas) {
+          setProjects(summaries);
+          if (!cancelled) {
+            hydratedRef.current = true;
+            setSaveStatus('Live Session');
+          }
+          return;
+        }
+
         let loaded = null;
         for (const summary of summaries) {
           const candidate = await store.loadProject(summary.id);
@@ -1238,6 +1266,10 @@ export default function App() {
 
     const unsubMutated = engine.events.on('mutated', () => {
       if (cancelled || !hydratedRef.current || !storageAvailableRef.current) return;
+      const activeCollab = useGuratStore.getState().collabState;
+      if (activeCollab.roomId !== null && !activeCollab.self?.isHost) {
+        return;
+      }
       scheduleEngineAutoSave(store, engine, () => cancelled);
     });
 
@@ -2703,6 +2735,11 @@ export default function App() {
           return;
         }
         const activeSnap = engine.getSnapshot();
+        if (activeSnap.depthAnchor?.pickingDepth) {
+          e.preventDefault();
+          engine.setPickDepthMode(false);
+          return;
+        }
         if (activeSnap.penNodeCount) {
           e.preventDefault();
           engine.cancelPenPath();
@@ -2897,6 +2934,25 @@ export default function App() {
       } else if (key === 'i') {
         if (e.repeat) return;
         engine.setTool('eyedropper');
+      } else if (key === 'j') {
+        if (e.repeat) return;
+        const nextEnabled = !(snap.smartSnap?.enabled ?? true);
+        engine.setSmartSnap({ enabled: nextEnabled });
+        useGuratStore
+          .getState()
+          .showToast(nextEnabled ? 'Smart 3D Snap enabled' : 'Smart 3D Snap disabled');
+      } else if (key === 'k') {
+        if (e.repeat) return;
+        if (e.shiftKey) {
+          engine.setPickDepthMode(!snap.depthAnchor?.pickingDepth);
+        } else if (snap.depthAnchor?.mode === 'locked') {
+          engine.setDepthAnchorMode('auto');
+          useGuratStore.getState().showToast('Depth Anchor: Auto Follow');
+        } else {
+          if (!engine.lockDepthToLastStroke()) {
+            engine.setDepthAnchorMode('locked');
+          }
+        }
       } else if (key === 'o') {
         if (e.repeat) return;
         engine.toggleCameraProjection();

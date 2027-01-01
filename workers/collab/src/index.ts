@@ -1419,6 +1419,8 @@ export class GuratCollabRoom {
       }
 
       this.ensureSchema();
+      const prevState = this.readRoomState();
+      const shouldBroadcastSnapshot = prevState.snapshotJson === null || msg.broadcast === true;
       const seq = this.nextSeq();
       const nowMs = Date.now();
       this.state.storage.sql.exec(
@@ -1438,6 +1440,18 @@ export class GuratCollabRoom {
         type: 'sync:ack',
         seq,
       });
+
+      if (shouldBroadcastSnapshot) {
+        this.broadcast(
+          {
+            type: 'sync:snapshot',
+            peerId: peer.peerId,
+            seq,
+            snapshotJson,
+          },
+          ws,
+        );
+      }
       return;
     }
 

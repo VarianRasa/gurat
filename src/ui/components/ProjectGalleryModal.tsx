@@ -26,6 +26,7 @@ import {
 } from '../../engine/core/StarterTemplates';
 import type { CloudSyncState, ProjectSyncBadge } from '../../services/cloudProjectsApi';
 import type { ProjectSummary } from '../../storage/ProjectStore';
+import { GuratLogo } from './GuratLogo';
 
 export interface ProjectGalleryModalProps {
   open: boolean;
@@ -171,9 +172,11 @@ export function ProjectGalleryModal({
       >
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--studio-divider)] px-5 py-4">
-          <div className="min-w-0">
-            <h2 className="text-[16px] font-semibold tracking-tight">Projects</h2>
-            <p className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--studio-fg-muted)]">
+          <div className="flex min-w-0 items-center gap-3">
+            <GuratLogo size={36} alt="" />
+            <div className="min-w-0">
+              <h2 className="text-[16px] font-semibold tracking-tight">Projects</h2>
+              <p className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--studio-fg-muted)]">
               <span>
                 {projects.length}{' '}
                 {cloudSyncEnabled
@@ -222,7 +225,8 @@ export function ProjectGalleryModal({
                   <span>Sign in to sync</span>
                 </button>
               ) : null}
-            </p>
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

@@ -45,6 +45,7 @@ describe('Appearance & UI/UX Customization', () => {
       cornerStyle: 'sharp',
       borderWeight: 'bold',
       fontFamily: 'mono',
+      logoStyle: 'blue',
       fontScale: 1.2,
       componentSize: 'spacious',
       designScale: 0.9,

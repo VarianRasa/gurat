@@ -575,12 +575,23 @@ export function CollabModal({
                   {!isVoiceJoined ? (
                     <button
                       type="button"
-                      disabled={busy || isVoiceConnecting}
+                      disabled={busy || isVoiceConnecting || status !== 'connected'}
+                      title={
+                        status !== 'connected'
+                          ? 'Wait for the live room connection before joining voice chat'
+                          : 'Join live voice chat'
+                      }
                       onClick={() => onJoinVoice?.()}
                       className="studio-chip studio-chip-active min-h-10 shrink-0 gap-1.5 rounded-xl px-3.5 text-[12.5px] font-semibold"
                     >
                       <Mic className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
-                      <span>{isVoiceConnecting ? 'Joining...' : 'Join Voice'}</span>
+                      <span>
+                        {isVoiceConnecting
+                          ? 'Joining...'
+                          : status !== 'connected'
+                            ? 'Connecting...'
+                            : 'Join Voice'}
+                      </span>
                     </button>
                   ) : (
                     <button

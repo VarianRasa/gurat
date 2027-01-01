@@ -31,6 +31,7 @@ import {
 } from '../../engine/core/StarterTemplates';
 import type {
   DefaultPlaneMode,
+  DepthAnchorMode,
   MirrorPlaneConfig,
   SurfaceTextureId,
 } from '../../engine/core/types';
@@ -49,8 +50,10 @@ import {
   type AppearanceComponentSize,
   type AppearanceCornerStyle,
   type AppearanceFontFamily,
+  type AppearanceLogoStyle,
   type AppearanceSurfaceStyle,
 } from '../appearance/AppearanceSettings';
+import { GuratLogo } from './GuratLogo';
 
 export interface SettingsModalProps {
   onCreateFromTemplate: (templateId: StarterTemplateId) => Promise<boolean> | boolean | void;
@@ -172,6 +175,15 @@ const COMPONENT_SIZES: ReadonlyArray<{
   { id: 'spacious', label: 'Spacious', detail: '46px' },
 ];
 
+const LOGO_STYLES: ReadonlyArray<{
+  id: AppearanceLogoStyle;
+  label: string;
+}> = [
+  { id: 'blue', label: 'Royal Blue' },
+  { id: 'transparent', label: 'No Background' },
+  { id: 'surface', label: 'Theme Surface' },
+];
+
 function buildStylusCurvePath(gamma: number, minPressure: number): string {
   const safeMin = Math.min(0.95, Math.max(0.02, Number.isFinite(minPressure) ? minPressure : 0.05));
   const safeGamma = Math.min(2.8, Math.max(0.35, Number.isFinite(gamma) ? gamma : 1.0));
@@ -198,6 +210,9 @@ const SHORTCUTS: Array<{ keys: string; action: string }> = [
   { keys: 'M', action: 'Toggle Mirror Symmetry' },
   { keys: 'C', action: 'Toggle Context Fade' },
   { keys: 'I', action: '3D Eyedropper' },
+  { keys: 'J', action: 'Toggle Smart 3D Snap' },
+  { keys: 'K', action: 'Toggle 3D Depth Lock' },
+  { keys: 'Shift + K', action: 'Pick 3D Depth from stroke' },
   { keys: 'O', action: 'Orthographic / Perspective Toggle' },
   { keys: 'Alt + A', action: 'Toggle Animation Timeline' },
   { keys: ',', action: 'Previous animation frame' },
@@ -224,6 +239,11 @@ const TOUCH_GESTURES: Array<{ gesture: string; action: string; note?: string }> 
     action: 'Sample color (Eyedropper)',
     note: 'Hold still to pick color from strokes or surfaces',
   },
+  {
+    gesture: 'Draw near 3D line',
+    action: 'Smart 3D Snap & Depth Lock',
+    note: 'Wide finger magnet locks onto existing 3D lines with an offset indicator above your finger',
+  },
   { gesture: '2-Finger Tap', action: 'Undo' },
   { gesture: '3-Finger Tap', action: 'Redo' },
   { gesture: '2-Finger Pinch', action: 'Zoom in / out' },
@@ -240,6 +260,11 @@ const STYLUS_CONTROLS: Array<{ gesture: string; action: string; note?: string }>
     gesture: 'Pen Tip Drag',
     action: 'Draw with pressure & tilt',
     note: 'Adjust curve and tilt response under Settings > Drawing',
+  },
+  {
+    gesture: 'Pen Hover near 3D line',
+    action: 'Preview 3D Snap point',
+    note: 'Shows Endpoint or On-Stroke reticle before touching down and anchors stroke depth',
   },
   {
     gesture: 'Palm Rest',
@@ -715,6 +740,36 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
                             className="h-3 w-3 shrink-0 rounded-full border border-black/15"
                             style={{ backgroundColor: swatch }}
                           />
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Corner Geometry (Edges / Curves) */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11.5px] font-medium text-[var(--studio-fg-muted)]">
+                    Brand Logo Background
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Brand logo background"
+                    className="grid grid-cols-3 gap-1.5"
+                  >
+                    {LOGO_STYLES.map((item) => {
+                      const active = (appearance.logoStyle ?? 'blue') === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => updateAppearanceSettings({ logoStyle: item.id })}
+                          className={`studio-chip gap-2 px-2.5 text-[11.5px] ${
+                            active ? 'studio-chip-active' : ''
+                          }`}
+                        >
+                          <GuratLogo size={22} variant={item.id} alt="" />
                           <span className="truncate">{item.label}</span>
                         </button>
                       );
@@ -1632,10 +1687,198 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
 
                 <SettingSwitchRow
                   label="Snap to Endpoints"
-                  description="Magnetically snap new stroke starts to nearby open stroke endpoints."
+                  description="Prioritize exact open stroke endpoints within the magnet radius."
                   checked={snapshot.snapToEndpoint}
                   onToggle={() => engine?.setSnapToEndpoint(!snapshot.snapToEndpoint)}
                 />
+
+                {/* Smart 3D Snap & Depth Lock calibration */}
+                <div className="flex flex-col gap-3 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <span className="text-[13px] font-medium">Smart 3D Snap &amp; Depth Lock</span>
+                      <p className="text-[11.5px] leading-snug text-[var(--studio-fg-muted)]">
+                        Screen-space magnet joins new lines onto existing 3D strokes from any camera angle or zoom level.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={snapshot.smartSnap?.enabled ?? true}
+                      aria-label="Smart 3D Magnet Snap"
+                      onClick={() =>
+                        engine?.setSmartSnap?.({
+                          enabled: !(snapshot.smartSnap?.enabled ?? true),
+                        })
+                      }
+                      className={`relative mt-0.5 flex h-7 w-12 shrink-0 items-center rounded-full border p-0.5 transition-colors ${
+                        snapshot.smartSnap?.enabled ?? true
+                          ? 'border-[var(--studio-active-bg)] bg-[var(--studio-active-bg)]'
+                          : 'border-[var(--studio-border)] bg-[var(--studio-surface)]'
+                      }`}
+                    >
+                      <span
+                        className={`h-5 w-5 rounded-full transition-transform ${
+                          snapshot.smartSnap?.enabled ?? true
+                            ? 'translate-x-[20px] bg-[var(--studio-active-fg)]'
+                            : 'translate-x-0 border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)]'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[11.5px] font-medium text-[var(--studio-fg-muted)]">
+                      Depth Anchor Mode
+                    </span>
+                    <div
+                      role="group"
+                      aria-label="Settings depth anchor mode"
+                      className="grid grid-cols-3 gap-1.5"
+                    >
+                      {(
+                        [
+                          { id: 'auto', label: 'Auto Follow' },
+                          { id: 'locked', label: 'Lock Depth' },
+                          { id: 'view', label: 'Camera View' },
+                        ] as Array<{ id: DepthAnchorMode; label: string }>
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          aria-pressed={(snapshot.depthAnchor?.mode ?? 'auto') === opt.id}
+                          onClick={() => engine?.setDepthAnchorMode?.(opt.id)}
+                          className={`studio-chip px-2 text-[11.5px] ${
+                            (snapshot.depthAnchor?.mode ?? 'auto') === opt.id
+                              ? 'studio-chip-active'
+                              : ''
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+                    <button
+                      type="button"
+                      aria-pressed={snapshot.smartSnap?.snapToStrokes ?? true}
+                      onClick={() =>
+                        engine?.setSmartSnap?.({
+                          snapToStrokes: !(snapshot.smartSnap?.snapToStrokes ?? true),
+                        })
+                      }
+                      className={`studio-chip px-2.5 text-[11.5px] ${
+                        snapshot.smartSnap?.snapToStrokes ?? true ? 'studio-chip-active' : ''
+                      }`}
+                    >
+                      Snap Curves
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={snapshot.smartSnap?.autoAnchorDepth ?? true}
+                      onClick={() =>
+                        engine?.setSmartSnap?.({
+                          autoAnchorDepth: !(snapshot.smartSnap?.autoAnchorDepth ?? true),
+                        })
+                      }
+                      className={`studio-chip px-2.5 text-[11.5px] ${
+                        snapshot.smartSnap?.autoAnchorDepth ?? true ? 'studio-chip-active' : ''
+                      }`}
+                    >
+                      Anchor Depth
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={snapshot.smartSnap?.autoConnectEnd ?? true}
+                      onClick={() =>
+                        engine?.setSmartSnap?.({
+                          autoConnectEnd: !(snapshot.smartSnap?.autoConnectEnd ?? true),
+                        })
+                      }
+                      className={`studio-chip px-2.5 text-[11.5px] ${
+                        snapshot.smartSnap?.autoConnectEnd ?? true ? 'studio-chip-active' : ''
+                      }`}
+                    >
+                      Connect Ends
+                    </button>
+                  </div>
+
+                  <div className="flex flex-col gap-2 pt-1">
+                    <div className="flex flex-col gap-0.5">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <label htmlFor={`${idPrefix}-touch-snap-radius`} className="font-medium">
+                          Touch Magnet Radius
+                        </label>
+                        <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                          {snapshot.smartSnap?.touchRadiusPx ?? 26} px
+                        </span>
+                      </div>
+                      <input
+                        id={`${idPrefix}-touch-snap-radius`}
+                        type="range"
+                        aria-label="Touch Magnet Radius"
+                        min={10}
+                        max={56}
+                        step={2}
+                        value={snapshot.smartSnap?.touchRadiusPx ?? 26}
+                        onChange={(e) =>
+                          engine?.setSmartSnap?.({ touchRadiusPx: Number(e.target.value) })
+                        }
+                        className="studio-slider w-full"
+                      />
+                    </div>
+
+                    <div className="flex flex-col gap-0.5">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <label htmlFor={`${idPrefix}-stylus-snap-radius`} className="font-medium">
+                          Stylus Magnet Radius
+                        </label>
+                        <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                          {snapshot.smartSnap?.stylusRadiusPx ?? 16} px
+                        </span>
+                      </div>
+                      <input
+                        id={`${idPrefix}-stylus-snap-radius`}
+                        type="range"
+                        aria-label="Stylus Magnet Radius"
+                        min={6}
+                        max={44}
+                        step={2}
+                        value={snapshot.smartSnap?.stylusRadiusPx ?? 16}
+                        onChange={(e) =>
+                          engine?.setSmartSnap?.({ stylusRadiusPx: Number(e.target.value) })
+                        }
+                        className="studio-slider w-full"
+                      />
+                    </div>
+
+                    <div className="flex flex-col gap-0.5">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <label htmlFor={`${idPrefix}-mouse-snap-radius`} className="font-medium">
+                          Mouse Magnet Radius
+                        </label>
+                        <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                          {snapshot.smartSnap?.mouseRadiusPx ?? 14} px
+                        </span>
+                      </div>
+                      <input
+                        id={`${idPrefix}-mouse-snap-radius`}
+                        type="range"
+                        aria-label="Mouse Magnet Radius"
+                        min={6}
+                        max={40}
+                        step={2}
+                        value={snapshot.smartSnap?.mouseRadiusPx ?? 14}
+                        onChange={(e) =>
+                          engine?.setSmartSnap?.({ mouseRadiusPx: Number(e.target.value) })
+                        }
+                        className="studio-slider w-full"
+                      />
+                    </div>
+                  </div>
+                </div>
 
                 <div className="flex flex-col gap-2 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3.5">
                   <span className="text-[13px] font-medium">Camera Projection</span>

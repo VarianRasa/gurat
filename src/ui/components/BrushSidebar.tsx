@@ -5,6 +5,7 @@ import {
   Box,
   Circle,
   Copy,
+  Crosshair,
   Cylinder,
   Download,
   Eye,
@@ -13,6 +14,7 @@ import {
   Focus,
   Lasso,
   Lock,
+  Magnet,
   MoreHorizontal,
   Move,
   RotateCcw,
@@ -31,6 +33,7 @@ import { getBrushDimensionSupport } from '../../engine/brushes/BrushDimension';
 import { getBrushPreset } from '../../engine/brushes/BrushPresets';
 import type {
   DefaultPlaneMode,
+  DepthAnchorMode,
   GuideData,
   PrimitiveKind,
 } from '../../engine/core/types';
@@ -730,9 +733,12 @@ export function BrushSidebar({
             onClick={() => handleToggleRailPopover('plane-guides')}
             aria-label={`Plane & Guides (${planeLabel})`}
             aria-expanded={openPopover === 'plane-guides'}
-            title={`Drawing Plane: ${planeLabel} (Open Plane & 3D Guides)`}
+            title={`Drawing Plane: ${planeLabel}${snapshot.depthAnchor?.mode === 'locked' ? ' (Depth Locked)' : ''} (Open Plane & 3D Guides)`}
             className={`studio-btn relative shrink-0 flex-col gap-0.5 ${
-              openPopover === 'plane-guides' || snapshot.isDrawingGuide
+              openPopover === 'plane-guides' ||
+              snapshot.isDrawingGuide ||
+              snapshot.depthAnchor?.mode === 'locked' ||
+              snapshot.depthAnchor?.pickingDepth
                 ? 'studio-btn-active'
                 : ''
             }`}
@@ -740,7 +746,9 @@ export function BrushSidebar({
             <span className="text-[11px] font-bold leading-none tracking-tight tabular-nums">
               {planeLabel}
             </span>
-            {snapshot.activeGuideId !== null || snapshot.guides.length > 0 ? (
+            {snapshot.depthAnchor?.mode === 'locked' ? (
+              <Lock className="h-2.5 w-2.5" strokeWidth={2.2} aria-hidden="true" />
+            ) : snapshot.activeGuideId !== null || snapshot.guides.length > 0 ? (
               <span
                 aria-hidden="true"
                 className={`h-1.5 w-1.5 rounded-full ${
@@ -988,6 +996,124 @@ export function BrushSidebar({
                   </button>
                 );
               })}
+            </div>
+          </div>
+
+          <div className="studio-divider-x" aria-hidden="true" />
+
+          {/* 3D Depth Lock & Smart Snap controls */}
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                3D Depth &amp; Snap
+              </span>
+              {snapshot.depthAnchor?.mode === 'locked' && snapshot.depthAnchor.sourceLabel ? (
+                <span className="truncate text-[11px] font-medium text-[var(--studio-accent)]">
+                  {snapshot.depthAnchor.sourceLabel}
+                </span>
+              ) : null}
+            </div>
+
+            <div
+              role="group"
+              aria-label="Depth anchor mode"
+              className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--studio-surface-subtle)] p-1"
+            >
+              {(
+                [
+                  { id: 'auto', label: 'Auto', title: 'Anchor depth automatically to touched or snapped 3D strokes' },
+                  { id: 'locked', label: 'Lock', title: 'Keep drawing plane locked to one 3D depth across orbit and zoom (K)' },
+                  { id: 'view', label: 'View', title: 'Draw on the camera center view plane' },
+                ] as Array<{ id: DepthAnchorMode; label: string; title: string }>
+              ).map((opt) => {
+                const active = (snapshot.depthAnchor?.mode ?? 'auto') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-label={`Depth Anchor ${opt.label}`}
+                    aria-pressed={active}
+                    title={opt.title}
+                    onClick={() => engine?.setDepthAnchorMode?.(opt.id)}
+                    className={`min-h-10 rounded-lg text-[11.5px] font-semibold tracking-tight transition-colors ${
+                      active
+                        ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)] shadow-xs'
+                        : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !snapshot.depthAnchor?.pickingDepth;
+                  engine?.setPickDepthMode?.(next);
+                  if (next) setOpenPopover('none');
+                }}
+                aria-label="Pick Stroke Depth"
+                aria-pressed={Boolean(snapshot.depthAnchor?.pickingDepth)}
+                title="Tap or click any 3D stroke to lock its depth (Shift+K)"
+                className={`studio-chip gap-1.5 px-2.5 text-[11.5px] ${
+                  snapshot.depthAnchor?.pickingDepth ? 'studio-chip-active' : ''
+                }`}
+              >
+                <Crosshair className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span>Pick Depth</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => engine?.lockDepthToLastStroke?.()}
+                aria-label="Match Last Stroke Depth"
+                title="Lock drawing depth to the most recent or selected stroke (K)"
+                className="studio-chip gap-1.5 px-2.5 text-[11.5px]"
+              >
+                <Lock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span>Match Last</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  engine?.setSmartSnap?.({
+                    enabled: !(snapshot.smartSnap?.enabled ?? true),
+                  })
+                }
+                aria-label="Smart 3D Snap"
+                aria-pressed={snapshot.smartSnap?.enabled ?? true}
+                title="Screen-space 3D magnet snap for Touch, Stylus, and Mouse (J)"
+                className={`studio-chip gap-1.5 px-2.5 text-[11.5px] ${
+                  snapshot.smartSnap?.enabled ?? true ? 'studio-chip-active' : ''
+                }`}
+              >
+                <Magnet className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span>Smart Snap</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  engine?.setSmartSnap?.({
+                    autoConnectEnd: !(snapshot.smartSnap?.autoConnectEnd ?? true),
+                  })
+                }
+                aria-label="Auto-Connect Stroke Ends"
+                aria-pressed={snapshot.smartSnap?.autoConnectEnd ?? true}
+                title="Smoothly join the end of a new stroke onto a nearby 3D line"
+                className={`studio-chip gap-1.5 px-2.5 text-[11.5px] ${
+                  snapshot.smartSnap?.autoConnectEnd ?? true ? 'studio-chip-active' : ''
+                }`}
+              >
+                <Spline className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span>Join Ends</span>
+              </button>
             </div>
           </div>
 
