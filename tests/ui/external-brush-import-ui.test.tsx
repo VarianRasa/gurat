@@ -378,7 +378,9 @@ describe('ExternalBrushImportModal & universal BrushLibraryPopover import', () =
     render(<BrushLibraryPopover />);
 
     const input = screen.getByLabelText('Import brush file') as HTMLInputElement;
-    expect(input.accept).toBe('.guratbrush,.json,.kpp,.myb,.gbr,.abr,.brush,.brushset,.sut');
+    expect(input.accept).toBe(
+      '.guratbrush,.kpp,.bundle,.abr,.sut,.brush,.brushset,.gbr,.myb,.json,.png',
+    );
 
     const importBtn = screen.getByRole('button', { name: 'Import' });
     expect(importBtn.getAttribute('title')).toContain('.guratbrush');

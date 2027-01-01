@@ -49,6 +49,7 @@ import {
   parseCustomBrushDefinition,
   serializeBrushFile,
 } from '../../storage/BrushSerializer';
+import { importExternalBrushFile } from '../../storage/ExternalBrushImporter';
 import { useGuratStore } from '../store/useGuratStore';
 
 export interface CustomBrushModalProps {
@@ -248,7 +249,12 @@ const ALLOWED_TIP_EXT = /\.(png|webp)$/i;
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const DEFAULT_GRADIENT_END_COLOR = '#3b82f6';
 
-type ModalBrushExportFormat = ExternalBrushExportFormat | 'krita-kpp' | 'png-tip';
+type ModalBrushExportFormat =
+  | ExternalBrushExportFormat
+  | 'krita-kpp'
+  | 'png-tip'
+  | 'procreate-brush'
+  | 'photoshop-abr';
 
 interface PadSample {
   x: number;
@@ -1611,6 +1617,7 @@ export function CustomBrushModal({
   const [grainFilter, setGrainFilter] = useState('');
   const [gradientHexInput, setGradientHexInput] = useState(DEFAULT_GRADIENT_END_COLOR);
   const [formError, setFormError] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
   const [tipError, setTipError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [exportFormat, setExportFormat] = useState<ModalBrushExportFormat>('guratbrush');
@@ -1665,6 +1672,7 @@ export function CustomBrushModal({
     setUserStrokes([]);
     setHasDemoStroke(true);
     setFormError(null);
+    setImportNotice(null);
     setTipError(null);
     setIsSaving(false);
   }, [open, editingBrushId]);
@@ -1929,7 +1937,15 @@ export function CustomBrushModal({
         return;
       }
       const exported = exportBrushToFormat(validated, exportFormat);
-      const blob = new Blob([exported.data as BlobPart], { type: exported.mimeType });
+      const blobPart: BlobPart =
+        typeof exported.data === 'string'
+          ? exported.data
+          : (() => {
+              const copy = new Uint8Array(new ArrayBuffer(exported.data.byteLength));
+              copy.set(exported.data);
+              return copy;
+            })();
+      const blob = new Blob([blobPart], { type: exported.mimeType });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
@@ -1954,27 +1970,67 @@ export function CustomBrushModal({
     e.target.value = '';
     if (!file) return;
     setFormError(null);
+    setImportNotice(null);
     setTipError(null);
     try {
-      const text = await file.text();
-      const parsed = deserializeBrushFile(text);
-      if (!parsed.ok) {
-        setFormError(parsed.error);
+      const lowerName = file.name.toLowerCase();
+      if (lowerName.endsWith('.guratbrush')) {
+        const text = await file.text();
+        const parsed = deserializeBrushFile(text);
+        if (!parsed.ok) {
+          setFormError(parsed.error);
+          return;
+        }
+        const nextId = brushRegistry.hasBuiltIn(parsed.brush.id)
+          ? createCustomBrushId(parsed.brush.name)
+          : parsed.brush.id;
+        setDraft({
+          ...parsed.brush,
+          id: nextId,
+          category: 'custom',
+          isBuiltIn: false,
+          pressureSizeInfluence: parsed.brush.pressureSizeInfluence ?? 0.65,
+          pressureOpacityInfluence: parsed.brush.pressureOpacityInfluence ?? 0,
+        });
+        if (parsed.brush.gradientEndColor) {
+          const normalized = normalizeHex(parsed.brush.gradientEndColor);
+          lastGradientColorRef.current = normalized;
+          setGradientHexInput(normalized);
+        }
+        setIsEditingExisting(
+          brushRegistry.getUserBrushes().some((item) => item.id === nextId),
+        );
+        setHasDemoStroke(true);
+        setUserStrokes([]);
+        showToast(`Loaded brush: ${parsed.brush.name}`);
         return;
       }
-      const nextId = brushRegistry.hasBuiltIn(parsed.brush.id)
-        ? createCustomBrushId(parsed.brush.name)
-        : parsed.brush.id;
+
+      const imported = await importExternalBrushFile(file);
+      if (!imported.ok) {
+        setFormError(imported.error);
+        return;
+      }
+      const firstCandidate = imported.candidates[0];
+      if (!firstCandidate) {
+        setFormError('No brushes were found in the selected file.');
+        return;
+      }
+
+      const loaded = firstCandidate.baseDefinition;
+      const nextId = brushRegistry.hasBuiltIn(loaded.id)
+        ? createCustomBrushId(loaded.name)
+        : loaded.id;
       setDraft({
-        ...parsed.brush,
+        ...loaded,
         id: nextId,
         category: 'custom',
         isBuiltIn: false,
-        pressureSizeInfluence: parsed.brush.pressureSizeInfluence ?? 0.65,
-        pressureOpacityInfluence: parsed.brush.pressureOpacityInfluence ?? 0,
+        pressureSizeInfluence: loaded.pressureSizeInfluence ?? 0.65,
+        pressureOpacityInfluence: loaded.pressureOpacityInfluence ?? 0,
       });
-      if (parsed.brush.gradientEndColor) {
-        const normalized = normalizeHex(parsed.brush.gradientEndColor);
+      if (loaded.gradientEndColor) {
+        const normalized = normalizeHex(loaded.gradientEndColor);
         lastGradientColorRef.current = normalized;
         setGradientHexInput(normalized);
       }
@@ -1983,10 +2039,27 @@ export function CustomBrushModal({
       );
       setHasDemoStroke(true);
       setUserStrokes([]);
-      showToast(`Loaded brush: ${parsed.brush.name}`);
+
+      const notes: string[] = [];
+      const seenNotes = new Set<string>();
+      for (const rawNote of [...imported.warnings, ...(firstCandidate.warnings ?? [])]) {
+        const cleaned = rawNote.trim();
+        if (!cleaned || seenNotes.has(cleaned)) continue;
+        seenNotes.add(cleaned);
+        notes.push(cleaned);
+      }
+      if (imported.candidates.length > 1) {
+        notes.unshift(
+          `Loaded first brush of ${imported.candidates.length} from ${file.name}. Use Brush Library Import to batch-import all.`,
+        );
+      }
+      if (notes.length > 0) {
+        setImportNotice(notes.join(' '));
+      }
+      showToast(`Loaded brush: ${loaded.name}`);
     } catch (err) {
       setFormError(
-        err instanceof Error ? err.message : 'Failed to read .guratbrush file.',
+        err instanceof Error ? err.message : 'Failed to read brush file.',
       );
     }
   };
@@ -2157,6 +2230,21 @@ export function CustomBrushModal({
               >
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
                 <span className="min-w-0 flex-1 break-words">{formError}</span>
+              </div>
+            ) : null}
+
+            {importNotice ? (
+              <div
+                role="status"
+                aria-label="Import notice"
+                className="flex items-start gap-2 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 py-2 text-[11.5px] leading-snug text-[var(--studio-fg-muted)]"
+              >
+                <AlertCircle
+                  className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--studio-accent)]"
+                  strokeWidth={1.8}
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 flex-1 break-words">{importNotice}</span>
               </div>
             ) : null}
           </div>
@@ -3140,7 +3228,7 @@ export function CustomBrushModal({
             <input
               ref={importInputRef}
               type="file"
-              accept=".guratbrush,.json"
+              accept=".guratbrush,.kpp,.bundle,.abr,.sut,.brush,.brushset,.gbr,.myb,.json,.png"
               aria-label="Import .guratbrush file"
               onChange={(e) => {
                 void handleImportFileChange(e);
@@ -3150,6 +3238,7 @@ export function CustomBrushModal({
             <button
               type="button"
               onClick={() => importInputRef.current?.click()}
+              title="Import .guratbrush, Krita (.kpp/.bundle), Clip Studio (.sut/.abr), Procreate (.brush/.brushset), Photoshop (.abr), GIMP (.gbr), MyPaint (.myb), or PNG tip"
               className="studio-chip min-h-10 gap-1.5 px-3"
             >
               <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
@@ -3164,10 +3253,12 @@ export function CustomBrushModal({
                 className="min-h-10 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--studio-fg)]"
               >
                 <option value="guratbrush">.guratbrush (Full 3D)</option>
+                <option value="procreate-brush">.brush (Experimental)</option>
+                <option value="photoshop-abr">.abr (CSP / Photoshop / Procreate)</option>
+                <option value="krita-kpp">.kpp (Krita Preset)</option>
                 <option value="gbr">.gbr (Krita / GIMP)</option>
                 <option value="myb">.myb (MyPaint)</option>
                 <option value="kpp-json">.kpp.json (Krita Meta)</option>
-                <option value="krita-kpp">.kpp (Krita Preset)</option>
                 <option value="png-tip">PNG Tip (CSP / Procreate)</option>
               </select>
               <button
@@ -3179,15 +3270,19 @@ export function CustomBrushModal({
                 <span>
                   {exportFormat === 'guratbrush'
                     ? 'Export .guratbrush'
-                    : exportFormat === 'gbr'
-                      ? 'Export .gbr'
-                      : exportFormat === 'myb'
-                        ? 'Export .myb'
-                        : exportFormat === 'kpp-json'
-                          ? 'Export .kpp.json'
-                          : exportFormat === 'krita-kpp'
-                            ? 'Export .kpp'
-                            : 'Export PNG Tip'}
+                    : exportFormat === 'procreate-brush'
+                      ? 'Export .brush'
+                      : exportFormat === 'photoshop-abr'
+                        ? 'Export .abr'
+                        : exportFormat === 'gbr'
+                          ? 'Export .gbr'
+                          : exportFormat === 'myb'
+                            ? 'Export .myb'
+                            : exportFormat === 'kpp-json'
+                              ? 'Export .kpp.json'
+                              : exportFormat === 'krita-kpp'
+                                ? 'Export .kpp'
+                                : 'Export PNG Tip'}
                 </span>
               </button>
             </div>

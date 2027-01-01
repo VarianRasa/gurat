@@ -9,6 +9,8 @@ import {
   Film,
   Image,
   Images,
+  Layers,
+  PenTool,
   RotateCw,
   Save,
   Video,
@@ -38,6 +40,8 @@ export interface ExportModalProps {
   }): void;
   onExportGLB(): void;
   onExportOBJ?(): void;
+  onExportOra?(): void;
+  onExportSvg?(): void;
   onSaveGurat(): void;
   onExportVideo?(opts: {
     mode: VideoExportMode;
@@ -76,6 +80,8 @@ export function ExportModal({
   onExportImage,
   onExportGLB,
   onExportOBJ,
+  onExportOra,
+  onExportSvg,
   onSaveGurat,
   onExportVideo,
   onExportPngSequence,
@@ -581,6 +587,36 @@ export function ExportModal({
                 </span>
                 <span className="text-[10.5px] font-normal text-[var(--studio-fg-muted)]">
                   .obj + .mtl materials · Blender · Maya
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isRecordingVideo || !onExportOra}
+                onClick={() => onExportOra?.()}
+                className="studio-chip min-h-10 flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+              >
+                <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+                  <Layers className="h-4 w-4" strokeWidth={1.7} aria-hidden="true" />
+                  OpenRaster (.ora)
+                </span>
+                <span className="text-[10.5px] font-normal text-[var(--studio-fg-muted)]">
+                  Layered 2D · Krita · GIMP · MyPaint
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isRecordingVideo || !onExportSvg}
+                onClick={() => onExportSvg?.()}
+                className="studio-chip min-h-10 flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+              >
+                <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+                  <PenTool className="h-4 w-4" strokeWidth={1.7} aria-hidden="true" />
+                  Vector SVG (.svg)
+                </span>
+                <span className="text-[10.5px] font-normal text-[var(--studio-fg-muted)]">
+                  Editable paths · Clip Studio · Krita · Illustrator
                 </span>
               </button>
 

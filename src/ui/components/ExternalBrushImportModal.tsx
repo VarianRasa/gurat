@@ -33,9 +33,12 @@ const FORMAT_LABELS: Record<ExternalBrushFormat, string> = {
   'procreate-brushset': 'Procreate Brushset',
   'procreate-brush': 'Procreate Brush',
   'krita-kpp': 'Krita Preset (.kpp)',
+  'krita-bundle': 'Krita Bundle (.bundle)',
+  'csp-sut': 'Clip Studio (.sut)',
   'photoshop-abr': 'Photoshop ABR',
   'gimp-gbr': 'GIMP GBR',
   mypaint: 'MyPaint MYB',
+  'png-tip': 'PNG Brush Tip',
   guratbrush: 'Gurat Brush',
 };
 

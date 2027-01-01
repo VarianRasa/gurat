@@ -1,14 +1,35 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Pipette, Plus, X } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { Download, Pipette, Plus, Upload, X } from 'lucide-react';
 import type {
   MaterialMode,
   PatternType,
   StrokeMaterialConfig,
 } from '../../engine/core/types';
+import {
+  downloadPaletteResult,
+  exportPaletteToFormat,
+  importPaletteFile,
+  type PaletteFormat,
+} from '../../storage/PaletteInterop';
 import { useGuratStore } from '../store/useGuratStore';
 
 export const SAVED_PALETTES_STORAGE_KEY = 'gurat-custom-palettes-v1';
-const MAX_SAVED_COLORS = 24;
+const MAX_SAVED_COLORS = 64;
+
+type ExportablePaletteFormat =
+  | 'krita-gpl'
+  | 'procreate-swatches'
+  | 'adobe-aco'
+  | 'adobe-ase';
+
+const PALETTE_FORMAT_LABELS: Record<PaletteFormat, string> = {
+  'krita-gpl': 'Krita (.gpl)',
+  'procreate-swatches': 'Procreate (.swatches)',
+  'adobe-aco': 'CSP / Photoshop (.aco)',
+  'adobe-ase': 'Adobe (.ase)',
+  'hex-list': 'Hex List (.hex)',
+  'json-palette': 'JSON (.json)',
+};
 
 export type ColorHarmonyMode =
   | 'complementary'
@@ -286,6 +307,7 @@ export function ColorMaterialPopover() {
 
   const idPrefix = useId();
   const popoverRef = useRef<HTMLElement | null>(null);
+  const paletteImportInputRef = useRef<HTMLInputElement | null>(null);
   const svPadRef = useRef<HTMLDivElement | null>(null);
   const svPointerIdRef = useRef<number | null>(null);
   const pendingSvColorRef = useRef<string | null>(null);
@@ -299,6 +321,12 @@ export function ColorMaterialPopover() {
   const [hue, setHue] = useState(() => hexToHsv(snapshot.material.color).h);
   const [harmonyMode, setHarmonyMode] = useState<ColorHarmonyMode>('complementary');
   const [savedColors, setSavedColors] = useState<string[]>(() => loadSavedPalette());
+  const [paletteExportFormat, setPaletteExportFormat] =
+    useState<ExportablePaletteFormat>('krita-gpl');
+  const [paletteFeedback, setPaletteFeedback] = useState<{
+    kind: 'success' | 'error';
+    message: string;
+  } | null>(null);
   const [gradientEndDraft, setGradientEndDraft] = useState(
     () =>
       snapshot.material.gradientEndColor &&
@@ -330,10 +358,22 @@ export function ColorMaterialPopover() {
   }, [selectionCount]);
 
   useEffect(() => {
+    const onPalettesUpdated = () => {
+      setSavedColors(loadSavedPalette());
+    };
+    window.addEventListener('gurat:palettes-updated', onPalettesUpdated);
+    return () => {
+      window.removeEventListener('gurat:palettes-updated', onPalettesUpdated);
+    };
+  }, []);
+
+  useEffect(() => {
     if (openPopover !== 'color') {
       svPointerIdRef.current = null;
       pendingSliderPatchRef.current = null;
       pendingSvColorRef.current = null;
+    } else {
+      setSavedColors(loadSavedPalette());
     }
   }, [openPopover]);
 
@@ -447,6 +487,74 @@ export function ColorMaterialPopover() {
     const nextColor = hsvToHex(activeHue, s, v);
     pendingSvColorRef.current = nextColor;
     previewMaterialPatch({ color: nextColor });
+  };
+
+  const handleImportPalette = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setPaletteFeedback(null);
+    try {
+      const result = await importPaletteFile(file);
+      if (!result.ok) {
+        setPaletteFeedback({ kind: 'error', message: result.error });
+        return;
+      }
+      const seen = new Set(savedColors);
+      const merged = [...savedColors];
+      let addedCount = 0;
+      for (const hex of result.colors) {
+        const normalized = normalizeHex6(hex);
+        if (seen.has(normalized)) continue;
+        if (merged.length >= MAX_SAVED_COLORS) break;
+        seen.add(normalized);
+        merged.push(normalized);
+        addedCount += 1;
+      }
+      setSavedColors(merged);
+      persistSavedPalette(merged);
+      const formatLabel = PALETTE_FORMAT_LABELS[result.format] ?? 'palette';
+      const totalCount = result.colors.length;
+      const totalNoun = totalCount === 1 ? 'color' : 'colors';
+      const addedNoun = addedCount === 1 ? 'color' : 'colors';
+      const message =
+        addedCount === totalCount
+          ? `Imported ${addedCount} ${addedNoun} from ${formatLabel}`
+          : addedCount > 0
+            ? `Imported ${addedCount} new ${addedNoun} (${totalCount} in ${formatLabel})`
+            : `All ${totalCount} ${totalNoun} from ${formatLabel} already saved`;
+      setPaletteFeedback({ kind: 'success', message });
+    } catch (err) {
+      setPaletteFeedback({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Failed to import color palette.',
+      });
+    }
+  };
+
+  const handleExportPalette = () => {
+    setPaletteFeedback(null);
+    try {
+      const colorsToExport = savedColors.length > 0 ? savedColors : STUDIO_SWATCHES;
+      const paletteName =
+        savedColors.length > 0 ? 'Gurat Saved Palette' : 'Gurat Studio Palette';
+      const exported = exportPaletteToFormat(
+        colorsToExport,
+        paletteName,
+        paletteExportFormat,
+      );
+      downloadPaletteResult(exported);
+      const noun = colorsToExport.length === 1 ? 'color' : 'colors';
+      setPaletteFeedback({
+        kind: 'success',
+        message: `Exported ${colorsToExport.length} ${noun} as ${exported.fileName}`,
+      });
+    } catch (err) {
+      setPaletteFeedback({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Failed to export color palette.',
+      });
+    }
   };
 
   return (
@@ -773,9 +881,11 @@ export function ColorMaterialPopover() {
         {/* Saved Custom Palettes */}
         <div className="flex flex-col gap-1.5 pt-0.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+            <span className="truncate text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
               Saved Palettes ({savedColors.length}/{MAX_SAVED_COLORS})
             </span>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               disabled={
@@ -791,24 +901,60 @@ export function ColorMaterialPopover() {
                 setSavedColors(next);
                 persistSavedPalette(next);
               }}
-              className="studio-chip min-h-10 gap-1 px-2.5 text-[10.5px]"
+              className="studio-chip min-h-10 gap-1 px-2 text-[10.5px]"
             >
               <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
               <span>Save Color</span>
             </button>
+            <input
+              ref={paletteImportInputRef}
+              type="file"
+              accept=".gpl,.swatches,.aco,.ase,.hex,.json,.txt"
+              aria-label="Import color palette"
+              onChange={(e) => {
+                void handleImportPalette(e);
+              }}
+              className="sr-only"
+            />
+            <button
+              type="button"
+              aria-label="Import palette"
+              title="Import Krita/GIMP (.gpl), Procreate (.swatches), CSP/Photoshop (.aco), Adobe (.ase), Hex, or JSON palette"
+              onClick={() => paletteImportInputRef.current?.click()}
+              className="studio-chip min-h-10 gap-1 px-2 text-[10.5px]"
+            >
+              <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <span>Import</span>
+            </button>
           </div>
+          {paletteFeedback ? (
+            <div
+              role={paletteFeedback.kind === 'error' ? 'alert' : 'status'}
+              className={`rounded-xl border px-2.5 py-2 text-[10.5px] leading-snug break-words ${
+                paletteFeedback.kind === 'error'
+                  ? 'border-[var(--studio-danger)]/35 bg-[var(--studio-danger-bg)] text-[var(--studio-danger)]'
+                  : 'border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] text-[var(--studio-fg)]'
+              }`}
+            >
+              {paletteFeedback.message}
+            </div>
+          ) : null}
           {savedColors.length === 0 ? (
             <p className="rounded-xl border border-dashed border-[var(--studio-border)] px-3 py-2.5 text-center text-[11px] text-[var(--studio-fg-muted)]">
               No saved colors yet.
             </p>
           ) : (
-            <div className="grid grid-cols-2 gap-1.5">
+            <div
+              className={`grid grid-cols-2 gap-1.5 ${
+                savedColors.length > 8 ? 'studio-scrollbar max-h-[216px] overflow-y-auto pr-0.5' : ''
+              }`}
+            >
               {savedColors.map((swatch) => {
                 const active = normalizeHex6(material.color) === swatch;
                 return (
                   <div
                     key={swatch}
-                    className={`flex items-center overflow-hidden rounded-xl border bg-[var(--studio-surface-subtle)] ${
+                    className={`flex min-w-0 items-center overflow-hidden rounded-xl border bg-[var(--studio-surface-subtle)] ${
                       active
                         ? 'border-[var(--studio-active-bg)] ring-1 ring-[var(--studio-ring)]'
                         : 'border-[var(--studio-border)]'
@@ -846,6 +992,30 @@ export function ColorMaterialPopover() {
               })}
             </div>
           )}
+          <div className="flex min-w-0 items-center gap-1.5">
+            <select
+              aria-label="Palette export format"
+              value={paletteExportFormat}
+              onChange={(e) =>
+                setPaletteExportFormat(e.target.value as ExportablePaletteFormat)
+              }
+              className="min-h-10 min-w-0 flex-1 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2 text-[10.5px] font-medium text-[var(--studio-fg)] focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)]"
+            >
+              <option value="krita-gpl">.gpl (Krita / GIMP)</option>
+              <option value="procreate-swatches">.swatches (Procreate)</option>
+              <option value="adobe-aco">.aco (CSP / Photoshop)</option>
+              <option value="adobe-ase">.ase (Adobe)</option>
+            </select>
+            <button
+              type="button"
+              aria-label="Export palette"
+              onClick={handleExportPalette}
+              className="studio-chip min-h-10 shrink-0 gap-1 px-2.5 text-[10.5px]"
+            >
+              <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <span>Export</span>
+            </button>
+          </div>
         </div>
 
         {/* Curated palette swatches (>= 40x40px touch targets) */}

@@ -132,6 +132,14 @@ import type {
 } from '../collab/CollabProtocol';
 import { deserializeGuratProject } from '../../storage/GuratSerializer';
 import {
+  encodeRgbaToPngBytes,
+  exportOpenRasterOra,
+  exportSceneToSvg,
+  readPngDimensions,
+  type ImportedArtworkLayer,
+  type OraExportLayer,
+} from '../../storage/ArtworkInterop';
+import {
   exportSceneToOBJPackage,
   type ObjExportPackage,
 } from '../export/ObjExporter';
@@ -413,6 +421,32 @@ function safeGizmoScale(value: number): number {
 
 function cloneVec3(v: Vec3): Vec3 {
   return [v[0], v[1], v[2]];
+}
+
+function toArtworkFileSlug(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return slug.length > 0 ? slug : 'gurat-sketch';
+}
+
+function decodePngDataUrlToBytes(dataUrl: string): Uint8Array | null {
+  if (typeof dataUrl !== 'string') return null;
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl.trim());
+  if (!match) return null;
+  try {
+    const bin = atob(match[1]);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return readPngDimensions(out) ? out : null;
+  } catch {
+    return null;
+  }
 }
 
 function cloneStroke(stroke: StrokeData): StrokeData {
@@ -3576,6 +3610,269 @@ export class GuratEngine {
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
     return true;
+  }
+
+  importSvgPolylines(
+    polylines: Array<{
+      points: Array<[number, number]>;
+      color: string;
+      width: number;
+      opacity: number;
+      closed: boolean;
+    }>,
+    label?: string,
+  ): number {
+    if (this.disposed || !Array.isArray(polylines) || polylines.length === 0) {
+      return 0;
+    }
+
+    const origin = this.cameraRig.getTarget();
+    const mode = this.guides.getDefaultPlaneMode();
+    const right = new THREE.Vector3();
+    const up = new THREE.Vector3();
+    const planeNormal = new THREE.Vector3();
+
+    if (mode === 'ground') {
+      right.set(1, 0, 0);
+      up.set(0, 0, -1);
+      planeNormal.set(0, 1, 0);
+    } else if (mode === 'xy') {
+      right.set(1, 0, 0);
+      up.set(0, 1, 0);
+      planeNormal.set(0, 0, 1);
+    } else if (mode === 'yz') {
+      right.set(0, 0, -1);
+      up.set(0, 1, 0);
+      planeNormal.set(1, 0, 0);
+    } else {
+      const forward = new THREE.Vector3();
+      this.getCameraBasis(right, up, forward);
+      planeNormal.copy(forward).negate().normalize();
+    }
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let maxAbs = 0;
+    for (const poly of polylines) {
+      if (!poly || !Array.isArray(poly.points)) continue;
+      for (const pt of poly.points) {
+        if (!Array.isArray(pt) || pt.length < 2) continue;
+        const x = pt[0];
+        const y = pt[1];
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        const abs = Math.max(Math.abs(x), Math.abs(y));
+        if (abs > maxAbs) maxAbs = abs;
+      }
+    }
+    if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
+      return 0;
+    }
+
+    const WORLD_WIDTH = 3.0;
+    const isNormalized = maxAbs <= 1.5;
+    const cx = isNormalized ? 0 : (minX + maxX) * 0.5;
+    const cy = isNormalized ? 0 : (minY + maxY) * 0.5;
+    const span = isNormalized ? 2.0 : Math.max(1e-4, maxX - minX, maxY - minY);
+    const scale = WORLD_WIDTH / span;
+
+    const activeGroupId = this.stage.getActiveGroupId();
+    const brushId = this.brushId || DEFAULT_BRUSH_ID;
+    const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
+    const normalVec: Vec3 = [planeNormal.x, planeNormal.y, planeNormal.z];
+
+    const createdStrokes: StrokeData[] = [];
+    for (const poly of polylines) {
+      if (!poly || !Array.isArray(poly.points) || poly.points.length < 2) continue;
+      const valid2D: Array<[number, number]> = [];
+      for (const pt of poly.points) {
+        if (!Array.isArray(pt) || pt.length < 2) continue;
+        if (!Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
+        valid2D.push([pt[0], pt[1]]);
+      }
+      if (valid2D.length < 2) continue;
+
+      if (poly.closed) {
+        const first = valid2D[0];
+        const last = valid2D[valid2D.length - 1];
+        if (Math.hypot(last[0] - first[0], last[1] - first[1]) > 1e-5) {
+          valid2D.push([first[0], first[1]]);
+        }
+      }
+
+      const count = valid2D.length;
+      const points: StrokePoint[] = valid2D.map(([u, v], idx) => {
+        const sx = (u - cx) * scale;
+        const sy = (v - cy) * scale;
+        return {
+          position: [
+            origin.x + right.x * sx + up.x * sy,
+            origin.y + right.y * sx + up.y * sy,
+            origin.z + right.z * sx + up.z * sy,
+          ],
+          normal: cloneVec3(normalVec),
+          pressure: 1,
+          tilt: [0, 0],
+          t: count > 1 ? idx / (count - 1) : 0,
+        };
+      });
+
+      const strokeWidth = Number.isFinite(poly.width) ? poly.width : 2;
+      const strokeOpacity = Number.isFinite(poly.opacity) ? clamp(poly.opacity, 0.05, 1) : 1;
+      const strokeColor =
+        typeof poly.color === 'string' && poly.color.trim().length > 0
+          ? poly.color.trim()
+          : this.material.color;
+
+      createdStrokes.push({
+        id: this.allocateStrokeId('svg'),
+        groupId: activeGroupId,
+        guideId: null,
+        ...(animConfig.enabled ? { frameIndex: animConfig.currentFrame } : {}),
+        brushId,
+        dimensionMode: this.brushDimensionMode,
+        size: clamp(strokeWidth * 0.012, 0.008, 0.25),
+        material: {
+          ...this.material,
+          color: strokeColor,
+          opacity: strokeOpacity,
+        },
+        points,
+      });
+    }
+
+    if (createdStrokes.length === 0) {
+      return 0;
+    }
+
+    const commandLabel = label?.trim() ? `Import SVG (${label.trim()})` : 'Import SVG';
+    this.history.execute({
+      label: commandLabel,
+      execute: () => {
+        for (const stroke of createdStrokes) {
+          this.addStrokeInternal(cloneStroke(stroke));
+        }
+        this.syncStrokeVisibility();
+        this.updateSelectionOverlay();
+      },
+      undo: () => {
+        for (let i = createdStrokes.length - 1; i >= 0; i--) {
+          this.removeStrokeInternal(createdStrokes[i].id);
+        }
+        this.syncStrokeVisibility();
+        this.updateSelectionOverlay();
+      },
+    });
+    this.emitSnapshot();
+    this.emitCollabScenePatch();
+    this.events.emit('mutated', undefined);
+    return createdStrokes.length;
+  }
+
+  async importLayeredArtwork(doc: {
+    documentName: string;
+    width: number;
+    height: number;
+    layers: ImportedArtworkLayer[];
+  }): Promise<number> {
+    if (this.disposed || !doc || !Array.isArray(doc.layers) || doc.layers.length === 0) {
+      return 0;
+    }
+
+    const aspectRaw = doc.width / Math.max(1, doc.height);
+    const aspect = Number.isFinite(aspectRaw) && aspectRaw > 0 ? aspectRaw : 1;
+    const target = this.cameraRig.getTarget();
+    const before = this.guides.serialize();
+    const prevCanvasId = this.canvases.getActiveCanvasId();
+    const prevSelectedGuideId = this.selectedGuideId;
+    const prevSelectedCanvasId = this.selectedCanvasId;
+    const prevSelectedLightId = this.selectedLightId;
+
+    const layersBottomUp = [...doc.layers].reverse();
+    const LAYER_Z_STEP = 0.035;
+    let importedCount = 0;
+    let lastCreatedGuideId: string | null = null;
+    let lastVisibleGuideId: string | null = null;
+
+    for (let idx = 0; idx < layersBottomUp.length; idx++) {
+      const layer = layersBottomUp[idx];
+      if (!layer) continue;
+      const valid = validateImageDataUrl(layer.dataUrl);
+      if (!valid.ok) continue;
+
+      const guideName =
+        layer.name && layer.name.trim().length > 0
+          ? layer.name.trim()
+          : `${doc.documentName || 'Artwork'} Layer ${importedCount + 1}`;
+      const opacity = Number.isFinite(layer.opacity) ? clamp(layer.opacity, 0.05, 1) : 1;
+      const pos: Vec3 = [target.x, target.y, target.z + importedCount * LAYER_Z_STEP];
+
+      const created = this.guides.createReferenceImageGuide(
+        layer.dataUrl,
+        aspect,
+        pos,
+        guideName,
+        opacity,
+      );
+      if (layer.visible === false) {
+        this.guides.setGuideVisible(created.id, false);
+      } else {
+        lastVisibleGuideId = created.id;
+      }
+      lastCreatedGuideId = created.id;
+      importedCount++;
+    }
+
+    if (importedCount === 0) {
+      return 0;
+    }
+
+    const selectedId = lastVisibleGuideId ?? lastCreatedGuideId;
+    if (selectedId) {
+      this.guides.setActiveGuide(selectedId);
+    }
+    const after = this.guides.serialize();
+
+    this.canvases.setActiveCanvas(null);
+    this.selectedCanvasId = null;
+    this.clearSelectedLight();
+    this.selectedGuideId = selectedId;
+    this.tools.clearSelection();
+
+    const docLabel = doc.documentName?.trim() || 'Layered Artwork';
+    this.history.pushExecuted({
+      label: `Import ${docLabel}`,
+      execute: () => {
+        this.canvases.setActiveCanvas(null);
+        this.selectedCanvasId = null;
+        this.clearSelectedLight();
+        this.restoreGuideSnapshot(after);
+        this.selectedGuideId = selectedId;
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+      undo: () => {
+        this.restoreGuideSnapshot(before);
+        this.selectedGuideId = prevSelectedGuideId;
+        this.canvases.setActiveCanvas(prevCanvasId);
+        this.selectedCanvasId = prevSelectedCanvasId;
+        this.selectedLightId = prevSelectedLightId;
+        this.lights?.setSelectedLightId(prevSelectedLightId);
+        this.syncArtworkRenderStates(false);
+        this.updateSelectionOverlay();
+      },
+    });
+    this.syncArtworkRenderStates(false);
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+    this.emitCollabScenePatch();
+    this.events.emit('mutated', undefined);
+    return importedCount;
   }
 
   async importReferenceModel(file: File): Promise<boolean> {
@@ -7354,6 +7651,292 @@ export class GuratEngine {
         (id) => this.fillMeshes.get(id),
         this.collectExportableStudioMeshes(),
       );
+    } finally {
+      this.syncArtworkRenderStates(false);
+    }
+  }
+
+  exportProjectToSvg(options?: {
+    width?: number;
+    height?: number;
+    transparentBackground?: boolean;
+  }): { fileName: string; svgText: string } {
+    const width = Math.max(1, Math.round(options?.width ?? 1920));
+    const height = Math.max(1, Math.round(options?.height ?? 1080));
+    const transparentBackground = options?.transparentBackground ?? false;
+
+    this.syncArtworkRenderStates(true);
+    try {
+      const camera = this.cameraRig.camera;
+      camera.updateMatrixWorld(true);
+
+      const groupsWithEffectiveVisibility = this.stage.getGroups().map((group) => ({
+        ...group,
+        visible: this.stage.isGroupVisible(group.id),
+      }));
+
+      const exportStrokes: StrokeData[] = [];
+      for (const stroke of this.strokes.values()) {
+        const mesh = this.strokeMeshes.get(stroke.id);
+        if (mesh && !mesh.visible) continue;
+        if (stroke.canvasId) {
+          const canvasGroup = this.canvases.getCanvasGroup(stroke.canvasId);
+          if (canvasGroup) {
+            canvasGroup.updateMatrixWorld(true);
+            const tmp = new THREE.Vector3();
+            exportStrokes.push({
+              ...stroke,
+              points: stroke.points.map((pt) => {
+                tmp
+                  .set(pt.position[0], pt.position[1], pt.position[2])
+                  .applyMatrix4(canvasGroup.matrixWorld);
+                return { ...pt, position: [tmp.x, tmp.y, tmp.z] as Vec3 };
+              }),
+            });
+            continue;
+          }
+        }
+        exportStrokes.push(stroke);
+      }
+
+      const exportFills: FillPolygonData[] = [];
+      for (const fill of this.fills.values()) {
+        const mesh = this.fillMeshes.get(fill.id);
+        if (mesh && !mesh.visible) continue;
+        if (fill.canvasId) {
+          const canvasGroup = this.canvases.getCanvasGroup(fill.canvasId);
+          if (canvasGroup) {
+            canvasGroup.updateMatrixWorld(true);
+            const origin = new THREE.Vector3(...fill.planeOrigin).applyMatrix4(
+              canvasGroup.matrixWorld,
+            );
+            const normal = new THREE.Vector3(...fill.planeNormal)
+              .transformDirection(canvasGroup.matrixWorld)
+              .normalize();
+            const tangent = new THREE.Vector3(...fill.planeTangent)
+              .transformDirection(canvasGroup.matrixWorld)
+              .normalize();
+            exportFills.push({
+              ...fill,
+              planeOrigin: [origin.x, origin.y, origin.z],
+              planeNormal: [normal.x, normal.y, normal.z],
+              planeTangent: [tangent.x, tangent.y, tangent.z],
+            });
+            continue;
+          }
+        }
+        exportFills.push(fill);
+      }
+
+      const isPerspective = camera instanceof THREE.PerspectiveCamera;
+      const isOrtho = camera instanceof THREE.OrthographicCamera;
+      const tanHalfFov = isPerspective ? Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5) : 0;
+      const orthoSpan = isOrtho
+        ? Math.abs((camera.top - camera.bottom) / Math.max(1e-4, camera.zoom))
+        : 0;
+
+      const worldPt = new THREE.Vector3();
+      const projected = new THREE.Vector3();
+
+      const svgText = exportSceneToSvg({
+        width,
+        height,
+        backgroundColor: this.stage.getEnvironment().backgroundColor,
+        transparentBackground,
+        groups: groupsWithEffectiveVisibility,
+        strokes: exportStrokes,
+        fills: exportFills,
+        projectPoint: (p: Vec3) => {
+          worldPt.set(p[0], p[1], p[2]);
+          projected.copy(worldPt).project(camera);
+          const x = (projected.x * 0.5 + 0.5) * width;
+          const y = (-projected.y * 0.5 + 0.5) * height;
+          const visible = projected.z >= -1 && projected.z <= 1;
+
+          let scale = 120;
+          if (isPerspective && tanHalfFov > 1e-6) {
+            const dist = Math.max(0.1, camera.position.distanceTo(worldPt));
+            scale = height / (2 * dist * tanHalfFov);
+          } else if (isOrtho && orthoSpan > 1e-6) {
+            scale = height / orthoSpan;
+          }
+
+          return {
+            x,
+            y,
+            visible,
+            scale: clamp(scale, 1, 2000),
+          };
+        },
+      });
+
+      const slug = toArtworkFileSlug(this.projectName);
+      return {
+        fileName: `${slug}.svg`,
+        svgText,
+      };
+    } finally {
+      this.syncArtworkRenderStates(false);
+    }
+  }
+
+  async exportProjectToOra(options?: {
+    width?: number;
+    height?: number;
+  }): Promise<{ fileName: string; bytes: Uint8Array; layerCount: number }> {
+    const requestedWidth =
+      options?.width !== undefined && Number.isFinite(options.width) && options.width > 0
+        ? Math.round(options.width)
+        : undefined;
+    const requestedHeight =
+      options?.height !== undefined && Number.isFinite(options.height) && options.height > 0
+        ? Math.round(options.height)
+        : undefined;
+
+    const rendererSize = new THREE.Vector2();
+    this.renderer.getSize(rendererSize);
+    const captureScale: 1 | 2 | 4 =
+      requestedWidth !== undefined && rendererSize.x > 0 && requestedWidth > rendererSize.x
+        ? 2
+        : 1;
+
+    const baseHideObjects: THREE.Object3D[] = [
+      this.guides.root,
+      this.gridHelper,
+      this.mirrorGroup,
+      this.overlaysRoot,
+      ...this.studioRoot.children.filter((c) => Boolean(c.userData?.guratNonExportGuide)),
+      ...this.canvases.getOverlayObjects(),
+      ...this.lights.getOverlayObjects(),
+    ];
+
+    this.syncArtworkRenderStates(true);
+    try {
+      const mergedDataUrl = exportCanvasToImage(this.renderer, this.scene, this.cameraRig.camera, {
+        format: 'png',
+        scale: captureScale,
+        transparentBackground: false,
+        maxWidth: requestedWidth,
+        postProcess: this.postProcessing,
+        hideObjects: baseHideObjects,
+      });
+
+      const decodedMerged = decodePngDataUrlToBytes(mergedDataUrl);
+      const mergedDims = decodedMerged ? readPngDimensions(decodedMerged) : null;
+      const docWidth =
+        mergedDims?.width ?? requestedWidth ?? Math.max(1, Math.round(rendererSize.x || 1920));
+      const docHeight =
+        mergedDims?.height ?? requestedHeight ?? Math.max(1, Math.round(rendererSize.y || 1080));
+      const mergedPngBytes =
+        decodedMerged ??
+        encodeRgbaToPngBytes(docWidth, docHeight, new Uint8Array(docWidth * docHeight * 4));
+
+      const visibleGroups = this.stage
+        .getGroups()
+        .filter((group) => this.stage.isGroupVisible(group.id));
+
+      const savedVisibility = new Map<THREE.Object3D, boolean>();
+      for (const mesh of this.strokeMeshes.values()) {
+        savedVisibility.set(mesh, mesh.visible);
+      }
+      for (const outline of this.outlineMeshes.values()) {
+        savedVisibility.set(outline, outline.visible);
+      }
+      for (const mesh of this.fillMeshes.values()) {
+        savedVisibility.set(mesh, mesh.visible);
+      }
+      for (const child of this.studioRoot.children) {
+        if (!child.userData?.guratNonExportGuide) {
+          savedVisibility.set(child, child.visible);
+        }
+      }
+
+      const oraLayers: OraExportLayer[] = [];
+      const layerHideObjects = [...baseHideObjects, this.shadowPlane];
+
+      try {
+        for (const group of visibleGroups) {
+          let groupHasArtwork = false;
+          for (const [id, mesh] of this.strokeMeshes) {
+            const stroke = this.strokes.get(id);
+            const belongs = Boolean(stroke && stroke.groupId === group.id);
+            const wasVisible = savedVisibility.get(mesh) ?? false;
+            const nextVisible = belongs && wasVisible;
+            mesh.visible = nextVisible;
+            if (nextVisible) groupHasArtwork = true;
+            const outline = this.outlineMeshes.get(id);
+            if (outline) {
+              const outlineWasVisible = savedVisibility.get(outline) ?? false;
+              outline.visible = belongs && outlineWasVisible;
+            }
+          }
+          for (const [id, mesh] of this.fillMeshes) {
+            const fill = this.fills.get(id);
+            const belongs = Boolean(fill && fill.groupId === group.id);
+            const wasVisible = savedVisibility.get(mesh) ?? false;
+            const nextVisible = belongs && wasVisible;
+            mesh.visible = nextVisible;
+            if (nextVisible) groupHasArtwork = true;
+          }
+          for (const child of this.studioRoot.children) {
+            if (child.userData?.guratNonExportGuide) continue;
+            child.visible = false;
+          }
+
+          if (!groupHasArtwork) continue;
+
+          const layerDataUrl = exportCanvasToImage(
+            this.renderer,
+            this.scene,
+            this.cameraRig.camera,
+            {
+              format: 'png',
+              scale: captureScale,
+              transparentBackground: true,
+              maxWidth: requestedWidth,
+              postProcess: this.postProcessing,
+              hideObjects: layerHideObjects,
+            },
+          );
+          const layerPngBytes = decodePngDataUrlToBytes(layerDataUrl);
+          if (layerPngBytes) {
+            oraLayers.push({
+              name: group.name,
+              pngBytes: layerPngBytes,
+              opacity: group.opacity,
+              visible: true,
+              blendMode: 'normal',
+            });
+          }
+        }
+      } finally {
+        for (const [obj, wasVisible] of savedVisibility) {
+          obj.visible = wasVisible;
+        }
+      }
+
+      if (oraLayers.length === 0) {
+        oraLayers.push({
+          name: 'Merged Sketch',
+          pngBytes: mergedPngBytes,
+          opacity: 1,
+          visible: true,
+          blendMode: 'normal',
+        });
+      }
+
+      const bytes = exportOpenRasterOra({
+        width: docWidth,
+        height: docHeight,
+        layers: oraLayers,
+        mergedPngBytes,
+      });
+      const slug = toArtworkFileSlug(this.projectName);
+      return {
+        fileName: `${slug}.ora`,
+        bytes,
+        layerCount: oraLayers.length,
+      };
     } finally {
       this.syncArtworkRenderStates(false);
     }

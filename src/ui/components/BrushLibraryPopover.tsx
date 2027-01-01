@@ -35,6 +35,12 @@ import {
 } from '../../engine/brushes/BrushPresets';
 import { brushRegistry } from '../../engine/brushes/BrushRegistry';
 import {
+  exportBrushPackToAbr,
+  exportBrushPackToKritaBundle,
+  exportBrushPackToProcreateBrushset,
+  type ExternalBrushPackExportFormat,
+} from '../../storage/BrushExporter';
+import {
   importExternalBrushFile,
   type ExternalImportResult,
 } from '../../storage/ExternalBrushImporter';
@@ -524,6 +530,8 @@ export function BrushLibraryPopover({
   const [builderFilter, setBuilderFilter] = useState<BuilderFilterId>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(PAGE_SIZE);
+  const [packExportFormat, setPackExportFormat] =
+    useState<ExternalBrushPackExportFormat>('krita-bundle');
   const [importError, setImportError] = useState<string | null>(null);
   const [pendingStandaloneImport, setPendingStandaloneImport] = useState<{
     fileName: string;
@@ -904,6 +912,48 @@ export function BrushLibraryPopover({
     }
   };
 
+  const exportableUserBrushes = userBrushes.filter((b) => b.lockedSource !== true);
+
+  const handleExportBrushPack = () => {
+    if (exportableUserBrushes.length === 0) return;
+    setImportError(null);
+    try {
+      const result =
+        packExportFormat === 'krita-bundle'
+          ? exportBrushPackToKritaBundle(exportableUserBrushes, 'Gurat Custom Brushes')
+          : packExportFormat === 'procreate-brushset'
+            ? exportBrushPackToProcreateBrushset(exportableUserBrushes, 'Gurat Custom Brushes')
+            : exportBrushPackToAbr(exportableUserBrushes, 'Gurat Custom Brushes');
+      const copy = new Uint8Array(new ArrayBuffer(result.data.byteLength));
+      copy.set(result.data);
+      const blob = new Blob([copy], { type: result.mimeType });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = result.fileName;
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      try {
+        anchor.click();
+      } finally {
+        anchor.remove();
+        setTimeout(() => {
+          try {
+            if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+              URL.revokeObjectURL(url);
+            }
+          } catch {
+            // ignore URL teardown errors
+          }
+        }, 1000);
+      }
+      const noun = exportableUserBrushes.length === 1 ? 'brush' : 'brushes';
+      showToast(`Exported ${exportableUserBrushes.length} ${noun} as ${result.fileName}`);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Failed to export brush pack.');
+    }
+  };
+
   const handleDeleteBrush = async (id: string) => {
     setImportError(null);
     try {
@@ -939,7 +989,7 @@ export function BrushLibraryPopover({
       : viewMode === 'recent'
         ? 'Brushes you select will appear here for fast switching.'
         : viewMode === 'custom'
-          ? 'Create a custom brush or import .guratbrush, .brush, .abr, .gbr, or .myb files.'
+          ? 'Create a custom brush or import .guratbrush, .kpp, .bundle, .sut, .brush, .brushset, .abr, .gbr, .myb, or .png files.'
           : 'Try switching pack or builder filter back to All.';
 
   const renderBrushCard = (preset: BrushPreset, includePackBadge: boolean) => {
@@ -1181,7 +1231,7 @@ export function BrushLibraryPopover({
             <input
               ref={importInputRef}
               type="file"
-              accept=".guratbrush,.json,.kpp,.myb,.gbr,.abr,.brush,.brushset,.sut"
+              accept=".guratbrush,.kpp,.bundle,.abr,.sut,.brush,.brushset,.gbr,.myb,.json,.png"
               aria-label="Import brush file"
               onChange={(e) => {
                 void handleImportChange(e);
@@ -1191,7 +1241,7 @@ export function BrushLibraryPopover({
             <button
               type="button"
               onClick={() => importInputRef.current?.click()}
-              title="Import .guratbrush, Krita (.kpp), Procreate (.brush/.brushset), Photoshop (.abr), GIMP (.gbr), or MyPaint (.myb)"
+              title="Import .guratbrush, Krita (.kpp/.bundle), Clip Studio (.sut/.abr), Procreate (.brush/.brushset), Photoshop (.abr), GIMP (.gbr), MyPaint (.myb), or PNG tip"
               className="studio-chip gap-1.5 whitespace-nowrap px-3 text-[11.5px]"
             >
               <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
@@ -1404,6 +1454,37 @@ export function BrushLibraryPopover({
                 );
               })}
             </div>
+            {/* Custom Brush Pack Export Row */}
+            {viewMode === 'custom' && userBrushes.length > 0 ? (
+              <div className="flex min-w-0 items-center gap-1.5 pt-0.5">
+                <select
+                  aria-label="Export brush pack format"
+                  value={packExportFormat}
+                  onChange={(e) =>
+                    setPackExportFormat(e.target.value as ExternalBrushPackExportFormat)
+                  }
+                  className="min-h-10 min-w-0 flex-1 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2.5 text-[11px] font-medium text-[var(--studio-fg)] focus-visible:outline-2 focus-visible:outline-[var(--studio-accent)]"
+                >
+                  <option value="krita-bundle">Krita (.bundle)</option>
+                  <option value="procreate-brushset">.brushset (Experimental)</option>
+                  <option value="photoshop-abr">CSP / PS / Procreate (.abr)</option>
+                </select>
+                <button
+                  type="button"
+                  disabled={exportableUserBrushes.length === 0}
+                  onClick={handleExportBrushPack}
+                  title={
+                    exportableUserBrushes.length === 0
+                      ? 'Subscriber brushes cannot be exported'
+                      : `Export ${exportableUserBrushes.length} custom brush${exportableUserBrushes.length === 1 ? '' : 'es'} as a pack`
+                  }
+                  className="studio-chip min-h-10 shrink-0 gap-1.5 whitespace-nowrap px-3 text-[11px] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                  <span>Export Pack</span>
+                </button>
+              </div>
+            ) : null}
           </div>
 
           {/* Brush list (progressively windowed in chunks of 48, grouped by Brush Type when browsing multiple packs) */}

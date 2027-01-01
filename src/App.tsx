@@ -54,6 +54,12 @@ import {
   importExternalBrushFile,
   type ExternalImportResult,
 } from './storage/ExternalBrushImporter';
+import { importPaletteFile } from './storage/PaletteInterop';
+import {
+  importOpenRasterOra,
+  importPsdDocument,
+  importSvgDocument,
+} from './storage/ArtworkInterop';
 import { ProjectStore, type ProjectSummary } from './storage/ProjectStore';
 import {
   useGuratStore,
@@ -63,7 +69,10 @@ import { ViewportCanvas } from './ui/components/ViewportCanvas';
 import { TopBar } from './ui/components/TopBar';
 import { BrushSidebar } from './ui/components/BrushSidebar';
 import { BrushLibraryPopover, type ImportBrushResult } from './ui/components/BrushLibraryPopover';
-import { ColorMaterialPopover } from './ui/components/ColorMaterialPopover';
+import {
+  ColorMaterialPopover,
+  SAVED_PALETTES_STORAGE_KEY,
+} from './ui/components/ColorMaterialPopover';
 import { CanvasesRail } from './ui/components/CanvasesRail';
 import { CanvasMeasureHud } from './ui/components/CanvasMeasureHud';
 import { BottomContextDock } from './ui/components/BottomContextDock';
@@ -1496,6 +1505,48 @@ export default function App() {
     }
   }, [engine]);
 
+  const handleExportOra = useCallback(async () => {
+    if (!engine) return;
+    setExportError(null);
+    try {
+      const result = await engine.exportProjectToOra();
+      const copy = new Uint8Array(new ArrayBuffer(result.bytes.byteLength));
+      copy.set(result.bytes);
+      const blob = new Blob([copy], { type: 'image/openraster' });
+      triggerBlobDownload(blob, result.fileName);
+      useGuratStore
+        .getState()
+        .showToast(
+          `Exported ${result.fileName} (${result.layerCount} ${result.layerCount === 1 ? 'layer' : 'layers'}) for Krita / GIMP`,
+        );
+      setExportOpen(false);
+    } catch (err) {
+      setSaveStatus('Export failed');
+      setExportError(
+        err instanceof Error ? err.message : 'Failed to export OpenRaster (.ora) file.',
+      );
+    }
+  }, [engine]);
+
+  const handleExportSvg = useCallback(() => {
+    if (!engine) return;
+    setExportError(null);
+    try {
+      const result = engine.exportProjectToSvg();
+      const blob = new Blob([result.svgText], { type: 'image/svg+xml; charset=utf-8' });
+      triggerBlobDownload(blob, result.fileName);
+      useGuratStore
+        .getState()
+        .showToast(`Exported ${result.fileName} vector paths for Clip Studio / Krita / Illustrator`);
+      setExportOpen(false);
+    } catch (err) {
+      setSaveStatus('Export failed');
+      setExportError(
+        err instanceof Error ? err.message : 'Failed to export Vector SVG (.svg) file.',
+      );
+    }
+  }, [engine]);
+
   const handleExportVideo = useCallback(
     async (opts: {
       mode: VideoExportMode | 'flythrough';
@@ -2022,6 +2073,149 @@ export default function App() {
     [engine, handleSaveGuideTemplate, refreshGuideTemplates, setGuideTemplates],
   );
 
+  const handleUniversalAssetImport = useCallback(
+    async (file: File): Promise<boolean> => {
+      const lowerName = file.name.trim().toLowerCase();
+
+      // 1. Brushes (Krita .kpp/.bundle, Clip Studio .sut/.abr, Procreate .brush/.brushset, GIMP .gbr, MyPaint .myb, .guratbrush)
+      if (
+        lowerName.endsWith('.guratbrush') ||
+        lowerName.endsWith('.kpp') ||
+        lowerName.endsWith('.bundle') ||
+        lowerName.endsWith('.abr') ||
+        lowerName.endsWith('.sut') ||
+        lowerName.endsWith('.brush') ||
+        lowerName.endsWith('.brushset') ||
+        lowerName.endsWith('.gbr') ||
+        lowerName.endsWith('.myb')
+      ) {
+        const res = await handleImportCustomBrushFile(file);
+        if (!res.ok) {
+          useGuratStore.getState().showToast(res.error);
+          return false;
+        }
+        return true;
+      }
+
+      // 2. Color Palettes (Krita/GIMP .gpl, Procreate .swatches, CSP/Photoshop .aco, Adobe .ase, .hex)
+      if (
+        lowerName.endsWith('.gpl') ||
+        lowerName.endsWith('.swatches') ||
+        lowerName.endsWith('.aco') ||
+        lowerName.endsWith('.ase') ||
+        lowerName.endsWith('.hex')
+      ) {
+        const res = await importPaletteFile(file);
+        if (!res.ok) {
+          useGuratStore.getState().showToast(res.error);
+          return false;
+        }
+        try {
+          const existingRaw = localStorage.getItem(SAVED_PALETTES_STORAGE_KEY);
+          const existing: string[] = existingRaw ? (JSON.parse(existingRaw) as string[]) : [];
+          const seen = new Set(
+            Array.isArray(existing)
+              ? existing.filter((c): c is string => typeof c === 'string').map((c) => c.toLowerCase())
+              : [],
+          );
+          const merged = Array.from(seen);
+          let added = 0;
+          for (const hex of res.colors) {
+            if (merged.length >= 64) break;
+            if (!seen.has(hex)) {
+              seen.add(hex);
+              merged.push(hex);
+              added += 1;
+            }
+          }
+          localStorage.setItem(SAVED_PALETTES_STORAGE_KEY, JSON.stringify(merged));
+          window.dispatchEvent(new Event('gurat:palettes-updated'));
+          setOpenPopover('color');
+          useGuratStore
+            .getState()
+            .showToast(
+              `Imported ${added} ${added === 1 ? 'color' : 'colors'} from "${res.paletteName}" (${res.colors.length} in file)`,
+            );
+          return true;
+        } catch {
+          useGuratStore.getState().showToast('Failed to save imported color palette.');
+          return false;
+        }
+      }
+
+      // 3. Layered Artwork: OpenRaster (.ora from Krita/GIMP/MyPaint) & Photoshop/CSP/Procreate (.psd)
+      if (lowerName.endsWith('.ora') || lowerName.endsWith('.psd')) {
+        if (!engine) return false;
+        try {
+          const buffer = await file.arrayBuffer();
+          const parsed = lowerName.endsWith('.ora')
+            ? await importOpenRasterOra(file.name, buffer)
+            : await importPsdDocument(file.name, buffer);
+          if (!parsed.ok) {
+            useGuratStore.getState().showToast(parsed.error);
+            return false;
+          }
+          const count = await engine.importLayeredArtwork(parsed);
+          const warnNote = parsed.warnings.length > 0 ? ` (${parsed.warnings[0]})` : '';
+          useGuratStore
+            .getState()
+            .showToast(
+              `Imported ${count} ${count === 1 ? 'layer' : 'layers'} from ${parsed.documentName}${warnNote}`,
+            );
+          return count > 0;
+        } catch (err) {
+          useGuratStore
+            .getState()
+            .showToast(err instanceof Error ? err.message : 'Failed to import layered artwork.');
+          return false;
+        }
+      }
+
+      // 4. Vector Lineart (.svg from Clip Studio, Krita, Illustrator, Figma, Inkscape)
+      if (lowerName.endsWith('.svg')) {
+        if (!engine) return false;
+        try {
+          const svgText = await file.text();
+          const parsed = importSvgDocument(svgText);
+          if (!parsed.ok) {
+            useGuratStore.getState().showToast(parsed.error);
+            return false;
+          }
+          const count = engine.importSvgPolylines(parsed.polylines, file.name);
+          useGuratStore
+            .getState()
+            .showToast(
+              `Imported ${count} editable 3D vector ${count === 1 ? 'stroke' : 'strokes'} from ${file.name}`,
+            );
+          return count > 0;
+        } catch (err) {
+          useGuratStore
+            .getState()
+            .showToast(err instanceof Error ? err.message : 'Failed to import SVG vector file.');
+          return false;
+        }
+      }
+
+      // 5. Fallback to 3D models, guide templates, and reference images
+      return handleImportGuideOrModelFile(file, false);
+    },
+    [engine, handleImportCustomBrushFile, handleImportGuideOrModelFile, setOpenPopover],
+  );
+
+  const handleOpenExternalAssetPicker = useCallback(() => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept =
+      '.kpp,.bundle,.abr,.sut,.brush,.brushset,.gbr,.myb,.guratbrush,.gpl,.swatches,.aco,.ase,.hex,.ora,.psd,.svg,.glb,.gltf,.obj,.stl,.guratguide,.png,.jpg,.jpeg,.webp';
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (file) {
+        void handleUniversalAssetImport(file);
+      }
+    };
+    input.click();
+  }, [handleUniversalAssetImport]);
+
   const handleApplyAiGuide = useCallback(
     async (mesh: LoadedReferenceMesh, saveAsTemplate: boolean) => {
       if (!engine) return;
@@ -2417,7 +2611,7 @@ export default function App() {
         e.preventDefault();
         const file = files[0];
         if (file) {
-          void handleImportGuideOrModelFile(file, false);
+          void handleUniversalAssetImport(file);
         }
       }}
     >
@@ -2437,12 +2631,12 @@ export default function App() {
           aria-live="polite"
           className="pointer-events-none fixed inset-4 z-50 flex items-center justify-center rounded-[28px] border-2 border-dashed border-[var(--studio-accent)] bg-[var(--studio-surface-elevated)]/80 backdrop-blur-xs"
         >
-          <div className="flex flex-col items-center gap-1 text-center">
+          <div className="flex flex-col items-center gap-1 px-4 text-center">
             <span className="text-[15px] font-semibold tracking-tight">
-              Drop 3D Model, Guide Template, or Reference Image
+              Drop Brushes, Palettes, Layered Artwork, SVG, or 3D Models
             </span>
             <span className="text-[12px] text-[var(--studio-fg-muted)]">
-              .glb, .gltf, .obj, .stl automatically become a blue 3D drawing guide
+              Krita (.kpp/.bundle/.ora/.gpl), CSP (.sut/.abr/.psd/.aco), Procreate (.brush/.brushset/.swatches), .svg, .glb/.obj/.stl
             </span>
           </div>
         </div>
@@ -2459,6 +2653,7 @@ export default function App() {
         onQuickSave={() => {
           void handleQuickSave();
         }}
+        onImportExternalAsset={handleOpenExternalAssetPicker}
         saveStatus={saveStatus}
         onToggleVoiceMute={handleToggleSelfMute}
       />
@@ -2609,6 +2804,10 @@ export default function App() {
               void handleExportGLB();
             }}
             onExportOBJ={handleExportOBJ}
+            onExportOra={() => {
+              void handleExportOra();
+            }}
+            onExportSvg={handleExportSvg}
             onExportVideo={(opts) => {
               void handleExportVideo(opts);
             }}

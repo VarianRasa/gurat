@@ -49,6 +49,7 @@ export interface TopBarProps {
   onOpenGallery(): void;
   onOpenExport(): void;
   onQuickSave(): void;
+  onImportExternalAsset?: () => void;
   saveStatus?: string;
   onToggleVoiceMute?: () => void;
 }
@@ -76,6 +77,7 @@ export function TopBar({
   onOpenGallery,
   onOpenExport,
   onQuickSave,
+  onImportExternalAsset,
   saveStatus,
   onToggleVoiceMute,
 }: TopBarProps) {
@@ -280,6 +282,20 @@ export function TopBar({
                     Ctrl+S
                   </kbd>
                 </button>
+                {onImportExternalAsset ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenPopover('none');
+                      onImportExternalAsset();
+                    }}
+                    className="studio-chip w-full justify-start gap-2.5 px-3"
+                  >
+                    <UploadCloud className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                    <span>Import Krita / CSP / Procreate / PSD / SVG</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   role="menuitem"
@@ -290,7 +306,7 @@ export function TopBar({
                   className="studio-chip w-full justify-start gap-2.5 px-3"
                 >
                   <Download className="h-4 w-4 shrink-0" strokeWidth={1.7} />
-                  <span>Export PNG / WebM / GLB / OBJ</span>
+                  <span>Export PNG / Video / 3D / ORA / SVG</span>
                 </button>
 
                 <div className="studio-divider-x my-0.5" aria-hidden="true" />
