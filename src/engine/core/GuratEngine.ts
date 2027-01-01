@@ -837,6 +837,7 @@ export class GuratEngine {
   private readonly transformControlsHelper: THREE.Object3D;
 
   private projectId = 'default';
+  private comic?: GuratProject['comic'];
   private projectName = 'Untitled Sketch';
   private brushId = DEFAULT_BRUSH_ID;
   private brushDimensionMode: BrushDimensionMode = getBrushNativeDimension(
@@ -8082,6 +8083,12 @@ export class GuratEngine {
     return this.captureThumbnailWithWidth(THUMBNAIL_MAX_WIDTH);
   }
 
+  setComicDocument(book: NonNullable<GuratProject['comic']>): void {
+    if (this.guardViewerMode()) return;
+    this.comic = book;
+    this.events.emit('mutated', undefined);
+  }
+
   serializeProject(): GuratProject {
     return this.getExportableProject();
   }
@@ -8105,7 +8112,8 @@ export class GuratEngine {
     }
 
     const project: GuratProject = {
-      schemaVersion: 3,
+      schemaVersion: this.comic ? 5 : 3,
+      ...(this.comic && {comic:this.comic}),
       app: 'gurat',
       id: this.projectId,
       name: this.projectName,
@@ -8294,6 +8302,7 @@ export class GuratEngine {
       brushRegistry.setProjectBrushes(project.customBrushes ?? []);
 
       this.projectId = project.id;
+      this.comic = project.comic;
       this.projectName = project.name;
       this.timeline?.hydrate(project.animation);
       this.stage.hydrate({

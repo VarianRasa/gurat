@@ -15,6 +15,7 @@ it('composes panels and lettering on a local page, undoes removal, and opens a s
       bookmarks: [],
     }),
     serializeProject: () => ({ camera }),
+    setComicDocument: vi.fn(),
     pauseAnimation: vi.fn(),
     pauseBookmarks: vi.fn(),
     followRemoteCamera: vi.fn(),

@@ -1,4 +1,5 @@
 import { validatePaintRecord } from '../engine/pixel/PixelBrush';
+import { archiveComic, unpackComic } from './ComicArchive';
 import {
   createDefaultMaterial,
   createDefaultProject,
@@ -520,7 +521,8 @@ export function serializeGuratProject(project: GuratProject): string {
   const defaults = createDefaultProject(project.id, project.name);
   const useV4 = hasV4StudioFields(project);
   const compact: GuratProject = {
-    schemaVersion: useV4 ? 4 : 3,
+    schemaVersion: project.comic || project.strokes.some(s=>s.pixelPaint || s.points[0]?.vectorAnchor) ? 5 : useV4 ? 4 : 3,
+    ...(project.comic && {comic:archiveComic(project.comic)}),
     app: 'gurat',
     id: project.id,
     name: project.name,
@@ -1472,8 +1474,10 @@ function parseStroke(raw: unknown, index: number, defaultGroupId: string): Strok
     });
   }
 
+  const pixelPaint = validatePaintRecord(raw.pixelPaint);
+  if (raw.pixelPaint !== undefined && !pixelPaint) return `Invalid pixel paint on stroke ${index}.`;
   const stroke: StrokeData = {
-    ...(raw.pixelPaint ? { pixelPaint: validatePaintRecord(raw.pixelPaint) } : {}),
+    ...(pixelPaint && { pixelPaint }),
     id: raw.id,
     groupId: isNonEmptyString(raw.groupId) ? raw.groupId : defaultGroupId,
     guideId: typeof raw.guideId === 'string' ? raw.guideId : null,
@@ -1529,11 +1533,12 @@ export function deserializeGuratProject(json: string): DeserializeResult {
     parsed.schemaVersion !== 1 &&
     parsed.schemaVersion !== 2 &&
     parsed.schemaVersion !== 3 &&
-    parsed.schemaVersion !== 4
+    parsed.schemaVersion !== 4 &&
+    parsed.schemaVersion !== 5
   ) {
     return {
       ok: false,
-      error: `Unsupported schemaVersion: ${String(parsed.schemaVersion)}. Expected 1, 2, 3, or 4.`,
+      error: `Unsupported schemaVersion: ${String(parsed.schemaVersion)}. Expected 1 through 5.`,
     };
   }
   if (!isNonEmptyString(parsed.id)) {
@@ -1953,8 +1958,14 @@ export function deserializeGuratProject(json: string): DeserializeResult {
     }
   }
 
+  let comic: GuratProject['comic'];
+  if (parsed.comic !== undefined) {
+    try { comic = unpackComic(parsed.comic); }
+    catch { return {ok:false,error:'Invalid comic pages or missing image assets.'}; }
+  }
   const project: GuratProject = {
-    schemaVersion: parsed.schemaVersion === 4 ? 4 : 3,
+    ...(comic && {comic}),
+    schemaVersion: parsed.schemaVersion === 5 ? 5 : parsed.schemaVersion === 4 ? 4 : 3,
     app: 'gurat',
     id: parsed.id,
     name:

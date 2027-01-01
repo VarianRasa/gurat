@@ -120,7 +120,8 @@ export function ComicStudio({ engine, onClose }: { engine: GuratEngine; onClose:
     engine.pauseAnimation();
     engine.pauseBookmarks();
     let closed = false;
-    comicStore(id)
+    const embedded = engine.serializeProject().comic;
+    (embedded ? Promise.resolve(embedded) : comicStore(id))
       .then((data) => {
         if (closed) return;
         setIndex((n) => Math.min(n, data.pages.length - 1));
@@ -225,6 +226,7 @@ export function ComicStudio({ engine, onClose }: { engine: GuratEngine; onClose:
   function commit(next: ComicDocument, remember = true) {
     if (locked || engine.getSnapshot().readOnlyViewerMode) return;
     if (remember) undo.current = [...undo.current.slice(-19), book];
+    engine.setComicDocument(next);
     setBook(next);
     statusTo('Saving');
     report('');

@@ -741,7 +741,8 @@ export type ThemeMode = 'light' | 'dark';
 export type DefaultPlaneMode = 'ground' | 'view' | 'xy' | 'yz';
 
 export interface GuratProject {
-  schemaVersion: 1 | 2 | 3 | 4;
+  schemaVersion: 1 | 2 | 3 | 4 | 5;
+  comic?: import('../comic/ComicDocument').ComicDocument;
   app: 'gurat';
   id: string;
   name: string;

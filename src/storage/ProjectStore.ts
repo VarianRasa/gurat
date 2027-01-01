@@ -591,7 +591,7 @@ export class ProjectStore {
       app: 'gurat-backup',
       backupVersion: 1,
       exportedAt: Date.now(),
-      project: parsed.project,
+      project: JSON.parse(record.serializedProject) as GuratProject,
       thumbnailDataUrl: record.thumbnailDataUrl ?? null,
       privateWorkspace,
       assetManifest: {
