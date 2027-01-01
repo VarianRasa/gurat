@@ -1,8 +1,8 @@
 import { StudioController, type StudioId } from './StudioController';
 import { PenDraft } from '../vector/PenDraft';
 import { pencilPath, recoverPath, samplePath, type VectorNode } from '../vector/VectorPath';
-import { PixelBrush } from '../pixel/PixelBrush';
-import { editNode, splitPath, type NodeAction } from '../vector/PathOperations';
+import { PixelBrush, splitPaint, validatePaintRecord } from '../pixel/PixelBrush';
+import { editNode, splitPath, midpointDistance, splitCoordinates, type NodeAction } from '../vector/PathOperations';
 import type { PixelTool } from '../pixel/PixelTools';
 import * as THREE from 'three';
 import {
@@ -1665,6 +1665,7 @@ export class GuratEngine {
 
   applyRemoteStrokeUpsert(stroke: StrokeData): void {
     if (this.disposed || !stroke || typeof stroke.id !== 'string') return;
+    if (stroke.pixelPaint !== undefined && !validatePaintRecord(stroke.pixelPaint)) return;
     this.isApplyingRemoteOp = true;
     try {
       if (this.remoteLiveStrokeMeshes) {
@@ -3352,7 +3353,7 @@ export class GuratEngine {
     return true;
   }
 
-  editVectorNode(action: NodeAction): void {
+  editVectorNode(action: NodeAction): { image: string; apply: () => void } | undefined {
     const id = this.editingCurveStrokeId;
     if (!id || this.guardViewerMode() || !this.isStrokeCurveEditable(id) || this.curveDragState) return;
     const stroke = this.strokes.get(id);
@@ -3360,10 +3361,6 @@ export class GuratEngine {
     const path = recoverPath(stroke.points);
     if (!path) {
       this.emitToast('Choose a Vector Pen or Pencil path.');
-      return;
-    }
-    if (stroke.pixelPaint && (action === 'knife' || action === 'insert')) {
-      this.emitToast('This path has surface paint. Splitting it could move the paint.');
       return;
     }
     const i = Math.min(this.vectorNodeIndex, path.nodes.length - 1);
@@ -3374,7 +3371,7 @@ export class GuratEngine {
     const after = parts.map((part, n) => ({
       ...cloneStroke(stroke), id: n ? crypto.randomUUID() : id, points: samplePath(part),
     }));
-    this.history.execute({
+    const command = {
       label: 'Vector ' + action,
       execute: () => {
         this.replaceStrokeInternal(after[0]);
@@ -3384,12 +3381,55 @@ export class GuratEngine {
         if (after[1]) this.removeStrokeInternal(after[1].id);
         this.replaceStrokeInternal(before);
       },
-    });
-    this.vectorNodeIndex = action === 'insert' ? segment + 1 : Math.min(i, parts[0].nodes.length - 1);
-    this.updateSelectionOverlay();
-    this.updateCurveHandlesOverlay();
-    this.emitSnapshot();
-    this.events.emit('mutated', undefined);
+    };
+    let expected = stroke;
+    const apply = () => {
+      if (this.disposed || this.guardViewerMode()) return;
+      if (this.strokes.get(id) !== expected || !this.isStrokeCurveEditable(id)) {
+        this.emitToast('The path changed. Preview the edit again.');
+        return;
+      }
+      this.history.execute(command);
+      this.vectorNodeIndex = action === 'insert' ? segment + 1 : Math.min(i, parts[0].nodes.length - 1);
+      this.updateSelectionOverlay();
+      this.updateCurveHandlesOverlay();
+      this.emitSnapshot();
+      this.events.emit('mutated', undefined);
+    };
+    if (stroke.pixelPaint && (action === 'knife' || action === 'insert')) {
+      const mesh = this.strokeMeshes.get(id);
+      const paint = mesh && this.pixelBrush.record(mesh);
+      if (!paint?.layout) {
+        this.emitToast('No surface coordinates are available for this brush.');
+        return;
+      }
+      const fraction = midpointDistance(path, segment);
+      const wasRemote = this.isApplyingRemoteOp;
+      try {
+        for (const [index, part] of after.entries()) {
+          const geometry = buildStrokeGeometry(part);
+          try {
+            const side = action === 'insert' ? 'insert' : path.closed ? 'loop' : index ? 'right' : 'left';
+            const map = splitCoordinates(paint.layout.anchors.length - 1, segment, fraction, side);
+            part.pixelPaint = splitPaint(paint, geometry, map);
+          } finally { geometry.dispose(); }
+        }
+        // Capture the proposed result synchronously without history, autosave or relay.
+        this.isApplyingRemoteOp = true;
+        try {
+          command.execute();
+          const image = this.exportImage({format:'png',scale:1,transparentBackground:false,maxWidth:1200});
+          return {image,apply};
+        } finally {
+          command.undo();
+          expected = this.strokes.get(id)!;
+        }
+      } catch {
+        this.emitToast('Could not preview the surface paint. The path was kept intact.');
+        return;
+      } finally { this.isApplyingRemoteOp = wasRemote; }
+    }
+    apply();
   }
 
   setCurveEditMode(enabled: boolean): void {
@@ -8564,6 +8604,9 @@ export class GuratEngine {
       const before = stroke.pixelPaint;
       const after = this.pixelBrush.record(mesh);
       stroke.pixelPaint = after;
+      if (!this.isApplyingRemoteOp && !this.isHydratingProject) {
+        this.events.emit('collabStrokeUpsert', cloneStroke(stroke));
+      }
       return [{ id, before, after }];
     });
     if (!edits.length) return;

@@ -1,9 +1,38 @@
 import * as THREE from 'three';
+import { transferRows, validLayout, type PaintLayout } from './PaintLayout';
 import { applyTool, clamp, type PaintSample, type PixelTool } from './PixelTools';
 
 export interface PaintRecord {
+  layout?: PaintLayout;
   count: number;
   samples: [number, number, number, number, number][];
+}
+
+export function splitPaint(
+  record: PaintRecord,
+  geometry: THREE.BufferGeometry,
+  coordinate: (u: number) => number,
+): PaintRecord | undefined {
+  const layout = geometry.userData.paintLayout;
+  const count = geometry.getAttribute('position').count;
+  if (!record.layout || !validLayout(layout, count)) throw Error('Missing paint anchors');
+  const source = new Map(record.samples.map((row) => [row[0], row]));
+  const samples: PaintRecord['samples'] = [];
+  if (
+    !transferRows(
+      record.layout,
+      layout,
+      record.count,
+      count,
+      (src, dst) => {
+        const row = source.get(src);
+        if (row) samples.push([dst, row[1], row[2], row[3], row[4]]);
+      },
+      coordinate,
+    )
+  )
+    throw Error('Incompatible brush sections');
+  return samples.length ? { count, layout, samples } : undefined;
 }
 
 export function validatePaintRecord(value: unknown): PaintRecord | undefined {
@@ -17,6 +46,7 @@ export function validatePaintRecord(value: unknown): PaintRecord | undefined {
     doc.samples.length > doc.count
   )
     return;
+  if (doc.layout !== undefined && !validLayout(doc.layout, doc.count)) return;
   let last = -1;
   for (const row of doc.samples) {
     if (
@@ -148,7 +178,9 @@ export class PixelBrush {
   record(mesh: THREE.Mesh): PaintRecord | undefined {
     const s = this.state(mesh);
     if (!s.samples.size) return;
+    const layout = s.geometry.userData.paintLayout;
     return {
+      ...(layout && { layout }),
       count: s.geometry.getAttribute('position').count,
       samples: [...s.samples].sort(([i], [j]) => i - j).map(([i, p]) => [i, ...p.color, p.alpha]),
     };
@@ -164,6 +196,17 @@ export class PixelBrush {
     attach(mesh);
     for (const i of s.samples.keys()) write(s, i);
     const count = mesh.geometry.getAttribute('position').count;
+    const layout = mesh.geometry.userData.paintLayout;
+    if (record?.layout && layout && validLayout(layout, count)) {
+      const samples = new Map(record.samples.map((row) => [row[0], row]));
+      if (
+        transferRows(record.layout, layout, record.count, count, (src, dest) => {
+          const row = samples.get(src);
+          if (row) write(s, dest, { color: [row[1], row[2], row[3]], alpha: row[4] });
+        })
+      )
+        return;
+    }
     if (record && count > 0)
       for (const [i, r, g, b, alpha] of record.samples) {
         const index = Math.round((i * (count - 1)) / Math.max(1, record.count - 1));

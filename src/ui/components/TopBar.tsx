@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import type { NodeAction } from '../../engine/vector/PathOperations';
 import {
   Aperture,
   Spline,
@@ -89,6 +90,11 @@ export function TopBar({
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
   const studio = snapshot.activeStudio ?? 'draw';
+  const [paintPreview, setPaintPreview] = useState<{image:string;apply:()=>void}>();
+  const paintDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (paintPreview) paintDialog.current?.showModal();
+  }, [paintPreview]);
   const pixel = snapshot.pixelTool ?? 'smudge';
   const openPopover = useGuratStore((s) => s.openPopover);
   const stageOpen = useGuratStore((s) => s.stageOpen);
@@ -627,7 +633,7 @@ export function TopBar({
                 <>
                 {snapshot.editingCurveStrokeId && (
                   <select className="studio-chip min-h-10 max-w-24" aria-label="Node actions" value=""
-                    onChange={e => engine?.editVectorNode(e.target.value as import('../../engine/vector/PathOperations').NodeAction)}>
+                    onChange={e => setPaintPreview(engine?.editVectorNode(e.target.value as NodeAction))}>
                     <option value="" disabled>Node {(snapshot.vectorNodeIndex ?? 0) + 1}</option>
                     <option value="smooth">Smooth</option>
                     <option value="corner">Corner</option>
@@ -636,6 +642,22 @@ export function TopBar({
                     <option value="insert">Insert midpoint</option>
                     <option value="knife">Cut at midpoint</option>
                   </select>
+                )}
+                {paintPreview && (
+                  <dialog ref={paintDialog} aria-label="Surface paint preview"
+                    onClose={() => setPaintPreview(undefined)}
+                    onKeyDown={e => e.stopPropagation()}
+                    className="m-auto w-[min(92vw,720px)] rounded-xl bg-[var(--studio-canvas)] p-4 text-[var(--studio-fg)] backdrop:bg-black/40">
+                    <h2 className="mb-3 font-medium">Preview surface paint</h2>
+                    <img className="max-h-[60vh] w-full object-contain" src={paintPreview.image} alt="Paint mapped onto the edited curve" />
+                    <form method="dialog" className="mt-3 flex justify-end gap-2">
+                      <button className="studio-chip min-h-10 px-4">Cancel</button>
+                      <button type="button" className="studio-chip studio-chip-active min-h-10 px-4"
+                        onClick={() => { paintDialog.current?.close(); setPaintPreview(undefined); paintPreview.apply(); }}>
+                        Apply
+                      </button>
+                    </form>
+                  </dialog>
                 )}
                 <button type="button" aria-label="Edit nodes" title="Edit nodes (A)"
                   aria-pressed={!!snapshot.editingCurveStrokeId}

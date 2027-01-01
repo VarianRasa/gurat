@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {traceRows, type PaintLayout} from '../pixel/PaintLayout';
 import type { HullStyle, MoldingProfile, StrokeData, StrokePoint } from '../core/types';
 import { getBrushPreset, type BrushPreset, type TubeProfile } from './BrushPresets';
 import { resolveBrushPresetForDimension } from './BrushDimension';
@@ -2736,6 +2737,7 @@ function populateSink(
   stroke: StrokeData,
   preset?: BrushPreset,
   isPreview = false,
+  layout?: PaintLayout,
 ): boolean {
   if (stroke.points.length === 0) {
     return false;
@@ -2775,6 +2777,14 @@ function populateSink(
 
   const guideNormals = resolveGuideNormals(resampled, frames);
   const colorSampler = createColorSampler(stroke, resolvedPreset);
+  if (layout) {
+    const trace = traceRows(stroke.points,layout);
+    const sample = colorSampler.sample;
+    colorSampler.sample = (t, seed) => {
+      trace(sink.vertexCount,t);
+      return sample(t,seed);
+    };
+  }
   const closed = isClosedStrokeLoop(resampled);
 
   switch (resolvedPreset.builder) {
@@ -2900,7 +2910,8 @@ export function buildStrokeGeometry(
   preset?: BrushPreset,
 ): THREE.BufferGeometry {
   const sink = new GrowableGeometrySink(256, 768);
-  const hasColorDynamics = populateSink(sink, stroke, preset);
+  const layout: PaintLayout | undefined = stroke.points[0]?.vectorAnchor ? {anchors:[], rows:[]} : undefined;
+  const hasColorDynamics = populateSink(sink, stroke, preset, false, layout);
 
   const vCount = sink.vertexCount;
   const iCount = sink.indexCount;
@@ -2923,6 +2934,7 @@ export function buildStrokeGeometry(
   geometry.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.userData.guratHasPointColor = hasColorDynamics;
+  if (layout?.rows.length && layout.rows.at(-1)![0] < vCount) geometry.userData.paintLayout = layout;
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
 
