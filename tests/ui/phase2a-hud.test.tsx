@@ -359,7 +359,8 @@ describe('Phase 2A Studio HUD components', () => {
     expect(engine.setGroupOpacity).toHaveBeenCalledTimes(1);
     expect(engine.setGroupOpacity).toHaveBeenCalledWith('group-1', 0.5);
 
-    fireEvent.click(screen.getByRole('button', { name: /ref group 1/i }));
+    fireEvent.click(screen.getByRole('button', { name: /options for group 1/i }));
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: /ref group 1/i }));
     expect(engine.toggleGroupReference).toHaveBeenCalledWith('group-1');
 
     // Back (Environment & Lighting) tab: SunTrackball + rendering toggles

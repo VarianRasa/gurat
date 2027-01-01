@@ -390,8 +390,9 @@ describe('Paket 3B: TimelineBar, Group Modifiers & Animation Export UI', () => {
 
     render(<StageDrawer />);
 
-    // Expand FX panel for Group 1
-    fireEvent.click(screen.getByRole('button', { name: 'Modifiers for Group 1' }));
+    // Expand FX panel for Group 1 via the three-dots menu
+    fireEvent.click(screen.getByRole('button', { name: 'Options for Group 1' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Modifiers for Group 1' }));
     const panel = screen.getByRole('region', { name: 'Modifiers panel for Group 1' });
 
     // Sliders disabled while modifier toggles are off
