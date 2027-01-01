@@ -11383,6 +11383,10 @@ export class GuratEngine {
     _euler.set(mirror.rotation[0], mirror.rotation[1], mirror.rotation[2], 'XYZ');
     _eulerQuat.setFromEuler(_euler);
     this.mirrorGroup.quaternion.copy(_eulerQuat).multiply(_baseQuat);
+    const axisHex =
+      mirror.axis === 'y' ? 0x10b981 : mirror.axis === 'z' ? 0xf59e0b : 0x3b82f6;
+    this.mirrorFillMat.color.setHex(axisHex);
+    this.mirrorBorderMat.color.setHex(axisHex);
   }
 
   private clearRadialOverlayGeometry(): void {

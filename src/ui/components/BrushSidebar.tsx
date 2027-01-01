@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BookmarkPlus,
   Box,
@@ -12,7 +13,9 @@ import {
   Focus,
   Lasso,
   Lock,
+  MoreHorizontal,
   Move,
+  RotateCcw,
   Sparkles,
   Spline,
   Square,
@@ -54,6 +57,17 @@ function ratioToSize(ratio: number): number {
   const clamped = Math.max(0, Math.min(1, ratio));
   return MIN_SIZE * Math.exp(clamped * LOG_RATIO);
 }
+
+const MIRROR_AXES: Array<{
+  id: 'x' | 'y' | 'z';
+  label: string;
+  detail: string;
+  dotColor: string;
+}> = [
+  { id: 'x', label: 'X Axis', detail: 'Left / Right', dotColor: '#3b82f6' },
+  { id: 'y', label: 'Y Axis', detail: 'Top / Bottom', dotColor: '#10b981' },
+  { id: 'z', label: 'Z Axis', detail: 'Front / Back', dotColor: '#f59e0b' },
+];
 
 const DRAWING_PLANES: Array<{
   id: DefaultPlaneMode;
@@ -310,7 +324,17 @@ export function BrushSidebar({
   const idPrefix = useId();
   const railRef = useRef<HTMLElement | null>(null);
   const popoverRef = useRef<HTMLElement | null>(null);
+  const mirrorPopoverRef = useRef<HTMLElement | null>(null);
+  const guideMenuRef = useRef<HTMLDivElement | null>(null);
+  const guideMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const engineRef = useRef(engine);
+
+  const [openGuideMenu, setOpenGuideMenu] = useState<{
+    guideId: string;
+    top: number;
+    left: number;
+    openUpward: boolean;
+  } | null>(null);
 
   const [draftTension, setDraftTension] = useState<{ id: string; value: number } | null>(null);
   const pendingTensionRef = useRef<{ id: string; value: number } | null>(null);
@@ -346,10 +370,64 @@ export function BrushSidebar({
   }, []);
 
   useEffect(() => {
-    if (openPopover !== 'plane-guides') return;
+    if (openPopover !== 'plane-guides') {
+      setOpenGuideMenu(null);
+    }
+  }, [openPopover]);
+
+  useEffect(() => {
+    if (!openGuideMenu) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpenGuideMenu(null);
+        guideMenuTriggerRef.current?.focus();
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (guideMenuRef.current?.contains(target)) return;
+      if (guideMenuTriggerRef.current?.contains(target)) return;
+      setOpenGuideMenu(null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+    };
+  }, [openGuideMenu]);
+
+  const toggleGuideMenu = (guideId: string, triggerEl: HTMLButtonElement) => {
+    if (openGuideMenu?.guideId === guideId) {
+      setOpenGuideMenu(null);
+      return;
+    }
+    guideMenuTriggerRef.current = triggerEl;
+    const rect = triggerEl.getBoundingClientRect();
+    const menuWidth = 204;
+    const estimatedHeight = 240;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
+    const openUpward = rect.bottom + estimatedHeight > vh - 12 && rect.top > 180;
+    const left = Math.max(8, Math.min(vw - menuWidth - 8, rect.right - menuWidth));
+    const top = openUpward
+      ? Math.max(8, rect.top - 6)
+      : Math.min(vh - 16, rect.bottom + 6);
+    setOpenGuideMenu({ guideId, top, left, openUpward });
+  };
+
+  useEffect(() => {
+    if (openPopover !== 'plane-guides' && openPopover !== 'mirror') return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
-      if (railRef.current?.contains(target) || popoverRef.current?.contains(target)) {
+      if (
+        railRef.current?.contains(target) ||
+        popoverRef.current?.contains(target) ||
+        mirrorPopoverRef.current?.contains(target) ||
+        guideMenuRef.current?.contains(target)
+      ) {
         return;
       }
       setOpenPopover('none');
@@ -386,7 +464,7 @@ export function BrushSidebar({
     snapshot.selectedLightId !== null ||
     snapshot.activeTool === 'liquify';
 
-  const handleToggleRailPopover = (target: 'brush' | 'color' | 'plane-guides') => {
+  const handleToggleRailPopover = (target: 'brush' | 'color' | 'mirror' | 'plane-guides') => {
     if (openPopover !== target && canvasesRailOpen) {
       setCanvasesRailOpen(false);
     }
@@ -396,7 +474,10 @@ export function BrushSidebar({
   const handleToggleCanvases = () => {
     if (
       !canvasesRailOpen &&
-      (openPopover === 'brush' || openPopover === 'color' || openPopover === 'plane-guides')
+      (openPopover === 'brush' ||
+        openPopover === 'color' ||
+        openPopover === 'mirror' ||
+        openPopover === 'plane-guides')
     ) {
       setOpenPopover('none');
     }
@@ -623,13 +704,26 @@ export function BrushSidebar({
           ) : (
             <button
               type="button"
-              onClick={() => engine?.setMirror({ enabled: !snapshot.mirror.enabled })}
+              onClick={() => {
+                if (!snapshot.mirror.enabled && openPopover !== 'mirror') {
+                  engine?.setMirror({ enabled: true });
+                }
+                handleToggleRailPopover('mirror');
+              }}
               aria-label="Mirror"
               aria-pressed={snapshot.mirror.enabled}
-              title={`Live Mirror (M): ${snapshot.mirror.enabled ? snapshot.mirror.axis.toUpperCase() : 'Off'}`}
-              className={`studio-btn shrink-0 ${snapshot.mirror.enabled ? 'studio-btn-active' : ''}`}
+              aria-expanded={openPopover === 'mirror'}
+              title={`Live Mirror (M): ${snapshot.mirror.enabled ? `${snapshot.mirror.axis.toUpperCase()} axis` : 'Off'} - Click to configure X / Y / Z axis`}
+              className={`studio-btn relative shrink-0 flex-col gap-0.5 py-1 ${
+                snapshot.mirror.enabled || openPopover === 'mirror' ? 'studio-btn-active' : ''
+              }`}
             >
-              <FlipHorizontal2 className="h-4 w-4" strokeWidth={1.7} />
+              <FlipHorizontal2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              {snapshot.mirror.enabled ? (
+                <span className="text-[8.5px] font-bold uppercase leading-none tracking-tight">
+                  {snapshot.mirror.axis}
+                </span>
+              ) : null}
             </button>
           )}
 
@@ -686,11 +780,162 @@ export function BrushSidebar({
         </div>
       </aside>
 
+      {/* Anchored Live Mirror Axis & Position popover beside rail */}
+      {openPopover === 'mirror' ? (
+        <section
+          ref={mirrorPopoverRef}
+          aria-label="Live Mirror settings"
+          className={`studio-popover fixed top-[calc(var(--gurat-topbar-h,124px)+8px)] z-30 flex w-[264px] max-w-[calc(100vw-88px)] flex-col gap-3 rounded-[22px] p-3.5 md:[@media(min-height:641px)]:top-1/2 md:[@media(min-height:641px)]:-translate-y-1/2 ${
+            isLeftHanded
+              ? 'right-[74px] md:right-[78px]'
+              : 'left-[74px] md:left-[78px]'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-[13px] font-semibold tracking-tight">Live Mirror</h2>
+              <p className="text-[10.5px] text-[var(--studio-fg-muted)]">
+                {snapshot.mirror.enabled
+                  ? `Mirroring across ${snapshot.mirror.axis.toUpperCase()} axis`
+                  : 'Currently off'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                role="switch"
+                aria-label="Toggle Live Mirror"
+                aria-checked={snapshot.mirror.enabled}
+                onClick={() => engine?.setMirror({ enabled: !snapshot.mirror.enabled })}
+                className={`studio-chip min-h-10 px-3 text-[11px] font-semibold ${
+                  snapshot.mirror.enabled ? 'studio-chip-active' : ''
+                }`}
+              >
+                {snapshot.mirror.enabled ? 'On' : 'Off'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setOpenPopover('none')}
+                aria-label="Close Live Mirror"
+                className="studio-btn -mr-1"
+              >
+                <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+              Mirror Axis
+            </span>
+            <div
+              role="group"
+              aria-label="Live mirror axis"
+              className="grid grid-cols-3 gap-1.5"
+            >
+              {MIRROR_AXES.map((item) => {
+                const isSelected = snapshot.mirror.axis === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-label={`Live mirror ${item.label}`}
+                    aria-pressed={isSelected}
+                    onClick={() =>
+                      engine?.setMirror({ enabled: true, axis: item.id })
+                    }
+                    className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 rounded-xl border px-1.5 py-1.5 text-center transition-colors ${
+                      isSelected
+                        ? 'border-[var(--studio-active-bg)] bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
+                        : 'border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] text-[var(--studio-fg)] hover:bg-[var(--studio-hover)]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1 text-[12px] font-semibold">
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 rounded-full"
+                        style={{ backgroundColor: item.dotColor }}
+                      />
+                      <span>{item.id.toUpperCase()}</span>
+                    </span>
+                    <span
+                      className={`text-[9.5px] leading-tight ${
+                        isSelected ? 'opacity-80' : 'text-[var(--studio-fg-muted)]'
+                      }`}
+                    >
+                      {item.detail}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {(() => {
+            const axisIdx =
+              snapshot.mirror.axis === 'x' ? 0 : snapshot.mirror.axis === 'y' ? 1 : 2;
+            const currentOffset = snapshot.mirror.position[axisIdx] ?? 0;
+            const handleOffsetChange = (nextVal: number) => {
+              const nextPos: [number, number, number] = [
+                snapshot.mirror.position[0],
+                snapshot.mirror.position[1],
+                snapshot.mirror.position[2],
+              ];
+              nextPos[axisIdx] = nextVal;
+              engine?.setMirror({ enabled: true, position: nextPos });
+            };
+            return (
+              <div className="flex flex-col gap-1.5 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2.5 py-2">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <label
+                    htmlFor={`${idPrefix}-mirror-offset`}
+                    className="font-medium text-[var(--studio-fg)]"
+                  >
+                    {snapshot.mirror.axis.toUpperCase()} Plane Offset
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                      {currentOffset >= 0 ? `+${currentOffset.toFixed(1)}` : currentOffset.toFixed(1)}
+                    </span>
+                    {Math.abs(currentOffset) > 0.001 ? (
+                      <button
+                        type="button"
+                        aria-label="Reset mirror plane center"
+                        title="Reset mirror plane to origin (0)"
+                        onClick={() => handleOffsetChange(0)}
+                        className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-1.5 text-[10px] font-medium hover:bg-[var(--studio-hover)]"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5" strokeWidth={1.8} aria-hidden="true" />
+                        <span>0</span>
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+                <input
+                  id={`${idPrefix}-mirror-offset`}
+                  type="range"
+                  aria-label="Mirror plane offset"
+                  min={-5}
+                  max={5}
+                  step={0.1}
+                  value={currentOffset}
+                  onChange={(e) => handleOffsetChange(Number(e.target.value))}
+                  className="studio-slider w-full"
+                />
+              </div>
+            );
+          })()}
+        </section>
+      ) : null}
+
       {/* Anchored Plane & Guides popover beside rail */}
       {openPopover === 'plane-guides' ? (
         <section
           ref={popoverRef}
           aria-label="Plane & Guides"
+          onScroll={() => {
+            if (openGuideMenu) setOpenGuideMenu(null);
+          }}
           className={`studio-popover studio-scrollbar fixed top-[calc(var(--gurat-topbar-h,124px)+8px)] z-30 flex max-h-[calc(100vh-var(--gurat-topbar-h,124px)-24px)] flex-col gap-3 overflow-y-auto rounded-[22px] p-3.5 md:[@media(min-height:641px)]:top-1/2 md:max-h-[calc(100vh-140px)] md:w-[282px] md:[@media(min-height:641px)]:-translate-y-1/2 ${
             isLeftHanded
               ? 'left-3 right-[74px] md:left-auto md:right-[78px]'
@@ -860,7 +1105,7 @@ export function BrushSidebar({
 
           {/* Saved Guides list */}
           <div className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between px-0.5">
+            <div className="flex items-center justify-between gap-2 px-0.5">
               <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
                 Saved Guides ({snapshot.guides.length})
               </span>
@@ -868,7 +1113,7 @@ export function BrushSidebar({
                 <button
                   type="button"
                   onClick={() => engine?.setActiveGuide(null)}
-                  className="min-h-10 px-2 text-[11px] font-medium text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]"
+                  className="studio-chip min-h-9 px-2.5 text-[11px] font-medium"
                 >
                   Use plane
                 </button>
@@ -883,121 +1128,187 @@ export function BrushSidebar({
               <div className="flex flex-col gap-1">
                 {snapshot.guides.map((guide) => {
                   const isActive = snapshot.activeGuideId === guide.id;
+                  const isMenuOpen = openGuideMenu?.guideId === guide.id;
                   return (
                     <div
                       key={guide.id}
-                      className={`flex items-center gap-0.5 rounded-xl border px-1 py-0.5 transition-colors ${
+                      data-saved-guide-card={guide.id}
+                      className={`flex items-center gap-1 rounded-xl border px-1.5 py-0.5 transition-colors ${
                         isActive
                           ? 'border-[var(--studio-active-bg)] bg-[var(--studio-surface-subtle)]'
-                          : 'border-transparent hover:bg-[var(--studio-hover)]'
+                          : 'border-[var(--studio-border)]/70 bg-transparent hover:bg-[var(--studio-hover)]'
                       }`}
                     >
                       <button
                         type="button"
                         onClick={() => engine?.setActiveGuide(isActive ? null : guide.id)}
-                        className="flex min-h-10 min-w-0 flex-1 items-center gap-2 px-1.5 text-left"
+                        title={isActive ? `${guide.name} (Active)` : `Activate ${guide.name}`}
+                        className="flex min-h-10 min-w-0 flex-1 items-center gap-2 px-1 text-left"
                       >
                         <span
+                          aria-hidden="true"
                           className={`h-2 w-2 shrink-0 rounded-full ${
                             isActive
                               ? 'bg-[var(--studio-accent)]'
                               : 'bg-[var(--studio-track)]'
                           }`}
                         />
-                        <span className="truncate text-[12px] font-medium">{guide.name}</span>
+                        <span
+                          className={`min-w-0 flex-1 truncate text-[12px] font-medium tracking-tight ${
+                            !guide.visible ? 'opacity-45' : ''
+                          }`}
+                        >
+                          {guide.name}
+                        </span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => engine?.setGuideVisible(guide.id, !guide.visible)}
-                        aria-label={`${guide.visible ? 'Hide' : 'Show'} ${guide.name}`}
-                        className="studio-btn h-10 w-10 shrink-0"
-                      >
-                        {guide.visible ? (
-                          <Eye className="h-3.5 w-3.5" strokeWidth={1.7} />
-                        ) : (
-                          <EyeOff className="h-3.5 w-3.5 opacity-50" strokeWidth={1.7} />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          engine?.selectGuideForTransform(guide.id);
-                          setOpenPopover('none');
-                        }}
-                        aria-label={`Transform ${guide.name}`}
-                        title="Transform guide"
-                        className="studio-btn h-10 w-10 shrink-0"
-                      >
-                        <Move className="h-3.5 w-3.5" strokeWidth={1.7} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (onSaveGuideTemplate) {
-                            void onSaveGuideTemplate(guide);
-                          }
-                        }}
-                        aria-label={`Save ${guide.name} as template`}
-                        title="Save to My Templates (reusable across sketches)"
-                        className="studio-btn h-10 w-10 shrink-0"
-                      >
-                        <BookmarkPlus className="h-3.5 w-3.5" strokeWidth={1.7} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (onExportGuideTemplate) {
-                            onExportGuideTemplate(guide);
-                          } else {
-                            downloadGuideTemplateFile(createGuideTemplateFromGuide(guide));
-                          }
-                        }}
-                        aria-label={`Export ${guide.name} template`}
-                        title="Export single guide (.guratguide)"
-                        className="studio-btn h-10 w-10 shrink-0"
-                      >
-                        <Download className="h-3.5 w-3.5" strokeWidth={1.7} />
-                      </button>
-                      {guide.type !== 'reference-image' ? (
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => engine?.setGuideVisible(guide.id, !guide.visible)}
+                          aria-label={`${guide.visible ? 'Hide' : 'Show'} ${guide.name}`}
+                          title={guide.visible ? 'Hide guide' : 'Show guide'}
+                          className="studio-btn h-10 w-9 shrink-0"
+                        >
+                          {guide.visible ? (
+                            <Eye className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
+                          ) : (
+                            <EyeOff className="h-3.5 w-3.5 opacity-50" strokeWidth={1.7} aria-hidden="true" />
+                          )}
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
-                            if (onExportGuideObj) {
-                              onExportGuideObj(guide.id);
-                            } else if (engine) {
-                              const res = engine.exportGuideAsObj(guide.id);
-                              if (res) downloadGuideObjFile(res.name, res.objText);
-                            }
+                            engine?.selectGuideForTransform(guide.id);
+                            setOpenPopover('none');
                           }}
-                          aria-label={`Export ${guide.name} OBJ`}
-                          title="Export single guide mesh (.obj)"
-                          className="studio-btn h-10 px-1.5 text-[10px] font-semibold shrink-0"
+                          aria-label={`Transform ${guide.name}`}
+                          title="Transform guide"
+                          className="studio-btn h-10 w-9 shrink-0"
                         >
-                          OBJ
+                          <Move className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
                         </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        onClick={() => engine?.duplicateGuide(guide.id)}
-                        aria-label={`Duplicate ${guide.name}`}
-                        className="studio-btn h-10 w-10 shrink-0"
-                      >
-                        <Copy className="h-3.5 w-3.5" strokeWidth={1.7} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => engine?.deleteGuide(guide.id)}
-                        aria-label={`Delete ${guide.name}`}
-                        className="studio-btn studio-btn-danger h-10 w-10 shrink-0"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.7} />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={(e) => toggleGuideMenu(guide.id, e.currentTarget)}
+                          aria-label={`Options for ${guide.name}`}
+                          aria-haspopup="menu"
+                          aria-expanded={isMenuOpen}
+                          title="More guide options"
+                          className={`studio-btn h-10 w-9 shrink-0 ${
+                            isMenuOpen ? 'studio-btn-active' : ''
+                          }`}
+                        >
+                          <MoreHorizontal className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
               </div>
             )}
           </div>
+
+          {(() => {
+            if (!openGuideMenu || typeof document === 'undefined') return null;
+            const guide = snapshot.guides.find((g) => g.id === openGuideMenu.guideId);
+            if (!guide) return null;
+            const closeMenu = () => setOpenGuideMenu(null);
+            return createPortal(
+              <div
+                ref={guideMenuRef}
+                role="menu"
+                aria-label={`Actions for ${guide.name}`}
+                style={{
+                  position: 'fixed',
+                  left: openGuideMenu.left,
+                  top: openGuideMenu.top,
+                  transform: openGuideMenu.openUpward ? 'translateY(-100%)' : undefined,
+                }}
+                className="studio-popover z-50 flex w-[204px] flex-col gap-0.5 rounded-2xl p-1.5 shadow-lg"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-label={`Save ${guide.name} as template`}
+                  onClick={() => {
+                    if (onSaveGuideTemplate) {
+                      void onSaveGuideTemplate(guide);
+                    }
+                    closeMenu();
+                  }}
+                  className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 text-left text-[12px] font-medium transition-colors hover:bg-[var(--studio-hover)]"
+                >
+                  <BookmarkPlus className="h-3.5 w-3.5 shrink-0 text-[var(--studio-fg-muted)]" strokeWidth={1.75} aria-hidden="true" />
+                  <span>Save as template</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-label={`Export ${guide.name} template`}
+                  onClick={() => {
+                    if (onExportGuideTemplate) {
+                      onExportGuideTemplate(guide);
+                    } else {
+                      downloadGuideTemplateFile(createGuideTemplateFromGuide(guide));
+                    }
+                    closeMenu();
+                  }}
+                  className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 text-left text-[12px] font-medium transition-colors hover:bg-[var(--studio-hover)]"
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0 text-[var(--studio-fg-muted)]" strokeWidth={1.75} aria-hidden="true" />
+                  <span>Export .guratguide</span>
+                </button>
+                {guide.type !== 'reference-image' ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-label={`Export ${guide.name} OBJ`}
+                    onClick={() => {
+                      if (onExportGuideObj) {
+                        onExportGuideObj(guide.id);
+                      } else if (engine) {
+                        const res = engine.exportGuideAsObj(guide.id);
+                        if (res) downloadGuideObjFile(res.name, res.objText);
+                      }
+                      closeMenu();
+                    }}
+                    className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 text-left text-[12px] font-medium transition-colors hover:bg-[var(--studio-hover)]"
+                  >
+                    <Box className="h-3.5 w-3.5 shrink-0 text-[var(--studio-fg-muted)]" strokeWidth={1.75} aria-hidden="true" />
+                    <span>Export .obj mesh</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-label={`Duplicate ${guide.name}`}
+                  onClick={() => {
+                    engine?.duplicateGuide(guide.id);
+                    closeMenu();
+                  }}
+                  className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 text-left text-[12px] font-medium transition-colors hover:bg-[var(--studio-hover)]"
+                >
+                  <Copy className="h-3.5 w-3.5 shrink-0 text-[var(--studio-fg-muted)]" strokeWidth={1.75} aria-hidden="true" />
+                  <span>Duplicate guide</span>
+                </button>
+                <div className="my-0.5 h-px bg-[var(--studio-divider)]" role="separator" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-label={`Delete ${guide.name}`}
+                  onClick={() => {
+                    engine?.deleteGuide(guide.id);
+                    closeMenu();
+                  }}
+                  className="flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-xl px-2.5 text-left text-[12px] font-medium text-[var(--studio-danger)] transition-colors hover:bg-[var(--studio-danger-bg)]"
+                >
+                  <Trash2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                  <span>Delete guide</span>
+                </button>
+              </div>,
+              document.body,
+            );
+          })()}
 
           <div className="studio-divider-x" aria-hidden="true" />
 

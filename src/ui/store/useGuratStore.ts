@@ -28,6 +28,7 @@ export type OpenPopover =
   | 'none'
   | 'brush'
   | 'color'
+  | 'mirror'
   | 'primitives'
   | 'saved-guides'
   | 'shapes'
