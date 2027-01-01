@@ -316,7 +316,7 @@ export function ProjectGalleryModal({
                   className="studio-chip gap-1.5 px-4"
                 >
                   <FileUp className="h-4 w-4" strokeWidth={1.7} />
-                  <span>Import .gurat</span>
+                  <span>Open from disk</span>
                 </button>
               </div>
             </div>
