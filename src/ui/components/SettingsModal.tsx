@@ -213,6 +213,70 @@ const SHORTCUTS: Array<{ keys: string; action: string }> = [
   { keys: 'Escape', action: 'Close panel or clear selection' },
 ];
 
+const TOUCH_GESTURES: Array<{ gesture: string; action: string; note?: string }> = [
+  {
+    gesture: '1-Finger Drag',
+    action: 'Draw on canvas',
+    note: 'Orbits 3D when Touch Orbit or Stylus-Only Draw is enabled',
+  },
+  {
+    gesture: '1-Finger Hold (0.5s)',
+    action: 'Sample color (Eyedropper)',
+    note: 'Hold still to pick color from strokes or surfaces',
+  },
+  { gesture: '2-Finger Tap', action: 'Undo' },
+  { gesture: '3-Finger Tap', action: 'Redo' },
+  { gesture: '2-Finger Pinch', action: 'Zoom in / out' },
+  {
+    gesture: '2-Finger Drag',
+    action: 'Orbit 3D camera',
+    note: 'Pans camera when Stylus mode or Trace View lock is active',
+  },
+  { gesture: '3-Finger Drag', action: 'Pan camera' },
+];
+
+const STYLUS_CONTROLS: Array<{ gesture: string; action: string; note?: string }> = [
+  {
+    gesture: 'Pen Tip Drag',
+    action: 'Draw with pressure & tilt',
+    note: 'Adjust curve and tilt response under Settings > Drawing',
+  },
+  {
+    gesture: 'Palm Rest',
+    action: 'Automatic palm rejection',
+    note: 'Blocks stray touch while drawing plus 250ms lift cooldown',
+  },
+  {
+    gesture: '1-Finger Drag (with Stylus)',
+    action: 'Orbit 3D camera',
+    note: 'Finger navigates while pen draws; pans in Trace View lock',
+  },
+  {
+    gesture: '2-Finger Drag / Pinch',
+    action: 'Pan & zoom camera',
+  },
+  {
+    gesture: 'Side Button + Drag',
+    action: 'Orbit 3D camera',
+    note: 'Hold Shift + Side Button drag to Pan',
+  },
+  {
+    gesture: 'Middle Button + Drag',
+    action: 'Pan camera',
+  },
+];
+
+const MOUSE_TRACKPAD_CONTROLS: Array<{ gesture: string; action: string; note?: string }> = [
+  { gesture: 'Left Drag', action: 'Draw or use active tool' },
+  { gesture: 'Right Drag / Space + Drag', action: 'Orbit 3D camera' },
+  { gesture: 'Middle Drag / Shift + Right Drag', action: 'Pan camera' },
+  {
+    gesture: 'Scroll / Trackpad',
+    action: 'Zoom (Mouse) or Orbit (Trackpad)',
+    note: 'Trackpad: Shift + scroll to Pan, Ctrl + scroll or pinch to Zoom',
+  },
+];
+
 function SettingSwitchRow({
   label,
   description,
@@ -1839,21 +1903,128 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
               role="tabpanel"
               id={`${idPrefix}-panel-shortcuts`}
               aria-labelledby={`${idPrefix}-tab-shortcuts`}
-              className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+              className="flex flex-col gap-5"
             >
-              {SHORTCUTS.map((item) => (
-                <div
-                  key={item.keys}
-                  className="flex min-h-[44px] items-center justify-between gap-3 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3.5 py-2"
-                >
-                  <span className="text-[12.5px] text-[var(--studio-fg)]">
-                    {item.action}
-                  </span>
-                  <kbd className="shrink-0 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 py-1 font-mono text-[11px] font-semibold text-[var(--studio-fg)]">
-                    {item.keys}
-                  </kbd>
+              {/* Touch Gestures */}
+              <section aria-label="Touch gestures" className="flex flex-col gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Hand className="h-4 w-4 text-[var(--studio-fg-muted)]" strokeWidth={1.75} />
+                  <h3 className="text-[13px] font-semibold tracking-tight">Touch Gestures</h3>
                 </div>
-              ))}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {TOUCH_GESTURES.map((item) => (
+                    <div
+                      key={item.gesture}
+                      className="flex min-h-[48px] items-start justify-between gap-3 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[12.5px] font-medium text-[var(--studio-fg)]">
+                          {item.action}
+                        </p>
+                        {item.note ? (
+                          <p className="mt-0.5 text-[11px] leading-snug text-[var(--studio-fg-muted)]">
+                            {item.note}
+                          </p>
+                        ) : null}
+                      </div>
+                      <span className="shrink-0 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 py-1 text-[11px] font-semibold text-[var(--studio-fg)]">
+                        {item.gesture}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <div className="studio-divider-x" aria-hidden="true" />
+
+              {/* Stylus / Pen */}
+              <section aria-label="Stylus and pen controls" className="flex flex-col gap-2">
+                <div className="flex items-center gap-1.5">
+                  <PenTool className="h-4 w-4 text-[var(--studio-fg-muted)]" strokeWidth={1.75} />
+                  <h3 className="text-[13px] font-semibold tracking-tight">
+                    Stylus &amp; Pen (Apple Pencil, S Pen, Wacom)
+                  </h3>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {STYLUS_CONTROLS.map((item) => (
+                    <div
+                      key={item.gesture}
+                      className="flex min-h-[48px] items-start justify-between gap-3 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[12.5px] font-medium text-[var(--studio-fg)]">
+                          {item.action}
+                        </p>
+                        {item.note ? (
+                          <p className="mt-0.5 text-[11px] leading-snug text-[var(--studio-fg-muted)]">
+                            {item.note}
+                          </p>
+                        ) : null}
+                      </div>
+                      <span className="shrink-0 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 py-1 text-[11px] font-semibold text-[var(--studio-fg)]">
+                        {item.gesture}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <div className="studio-divider-x" aria-hidden="true" />
+
+              {/* Mouse & Trackpad */}
+              <section aria-label="Mouse and trackpad controls" className="flex flex-col gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Mouse className="h-4 w-4 text-[var(--studio-fg-muted)]" strokeWidth={1.75} />
+                  <h3 className="text-[13px] font-semibold tracking-tight">Mouse &amp; Trackpad</h3>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {MOUSE_TRACKPAD_CONTROLS.map((item) => (
+                    <div
+                      key={item.gesture}
+                      className="flex min-h-[48px] items-start justify-between gap-3 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3.5 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[12.5px] font-medium text-[var(--studio-fg)]">
+                          {item.action}
+                        </p>
+                        {item.note ? (
+                          <p className="mt-0.5 text-[11px] leading-snug text-[var(--studio-fg-muted)]">
+                            {item.note}
+                          </p>
+                        ) : null}
+                      </div>
+                      <span className="shrink-0 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 py-1 text-[11px] font-semibold text-[var(--studio-fg)]">
+                        {item.gesture}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <div className="studio-divider-x" aria-hidden="true" />
+
+              {/* Keyboard Shortcuts */}
+              <section aria-label="Keyboard shortcuts" className="flex flex-col gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Keyboard className="h-4 w-4 text-[var(--studio-fg-muted)]" strokeWidth={1.75} />
+                  <h3 className="text-[13px] font-semibold tracking-tight">Keyboard Shortcuts</h3>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {SHORTCUTS.map((item) => (
+                    <div
+                      key={item.keys}
+                      className="flex min-h-[44px] items-center justify-between gap-3 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3.5 py-2"
+                    >
+                      <span className="text-[12.5px] text-[var(--studio-fg)]">
+                        {item.action}
+                      </span>
+                      <kbd className="shrink-0 rounded-lg border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 py-1 font-mono text-[11px] font-semibold text-[var(--studio-fg)]">
+                        {item.keys}
+                      </kbd>
+                    </div>
+                  ))}
+                </div>
+              </section>
             </div>
           )}
         </div>

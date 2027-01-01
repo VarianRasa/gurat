@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   applyAppearanceToDocument,
@@ -19,6 +19,7 @@ describe('Appearance & UI/UX Customization', () => {
   });
 
   afterEach(() => {
+    cleanup();
     act(() => {
       useGuratStore.getState().setSettingsOpen(false);
       useGuratStore.getState().resetAppearanceSettings();
@@ -135,5 +136,25 @@ describe('Appearance & UI/UX Customization', () => {
     fireEvent.click(screen.getByRole('button', { name: /reset style/i }));
     expect(useGuratStore.getState().appearanceSettings).toEqual(createDefaultAppearanceSettings());
     expect(document.documentElement.dataset.corners).toBe('rounded');
+  });
+
+  it('documents Touch gestures, Stylus & Pen controls, Mouse/Trackpad, and Keyboard shortcuts in Shortcuts tab', () => {
+    act(() => {
+      useGuratStore.getState().openSettings('shortcuts');
+    });
+    render(<SettingsModal onCreateFromTemplate={vi.fn()} />);
+
+    expect(screen.getByRole('heading', { name: /touch gestures/i })).toBeTruthy();
+    expect(screen.getByText('2-Finger Tap')).toBeTruthy();
+    expect(screen.getByText('3-Finger Tap')).toBeTruthy();
+    expect(screen.getByText('1-Finger Hold (0.5s)')).toBeTruthy();
+
+    expect(screen.getByRole('heading', { name: /stylus & pen/i })).toBeTruthy();
+    expect(screen.getByText('Pen Tip Drag')).toBeTruthy();
+    expect(screen.getByText('Automatic palm rejection')).toBeTruthy();
+
+    expect(screen.getByRole('heading', { name: /mouse & trackpad/i })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: /keyboard shortcuts/i })).toBeTruthy();
+    expect(screen.getByText('Toggle Settings')).toBeTruthy();
   });
 });
