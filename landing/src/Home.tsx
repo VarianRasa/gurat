@@ -2,6 +2,27 @@
 import { ArrowDown, ArrowUpRight, Brush, MousePointer2, RotateCcw } from 'lucide-react';
 import { studio } from './content';
 import { Tour } from './Tour';
+import { RibbonFieldBackground } from '@designcodeio/threeui/components/RibbonFieldBackground';
+import { StudioFilm } from './StudioFilm';
+import { lazy, Suspense } from 'react';
+
+const Network = lazy(async () => ({
+  default: (await import('@designcodeio/threeui/components/ConstellationField')).ConstellationField,
+}));
+
+function FinaleBackground() {
+  const host = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting),
+      { rootMargin: '240px' });
+    if (host.current) observer.observe(host.current);
+    return () => observer.disconnect();
+  }, []);
+  return <div ref={host} className="star-field" aria-hidden="true" inert>
+    {visible && <Suspense fallback={null}><Network mode="dark" variant="particle-network" /></Suspense>}
+  </div>;
+}
 import type { mountScene } from './scene';
 
 const colors = [
@@ -30,10 +51,11 @@ export function Home() {
 
   return <>
     <section className="hero">
+      <div className="ribbon-sky" aria-hidden="true"><RibbonFieldBackground speed={0.45} pointerAmount={0.75} /></div>
       <div className="shell hero-grid">
         <div className="hero-copy">
-          <h1>Gambar di<br />ruang 3D<span>.</span></h1>
-          <p>Tuangkan ide dalam goresan, bentuk, dan warna. Gurat adalah studio sketsa 3D yang langsung bisa kamu buka di browser.</p>
+          <h1>Sketsa<br />dalam <em>3D.</em></h1>
+          <p>Gambar di udara, putar kanvas, lalu lanjutkan dari sisi lain. Coba langsung di browser dengan Gurat Studio.</p>
           <div className="hero-actions">
             <a className="button accent" href={studio}>Mulai menggambar <ArrowUpRight size={19} /></a>
             <a className="quiet" href="#tur">Jelajahi fitur <ArrowDown size={16} /></a>
@@ -69,6 +91,12 @@ export function Home() {
         </div>
       </div>
     </section>
+    <StudioFilm />
     <Tour />
+    <section className="studio-finale">
+      <FinaleBackground />
+      <h2>Giliranmu menggambar.</h2>
+      <a className="button accent" href={studio}>Buka Gurat Studio <ArrowUpRight size={18} /></a>
+    </section>
   </>;
 }

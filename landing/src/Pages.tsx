@@ -1,6 +1,7 @@
 ﻿import { useEffect, useState } from 'react';
 import { ArrowRight, ArrowUpRight, BookOpen, Box, Brush, Check, Download, Layers3, Search, Users } from 'lucide-react';
 import { guides, studio } from './content';
+import { Clip } from './StudioFilm';
 
 const guideIcons = [BookOpen, Box, Brush, Layers3, Download, Users];
 
@@ -25,10 +26,14 @@ export function Docs() {
     <div className="docs-body">
       <h1>Panduan Gurat.</h1>
       <p className="lede">Kenali kanvas 3D, buat brush sendiri, dan bawa sketsamu ke proyek berikutnya.</p>
-      <div className="docs-banner" aria-hidden="true"><span /><span /><span /></div>
       {guides.map((guide) => <section id={guide.id} key={guide.id}>
         <h2>{guide.title}</h2>
         <p>{guide.intro}</p>
+        {guide.id === 'mulai' || guide.id === 'proyek'
+          ? <Clip orbit={guide.id === 'proyek'} />
+          : <a className="guide-shot" href={'/studio/' + guide.id + '.webp'} target="_blank" rel="noreferrer">
+              <img src={'/studio/' + guide.id + '.webp'} alt={'Perbesar tampilan Studio untuk ' + guide.title} width="1280" height="800" loading="lazy" />
+            </a>}
         <ol>{guide.steps.map((step) => <li key={step}>{step}</li>)}</ol>
       </section>)}
       <a className="button dark" href={studio}>Praktik di Studio <ArrowUpRight size={17} /></a>

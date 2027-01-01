@@ -3,7 +3,9 @@ import { ArrowUpRight } from 'lucide-react';
 import { studio } from './content';
 import { Home } from './Home';
 import { Community, Docs, Pricing } from './Pages';
+import '@designcodeio/threeui/style.css';
 import './style.css';
+import './design.css';
 
 const routes = [
   { href: '/', label: 'Hub', page: Home },

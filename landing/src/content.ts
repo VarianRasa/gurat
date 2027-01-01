@@ -33,7 +33,7 @@ export const guides = [
     intro: 'Jaga sketsa rapi saat kamu beralih dari eksplorasi bentuk ke pengerjaan detail.',
     steps: [
       'Pisahkan goresan konstruksi dan detail dengan layer. Gunakan visibilitas layer untuk memeriksa bagian yang sedang dikerjakan.',
-      'Gunakan daftar kanvas untuk mengatur beberapa studi dalam ruang kerja. Reference Board membantu menyimpan referensi visual di dekat kanvas.',
+      'Buka Canvases, pilih New Canvas lalu 3-Depth Stack. Pilih Background, Midground, atau Foreground. Seret dengan tombol kanan mouse untuk melihat jarak antarbidang.',
       'Buka Projects untuk menemukan dan mengelola proyek. Ekspor salinan .gurat agar proyek bisa dibuka lagi di Studio.',
     ],
   },
@@ -50,7 +50,7 @@ export const guides = [
     id: 'kolaborasi', title: 'Kolaborasi langsung',
     intro: 'Gunakan ruang kolaborasi untuk mengerjakan kanvas bersama.',
     steps: [
-      'Buka Collab di Studio, buat ruang, lalu bagikan undangan dengan rekanmu.',
+      'Masuk ke akun Gurat, buka Live Collaboration, lalu pilih Start Live Session. Bagikan tautan atau kode ruang. Tamu tanpa akun dapat melihat sesi. Untuk menggambar bersama, peserta perlu masuk.',
       'Gunakan panel People untuk melihat peserta serta panel Chat atau Voice untuk mendiskusikan perubahan.',
       'Simpan salinan proyek saat sesi selesai agar hasilnya bisa kamu buka lagi secara mandiri.',
     ],
