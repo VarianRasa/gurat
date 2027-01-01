@@ -11,6 +11,10 @@ import {
   type CollabUiChatMessage,
   type CollabUiPeer,
 } from '../../src/ui/components/CollabModal';
+import {
+  createDefaultVoiceState,
+  type CollabVoiceStateSnapshot,
+} from '../../src/engine/collab/CollabProtocol';
 
 const HOST_PEER: CollabUiPeer = {
   peerId: 'peer-host',
@@ -235,6 +239,154 @@ describe('CollabModal', () => {
     const backdrop = container.firstChild as HTMLElement;
     fireEvent.click(backdrop);
     expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles Join Voice click, connecting state, and voice error alert', () => {
+    const onJoinVoice = vi.fn();
+    const voiceState: CollabVoiceStateSnapshot = {
+      ...createDefaultVoiceState(),
+      error: 'Microphone permission was denied.',
+    };
+    const props = makeModalProps({
+      status: 'connected',
+      roomId: 'GURAT-VOICE-1',
+      self: HOST_PEER,
+      peers: [REMOTE_EDITOR],
+      voiceState,
+      onJoinVoice,
+    });
+
+    const { rerender } = render(<CollabModal {...props} />);
+
+    expect(screen.getByText('0 in voice')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Microphone permission was denied.');
+
+    const joinVoiceBtn = screen.getByRole('button', { name: /Join Voice/i });
+    fireEvent.click(joinVoiceBtn);
+    expect(onJoinVoice).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <CollabModal
+        {...props}
+        voiceState={{ ...createDefaultVoiceState(), connecting: true }}
+      />,
+    );
+    const joiningBtn = screen.getByRole('button', { name: /Joining\.\.\./i }) as HTMLButtonElement;
+    expect(joiningBtn.disabled).toBe(true);
+  });
+
+  it('controls joined voice actions: mute, deafen, mic volume, master volume, and leave voice', () => {
+    const onToggleSelfMute = vi.fn();
+    const onToggleDeafen = vi.fn();
+    const onSetSelfVolume = vi.fn();
+    const onSetMasterVolume = vi.fn();
+    const onLeaveVoice = vi.fn();
+
+    const voiceState: CollabVoiceStateSnapshot = {
+      ...createDefaultVoiceState(),
+      joined: true,
+      selfMuted: false,
+      selfVolume: 1,
+      masterVolume: 1,
+      deafened: false,
+      selfSpeaking: true,
+      selfLevel: 0.72,
+    };
+
+    const props = makeModalProps({
+      status: 'connected',
+      roomId: 'GURAT-VOICE-2',
+      self: HOST_PEER,
+      peers: [REMOTE_EDITOR],
+      voiceState,
+      onToggleSelfMute,
+      onToggleDeafen,
+      onSetSelfVolume,
+      onSetMasterVolume,
+      onLeaveVoice,
+    });
+
+    render(<CollabModal {...props} />);
+
+    expect(screen.getByText('1 in voice')).toBeTruthy();
+    expect(screen.getByText('Speaking')).toBeTruthy();
+
+    const muteBtn = screen.getByRole('button', { name: 'Mute microphone' });
+    expect(muteBtn.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(muteBtn);
+    expect(onToggleSelfMute).toHaveBeenCalledTimes(1);
+
+    const deafenBtn = screen.getByRole('button', { name: 'Deafen audio' });
+    expect(deafenBtn.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(deafenBtn);
+    expect(onToggleDeafen).toHaveBeenCalledTimes(1);
+
+    const micSlider = screen.getByLabelText('My microphone volume');
+    fireEvent.change(micSlider, { target: { value: '150' } });
+    expect(onSetSelfVolume).toHaveBeenCalledWith(1.5);
+
+    const masterSlider = screen.getByLabelText('Master voice volume');
+    fireEvent.change(masterSlider, { target: { value: '60' } });
+    expect(onSetMasterVolume).toHaveBeenCalledWith(0.6);
+
+    const leaveVoiceBtn = screen.getByRole('button', { name: /Leave Voice/i });
+    fireEvent.click(leaveVoiceBtn);
+    expect(onLeaveVoice).toHaveBeenCalledTimes(1);
+  });
+
+  it('controls per-peer voice mute, per-peer volume slider, and shows Speaking badge', () => {
+    const onTogglePeerMute = vi.fn();
+    const onSetPeerVolume = vi.fn();
+    const mayaPeer: CollabUiPeer = {
+      peerId: 'p-2',
+      displayName: 'Maya',
+      username: 'maya3d',
+      color: '#2563eb',
+      role: 'editor',
+      isHost: false,
+      voiceJoined: true,
+    };
+
+    const voiceState: CollabVoiceStateSnapshot = {
+      ...createDefaultVoiceState(),
+      joined: true,
+      peers: {
+        'p-2': {
+          peerId: 'p-2',
+          joined: true,
+          remoteMuted: false,
+          localMuted: false,
+          volume: 1,
+          speaking: true,
+          level: 0.65,
+          connected: true,
+        },
+      },
+    };
+
+    const props = makeModalProps({
+      status: 'connected',
+      roomId: 'GURAT-VOICE-3',
+      self: REMOTE_EDITOR,
+      peers: [mayaPeer],
+      voiceState,
+      onTogglePeerMute,
+      onSetPeerVolume,
+    });
+
+    render(<CollabModal {...props} />);
+
+    expect(screen.getByText('2 in voice')).toBeTruthy();
+    expect(screen.getByText('Speaking')).toBeTruthy();
+
+    const mutePeerBtn = screen.getByRole('button', { name: 'Mute Maya' });
+    expect(mutePeerBtn.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(mutePeerBtn);
+    expect(onTogglePeerMute).toHaveBeenCalledWith('p-2');
+
+    const peerVolumeSlider = screen.getByLabelText('Volume for Maya');
+    fireEvent.change(peerVolumeSlider, { target: { value: '130' } });
+    expect(onSetPeerVolume).toHaveBeenCalledWith('p-2', 1.3);
   });
 });
 

@@ -5,16 +5,23 @@ import {
   Copy,
   Eye,
   Focus,
+  Headphones,
   Link2,
   LogIn,
   LogOut,
   MessageSquare,
+  Mic,
+  MicOff,
+  PhoneOff,
   Radio,
   Send,
   Trash2,
   Users,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
+import type { CollabVoiceStateSnapshot } from '../../engine/collab/CollabProtocol';
 
 export interface CollabUiPeer {
   peerId: string;
@@ -23,6 +30,8 @@ export interface CollabUiPeer {
   color: string;
   role: 'editor' | 'viewer';
   isHost: boolean;
+  voiceJoined?: boolean;
+  voiceMuted?: boolean;
 }
 
 export interface CollabUiChatMessage {
@@ -66,6 +75,15 @@ export interface CollabModalProps {
   onEndRoomForAll(): void;
   onToggleFollowPeer(peerId: string): void;
   onSendChat(text: string): void;
+  voiceState?: CollabVoiceStateSnapshot;
+  onJoinVoice?(): void;
+  onLeaveVoice?(): void;
+  onToggleSelfMute?(): void;
+  onSetSelfVolume?(volume: number): void;
+  onSetMasterVolume?(volume: number): void;
+  onToggleDeafen?(): void;
+  onTogglePeerMute?(peerId: string): void;
+  onSetPeerVolume?(peerId: string, volume: number): void;
 }
 
 function formatRoleLabel(peer: CollabUiPeer): string {
@@ -124,6 +142,15 @@ export function CollabModal({
   onEndRoomForAll,
   onToggleFollowPeer,
   onSendChat,
+  voiceState,
+  onJoinVoice,
+  onLeaveVoice,
+  onToggleSelfMute,
+  onSetSelfVolume,
+  onSetMasterVolume,
+  onToggleDeafen,
+  onTogglePeerMute,
+  onSetPeerVolume,
 }: CollabModalProps) {
   const idPrefix = useId();
   const [roomInput, setRoomInput] = useState('');
@@ -171,6 +198,38 @@ export function CollabModal({
   const isInRoom = roomId !== null;
   const totalParticipants = (self ? 1 : 0) + peers.length;
   const statusLabel = formatStatusLabel(status);
+
+  const isVoiceJoined = Boolean(voiceState?.joined);
+  const isVoiceConnecting = Boolean(voiceState?.connecting);
+  const selfInVoice = Boolean(isVoiceJoined || self?.voiceJoined);
+  const remoteVoiceIds = new Set<string>();
+  for (const peer of peers) {
+    if (voiceState?.peers?.[peer.peerId]?.joined || peer.voiceJoined) {
+      remoteVoiceIds.add(peer.peerId);
+    }
+  }
+  if (voiceState?.peers) {
+    for (const [peerId, peerAudio] of Object.entries(voiceState.peers)) {
+      if (peerAudio.joined && peerId !== self?.peerId) {
+        remoteVoiceIds.add(peerId);
+      }
+    }
+  }
+  const voiceParticipantCount = (selfInVoice ? 1 : 0) + remoteVoiceIds.size;
+  const selfMicVolumePct = Math.round((voiceState?.selfVolume ?? 1) * 100);
+  const masterVolumePct = Math.round((voiceState?.masterVolume ?? 1) * 100);
+  const selfLevelPct = Math.max(
+    0,
+    Math.min(100, Math.round((voiceState?.selfMuted ? 0 : (voiceState?.selfLevel ?? 0)) * 100)),
+  );
+  const isSelfSpeaking = Boolean(
+    isVoiceJoined && voiceState?.selfSpeaking && !voiceState?.selfMuted,
+  );
+  const selfVoiceStatusLabel = voiceState?.selfMuted
+    ? 'Muted'
+    : isSelfSpeaking
+      ? 'Speaking'
+      : 'Idle';
 
   const networkLatencyText =
     status === 'reconnecting'
@@ -493,6 +552,200 @@ export function CollabModal({
 
               <div className="studio-divider-x" aria-hidden="true" />
 
+              {/* Voice Chat */}
+              <section
+                aria-label="Voice chat"
+                className="flex flex-col gap-3 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Mic
+                      className="h-3.5 w-3.5 shrink-0 text-[var(--studio-fg-muted)]"
+                      strokeWidth={1.8}
+                      aria-hidden="true"
+                    />
+                    <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                      Voice Chat
+                    </h3>
+                    <span className="rounded-full bg-[var(--studio-surface-elevated)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--studio-fg-muted)]">
+                      {voiceParticipantCount} in voice
+                    </span>
+                  </div>
+
+                  {!isVoiceJoined ? (
+                    <button
+                      type="button"
+                      disabled={busy || isVoiceConnecting}
+                      onClick={() => onJoinVoice?.()}
+                      className="studio-chip studio-chip-active min-h-10 shrink-0 gap-1.5 rounded-xl px-3.5 text-[12.5px] font-semibold"
+                    >
+                      <Mic className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
+                      <span>{isVoiceConnecting ? 'Joining...' : 'Join Voice'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => onLeaveVoice?.()}
+                      className="studio-chip min-h-10 shrink-0 gap-1.5 rounded-xl border border-[var(--studio-danger)]/35 bg-[var(--studio-danger-bg)] px-3.5 text-[12.5px] font-semibold text-[var(--studio-danger)]"
+                    >
+                      <PhoneOff className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
+                      <span>Leave Voice</span>
+                    </button>
+                  )}
+                </div>
+
+                {voiceState?.error ? (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-[var(--studio-danger)]/35 bg-[var(--studio-danger-bg)] px-3 py-2 text-[12px] leading-snug text-[var(--studio-danger)]"
+                  >
+                    <AlertCircle
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                      strokeWidth={1.8}
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 flex-1 break-words">{voiceState.error}</span>
+                  </div>
+                ) : null}
+
+                {isVoiceJoined && voiceState ? (
+                  <div className="flex flex-col gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        aria-label={voiceState.selfMuted ? 'Unmute microphone' : 'Mute microphone'}
+                        aria-pressed={voiceState.selfMuted}
+                        onClick={() => onToggleSelfMute?.()}
+                        className={`studio-chip min-h-10 shrink-0 gap-1.5 rounded-xl px-3 text-[12px] font-semibold ${
+                          voiceState.selfMuted
+                            ? 'border-[var(--studio-danger)]/35 bg-[var(--studio-danger-bg)] text-[var(--studio-danger)]'
+                            : 'border-[var(--studio-border)] bg-[var(--studio-surface-elevated)]'
+                        }`}
+                      >
+                        {voiceState.selfMuted ? (
+                          <>
+                            <MicOff className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                            <span>Muted</span>
+                          </>
+                        ) : (
+                          <>
+                            <Mic className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                            <span>Mic On</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        aria-label={voiceState.deafened ? 'Undeafen audio' : 'Deafen audio'}
+                        aria-pressed={voiceState.deafened}
+                        onClick={() => onToggleDeafen?.()}
+                        className={`studio-chip min-h-10 shrink-0 gap-1.5 rounded-xl px-3 text-[12px] font-semibold ${
+                          voiceState.deafened
+                            ? 'border-[var(--studio-danger)]/35 bg-[var(--studio-danger-bg)] text-[var(--studio-danger)]'
+                            : 'border-[var(--studio-border)] bg-[var(--studio-surface-elevated)]'
+                        }`}
+                      >
+                        {voiceState.deafened ? (
+                          <>
+                            <VolumeX className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                            <span>Deafened</span>
+                          </>
+                        ) : (
+                          <>
+                            <Headphones
+                              className="h-3.5 w-3.5"
+                              strokeWidth={1.8}
+                              aria-hidden="true"
+                            />
+                            <span>Audio On</span>
+                          </>
+                        )}
+                      </button>
+
+                      <div
+                        className="flex min-h-10 min-w-[128px] flex-1 items-center gap-2 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-3"
+                        aria-label="Microphone activity"
+                      >
+                        <span
+                          className={`shrink-0 text-[11.5px] font-semibold ${
+                            isSelfSpeaking
+                              ? 'text-[var(--studio-axis-y)]'
+                              : voiceState.selfMuted
+                                ? 'text-[var(--studio-danger)]'
+                                : 'text-[var(--studio-fg-muted)]'
+                          }`}
+                        >
+                          {selfVoiceStatusLabel}
+                        </span>
+                        <div
+                          className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-[var(--studio-track)]"
+                          aria-hidden="true"
+                        >
+                          <div
+                            className={`h-full rounded-full transition-[width] duration-75 ${
+                              isSelfSpeaking ? 'bg-emerald-500' : 'bg-[var(--studio-fg-muted)]'
+                            }`}
+                            style={{ width: `${selfLevelPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-0.5 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-3 py-1">
+                      <div className="flex items-center gap-2.5">
+                        <label
+                          htmlFor={`${idPrefix}-self-mic-volume`}
+                          className="w-24 shrink-0 text-[11.5px] font-medium text-[var(--studio-fg-muted)]"
+                        >
+                          My Mic Volume
+                        </label>
+                        <input
+                          id={`${idPrefix}-self-mic-volume`}
+                          type="range"
+                          min={0}
+                          max={200}
+                          step={5}
+                          aria-label="My microphone volume"
+                          value={selfMicVolumePct}
+                          onChange={(e) => onSetSelfVolume?.(Number(e.target.value) / 100)}
+                          className="studio-slider min-w-0 flex-1"
+                        />
+                        <span className="w-11 shrink-0 text-right text-[11.5px] font-medium tabular-nums text-[var(--studio-fg)]">
+                          {selfMicVolumePct}%
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2.5">
+                        <label
+                          htmlFor={`${idPrefix}-master-voice-volume`}
+                          className="w-24 shrink-0 text-[11.5px] font-medium text-[var(--studio-fg-muted)]"
+                        >
+                          Master Volume
+                        </label>
+                        <input
+                          id={`${idPrefix}-master-voice-volume`}
+                          type="range"
+                          min={0}
+                          max={200}
+                          step={5}
+                          aria-label="Master voice volume"
+                          value={masterVolumePct}
+                          onChange={(e) => onSetMasterVolume?.(Number(e.target.value) / 100)}
+                          className="studio-slider min-w-0 flex-1"
+                        />
+                        <span className="w-11 shrink-0 text-right text-[11.5px] font-medium tabular-nums text-[var(--studio-fg)]">
+                          {masterVolumePct}%
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+              </section>
+
+              <div className="studio-divider-x" aria-hidden="true" />
+
               {/* Collaborators */}
               <section className="flex flex-col gap-2.5" aria-label="Collaborators">
                 <div className="flex items-center justify-between">
@@ -508,7 +761,11 @@ export function CollabModal({
                       <div className="flex min-w-0 items-center gap-2.5">
                         <span
                           aria-hidden="true"
-                          className="h-3 w-3 shrink-0 rounded-full ring-2 ring-[var(--studio-surface-elevated)]"
+                          className={`h-3 w-3 shrink-0 rounded-full ${
+                            isSelfSpeaking
+                              ? 'ring-2 ring-emerald-500'
+                              : 'ring-2 ring-[var(--studio-surface-elevated)]'
+                          }`}
                           style={{ backgroundColor: self.color }}
                         />
                         <div className="min-w-0">
@@ -530,46 +787,143 @@ export function CollabModal({
 
                   {peers.map((peer) => {
                     const isFollowing = followingPeerId === peer.peerId;
+                    const peerVoice = voiceState?.peers?.[peer.peerId];
+                    const isPeerInVoice = Boolean(peerVoice?.joined || peer.voiceJoined);
+                    const isPeerLocalMuted = Boolean(peerVoice?.localMuted);
+                    const isPeerRemoteMuted = Boolean(peerVoice?.remoteMuted ?? peer.voiceMuted);
+                    const isPeerSpeaking = Boolean(
+                      isPeerInVoice &&
+                        peerVoice?.speaking &&
+                        !isPeerLocalMuted &&
+                        !isPeerRemoteMuted,
+                    );
+                    const peerVolumePct = Math.round((peerVoice?.volume ?? 1) * 100);
+                    const peerVoiceTag = isPeerSpeaking
+                      ? 'Speaking'
+                      : isPeerLocalMuted || isPeerRemoteMuted
+                        ? 'Muted'
+                        : 'Voice';
+
                     return (
                       <li
                         key={peer.peerId}
-                        className="flex items-center justify-between gap-2.5 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 py-2"
+                        className="flex flex-col gap-1.5 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 py-2"
                       >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <span
-                            aria-hidden="true"
-                            className="h-3 w-3 shrink-0 rounded-full ring-2 ring-[var(--studio-surface-elevated)]"
-                            style={{ backgroundColor: peer.color }}
-                          />
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <p className="truncate text-[12.5px] font-semibold text-[var(--studio-fg)]">
-                                {peer.displayName}
-                              </p>
-                              <span className="shrink-0 rounded-full bg-[var(--studio-hover)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--studio-fg-muted)]">
-                                {formatRoleLabel(peer)}
-                              </span>
+                        <div className="flex items-center justify-between gap-2.5">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              aria-hidden="true"
+                              className={`h-3 w-3 shrink-0 rounded-full ${
+                                isPeerSpeaking
+                                  ? 'ring-2 ring-emerald-500'
+                                  : 'ring-2 ring-[var(--studio-surface-elevated)]'
+                              }`}
+                              style={{ backgroundColor: peer.color }}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="truncate text-[12.5px] font-semibold text-[var(--studio-fg)]">
+                                  {peer.displayName}
+                                </p>
+                                <span className="shrink-0 rounded-full bg-[var(--studio-hover)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--studio-fg-muted)]">
+                                  {formatRoleLabel(peer)}
+                                </span>
+                                {isPeerInVoice ? (
+                                  <span
+                                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                                      isPeerSpeaking
+                                        ? 'bg-[var(--studio-axis-y-bg)] text-[var(--studio-axis-y)]'
+                                        : isPeerLocalMuted || isPeerRemoteMuted
+                                          ? 'bg-[var(--studio-danger-bg)] text-[var(--studio-danger)]'
+                                          : 'bg-[var(--studio-hover)] text-[var(--studio-fg-muted)]'
+                                    }`}
+                                  >
+                                    {peerVoiceTag}
+                                  </span>
+                                ) : null}
+                              </div>
+                              {peer.username ? (
+                                <p className="truncate text-[11px] text-[var(--studio-fg-muted)]">
+                                  @{peer.username}
+                                </p>
+                              ) : null}
                             </div>
-                            {peer.username ? (
-                              <p className="truncate text-[11px] text-[var(--studio-fg-muted)]">
-                                @{peer.username}
-                              </p>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {isPeerInVoice ? (
+                              <button
+                                type="button"
+                                aria-label={
+                                  isPeerLocalMuted
+                                    ? `Unmute ${peer.displayName}`
+                                    : `Mute ${peer.displayName}`
+                                }
+                                aria-pressed={isPeerLocalMuted}
+                                onClick={() => onTogglePeerMute?.(peer.peerId)}
+                                className={`studio-chip min-h-10 min-w-10 shrink-0 rounded-xl px-2.5 text-[12px] font-semibold ${
+                                  isPeerLocalMuted
+                                    ? 'border-[var(--studio-danger)]/35 bg-[var(--studio-danger-bg)] text-[var(--studio-danger)]'
+                                    : ''
+                                }`}
+                              >
+                                {isPeerLocalMuted ? (
+                                  <VolumeX
+                                    className="h-3.5 w-3.5"
+                                    strokeWidth={1.8}
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Volume2
+                                    className="h-3.5 w-3.5"
+                                    strokeWidth={1.8}
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </button>
                             ) : null}
+
+                            <button
+                              type="button"
+                              aria-label={`Follow ${peer.displayName}`}
+                              aria-pressed={isFollowing}
+                              onClick={() => onToggleFollowPeer(peer.peerId)}
+                              className={`studio-chip min-h-10 shrink-0 gap-1.5 rounded-xl px-3 text-[12px] font-semibold ${
+                                isFollowing ? 'studio-chip-active' : ''
+                              }`}
+                            >
+                              <Focus className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                              <span>{isFollowing ? 'Following' : 'Follow'}</span>
+                            </button>
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          aria-label={`Follow ${peer.displayName}`}
-                          aria-pressed={isFollowing}
-                          onClick={() => onToggleFollowPeer(peer.peerId)}
-                          className={`studio-chip min-h-10 shrink-0 gap-1.5 rounded-xl px-3 text-[12px] font-semibold ${
-                            isFollowing ? 'studio-chip-active' : ''
-                          }`}
-                        >
-                          <Focus className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
-                          <span>{isFollowing ? 'Following' : 'Follow'}</span>
-                        </button>
+                        {isPeerInVoice && isVoiceJoined ? (
+                          <div className="flex items-center gap-2.5 border-t border-[var(--studio-divider)] pt-1">
+                            <label
+                              htmlFor={`${idPrefix}-peer-vol-${peer.peerId}`}
+                              className="shrink-0 text-[11px] font-medium text-[var(--studio-fg-muted)]"
+                            >
+                              Volume
+                            </label>
+                            <input
+                              id={`${idPrefix}-peer-vol-${peer.peerId}`}
+                              type="range"
+                              min={0}
+                              max={200}
+                              step={5}
+                              aria-label={`Volume for ${peer.displayName}`}
+                              value={peerVolumePct}
+                              onChange={(e) =>
+                                onSetPeerVolume?.(peer.peerId, Number(e.target.value) / 100)
+                              }
+                              className="studio-slider min-w-0 flex-1"
+                            />
+                            <span className="w-10 shrink-0 text-right text-[11px] font-medium tabular-nums text-[var(--studio-fg)]">
+                              {peerVolumePct}%
+                            </span>
+                          </div>
+                        ) : null}
                       </li>
                     );
                   })}

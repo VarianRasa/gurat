@@ -47,6 +47,7 @@ import {
   requestCollabJoinToken,
 } from './services/collabApi';
 import { CollabClient } from './engine/collab/CollabClient';
+import { CollabVoiceManager } from './engine/collab/CollabVoiceManager';
 import { parseCollabInviteInput } from './engine/collab/CollabProtocol';
 import { serializeGuratProject } from './storage/GuratSerializer';
 import {
@@ -267,6 +268,7 @@ export default function App() {
   const collabModalOpen = useGuratStore((s) => s.collabModalOpen);
   const collabState = useGuratStore((s) => s.collabState);
   const collabBadges = useGuratStore((s) => s.collabBadges);
+  const collabVoiceState = useGuratStore((s) => s.collabVoiceState);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const setLayersCanvasId = useGuratStore((s) => s.setLayersCanvasId);
   const setStudioHubOpen = useGuratStore((s) => s.setStudioHubOpen);
@@ -324,6 +326,7 @@ export default function App() {
   const engineRef = useRef<GuratEngine | null>(engine);
   engineRef.current = engine;
   const collabClientRef = useRef<CollabClient | null>(null);
+  const collabVoiceRef = useRef<CollabVoiceManager | null>(null);
   const autoJoinedUrlRef = useRef(false);
   const autoUpgradedRoomRef = useRef<string | null>(null);
 
@@ -331,12 +334,40 @@ export default function App() {
     return () => {
       videoAbortRef.current?.abort();
       videoAbortRef.current = null;
+      collabVoiceRef.current?.dispose();
+      collabVoiceRef.current = null;
       collabClientRef.current?.disconnect();
       collabClientRef.current = null;
     };
   }, []);
 
+  const getOrCreateCollabVoice = useCallback((): CollabVoiceManager => {
+    if (collabVoiceRef.current) return collabVoiceRef.current;
+
+    const voice = new CollabVoiceManager({
+      onStateChange(next) {
+        useGuratStore.getState().setCollabVoiceState(next);
+      },
+      onSendVoiceJoin(muted) {
+        collabClientRef.current?.sendVoiceJoin(muted);
+      },
+      onSendVoiceLeave() {
+        collabClientRef.current?.sendVoiceLeave();
+      },
+      onSendVoiceMute(muted) {
+        collabClientRef.current?.sendVoiceMute(muted);
+      },
+      onSendSignal(signal) {
+        collabClientRef.current?.sendVoiceSignal(signal);
+      },
+    });
+
+    collabVoiceRef.current = voice;
+    return voice;
+  }, []);
+
   const getOrCreateCollabClient = useCallback((): CollabClient => {
+    getOrCreateCollabVoice();
     if (collabClientRef.current) return collabClientRef.current;
 
     const client = new CollabClient({
@@ -349,6 +380,7 @@ export default function App() {
         activeEngine?.setReadOnlyViewerMode?.(isViewer);
         if (next.status === 'disconnected') {
           useGuratStore.getState().setCollabBadges([]);
+          collabVoiceRef.current?.leaveVoice(false);
         }
       },
       onWelcomeSnapshot(snapshotJson) {
@@ -375,6 +407,15 @@ export default function App() {
       onFollowCamera(camera, projection) {
         engineRef.current?.followRemoteCamera?.(camera, projection);
       },
+      onRemoteVoiceState(peerId, joined, muted) {
+        collabVoiceRef.current?.handleRemoteVoiceState(peerId, joined, muted);
+      },
+      onRemoteVoiceSignal(signal) {
+        void collabVoiceRef.current?.handleIncomingSignal(signal);
+      },
+      onPeerLeft(peerId) {
+        collabVoiceRef.current?.handlePeerLeftRoom(peerId);
+      },
       onNotice(message) {
         useGuratStore.getState().showToast(message);
       },
@@ -387,7 +428,7 @@ export default function App() {
 
     collabClientRef.current = client;
     return client;
-  }, []);
+  }, [getOrCreateCollabVoice]);
 
   const handleCreateCollabRoom = useCallback(async () => {
     const activeEngine = engineRef.current;
@@ -502,6 +543,7 @@ export default function App() {
   );
 
   const handleLeaveCollabRoom = useCallback(() => {
+    collabVoiceRef.current?.leaveVoice(false);
     collabClientRef.current?.disconnect();
     engineRef.current?.setReadOnlyViewerMode?.(false);
     engineRef.current?.setCollabPeers?.([]);
@@ -513,6 +555,7 @@ export default function App() {
 
   const handleEndCollabRoomForAll = useCallback(() => {
     const roomId = useGuratStore.getState().collabState.roomId;
+    collabVoiceRef.current?.leaveVoice(false);
     collabClientRef.current?.endRoomForAll();
     if (roomId) {
       void closeCollabRoom(roomId).catch(() => {});
@@ -525,6 +568,62 @@ export default function App() {
     autoUpgradedRoomRef.current = null;
     updateCollabUrlQuery(null);
   }, [setCollabBadges]);
+
+  const handleJoinVoice = useCallback(() => {
+    const currentCollab = useGuratStore.getState().collabState;
+    const selfPeerId = currentCollab.self?.peerId;
+    if (!selfPeerId) return;
+    const existingVoicePeers = currentCollab.peers
+      .filter((p) => p.voiceJoined)
+      .map((p) => ({ peerId: p.peerId, muted: Boolean(p.voiceMuted) }));
+    const voice = getOrCreateCollabVoice();
+    void voice.joinVoice(selfPeerId, existingVoicePeers);
+  }, [getOrCreateCollabVoice]);
+
+  const handleLeaveVoice = useCallback(() => {
+    collabVoiceRef.current?.leaveVoice(true);
+  }, []);
+
+  const handleToggleSelfMute = useCallback(() => {
+    const voice = getOrCreateCollabVoice();
+    voice.setSelfMuted(!useGuratStore.getState().collabVoiceState.selfMuted);
+  }, [getOrCreateCollabVoice]);
+
+  const handleSetSelfVolume = useCallback(
+    (volume: number) => {
+      getOrCreateCollabVoice().setSelfVolume(volume);
+    },
+    [getOrCreateCollabVoice],
+  );
+
+  const handleSetMasterVolume = useCallback(
+    (volume: number) => {
+      getOrCreateCollabVoice().setMasterVolume(volume);
+    },
+    [getOrCreateCollabVoice],
+  );
+
+  const handleToggleDeafen = useCallback(() => {
+    const voice = getOrCreateCollabVoice();
+    voice.setDeafened(!useGuratStore.getState().collabVoiceState.deafened);
+  }, [getOrCreateCollabVoice]);
+
+  const handleTogglePeerMute = useCallback(
+    (peerId: string) => {
+      const prev = Boolean(
+        useGuratStore.getState().collabVoiceState.peers[peerId]?.localMuted,
+      );
+      getOrCreateCollabVoice().setPeerMuted(peerId, !prev);
+    },
+    [getOrCreateCollabVoice],
+  );
+
+  const handleSetPeerVolume = useCallback(
+    (peerId: string, volume: number) => {
+      getOrCreateCollabVoice().setPeerVolume(peerId, volume);
+    },
+    [getOrCreateCollabVoice],
+  );
 
   // Forward engine collab events to CollabClient and track projected 3D peer badges.
   useEffect(() => {
@@ -2361,6 +2460,7 @@ export default function App() {
           void handleQuickSave();
         }}
         saveStatus={saveStatus}
+        onToggleVoiceMute={handleToggleSelfMute}
       />
 
       <BrushSidebar
@@ -2618,6 +2718,15 @@ export default function App() {
             onSendChat={(text) => {
               collabClientRef.current?.sendChat(text);
             }}
+            voiceState={collabVoiceState}
+            onJoinVoice={handleJoinVoice}
+            onLeaveVoice={handleLeaveVoice}
+            onToggleSelfMute={handleToggleSelfMute}
+            onSetSelfVolume={handleSetSelfVolume}
+            onSetMasterVolume={handleSetMasterVolume}
+            onToggleDeafen={handleToggleDeafen}
+            onTogglePeerMute={handleTogglePeerMute}
+            onSetPeerVolume={handleSetPeerVolume}
           />
         ) : null}
 

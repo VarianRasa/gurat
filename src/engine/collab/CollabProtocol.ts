@@ -27,6 +27,71 @@ export interface CollabPeer {
   color: string;
   role: CollabRole;
   isHost: boolean;
+  voiceJoined?: boolean;
+  voiceMuted?: boolean;
+}
+
+export type CollabVoiceSignalType = 'offer' | 'answer' | 'ice';
+
+export interface CollabVoiceSignalPayload {
+  targetPeerId: string;
+  signalType: CollabVoiceSignalType;
+  sdp?: string;
+  candidate?: {
+    candidate: string;
+    sdpMid?: string | null;
+    sdpMLineIndex?: number | null;
+  };
+}
+
+export interface CollabVoiceIncomingSignal {
+  fromPeerId: string;
+  signalType: CollabVoiceSignalType;
+  sdp?: string;
+  candidate?: {
+    candidate: string;
+    sdpMid?: string | null;
+    sdpMLineIndex?: number | null;
+  };
+}
+
+export interface CollabVoicePeerAudioState {
+  peerId: string;
+  joined: boolean;
+  remoteMuted: boolean;
+  localMuted: boolean;
+  volume: number;
+  speaking: boolean;
+  level: number;
+  connected: boolean;
+}
+
+export interface CollabVoiceStateSnapshot {
+  joined: boolean;
+  connecting: boolean;
+  selfMuted: boolean;
+  selfVolume: number;
+  masterVolume: number;
+  deafened: boolean;
+  selfSpeaking: boolean;
+  selfLevel: number;
+  peers: Record<string, CollabVoicePeerAudioState>;
+  error: string | null;
+}
+
+export function createDefaultVoiceState(): CollabVoiceStateSnapshot {
+  return {
+    joined: false,
+    connecting: false,
+    selfMuted: false,
+    selfVolume: 1,
+    masterVolume: 1,
+    deafened: false,
+    selfSpeaking: false,
+    selfLevel: 0,
+    peers: {},
+    error: null,
+  };
 }
 
 export interface CollabCursorPayload {
@@ -83,6 +148,20 @@ export type CollabClientMessage =
   | { type: 'scene:patch'; patch: CollabScenePatch }
   | { type: 'sync:snapshot'; snapshotJson: string }
   | { type: 'chat:send'; text: string }
+  | { type: 'voice:join'; muted?: boolean }
+  | { type: 'voice:leave' }
+  | { type: 'voice:mute'; muted: boolean }
+  | {
+      type: 'voice:signal';
+      targetPeerId: string;
+      signalType: CollabVoiceSignalType;
+      sdp?: string;
+      candidate?: {
+        candidate: string;
+        sdpMid?: string | null;
+        sdpMLineIndex?: number | null;
+      };
+    }
   | { type: 'room:close' };
 
 export type CollabServerMessage =
@@ -106,6 +185,18 @@ export type CollabServerMessage =
   | { type: 'scene:patch'; peerId: string; seq: number; patch: CollabScenePatch }
   | { type: 'sync:ack'; seq: number }
   | { type: 'chat:msg'; message: CollabChatMessage }
+  | { type: 'voice:state'; peerId: string; joined: boolean; muted: boolean }
+  | {
+      type: 'voice:signal';
+      fromPeerId: string;
+      signalType: CollabVoiceSignalType;
+      sdp?: string;
+      candidate?: {
+        candidate: string;
+        sdpMid?: string | null;
+        sdpMLineIndex?: number | null;
+      };
+    }
   | { type: 'pong'; ts: number; serverTs: number }
   | { type: 'room:closed'; reason: string }
   | { type: 'error'; code: string; message: string };

@@ -979,4 +979,433 @@ describe('GuratCollabRoom Durable Object (WebSocket Hibernation + SQLite)', () =
     );
     expect(bobSocket.sent).toHaveLength(0);
   });
+
+  it('handles voice:join, voice:mute, voice:leave for editors and viewers, reflects state in room:welcome, and writes 0 SQLite rows', async () => {
+    const { pairs } = installMockWebSocketPair();
+    const doState = new MockDurableObjectState();
+    const roomId = 'RoomVoice1234';
+    const room = new GuratCollabRoom(doState, {
+      COLLAB_ROOMS: {
+        idFromName: () => roomId,
+        get: () => ({ fetch: async () => new Response('ok') }),
+      },
+      COLLAB_TOKEN_SECRET: TEST_COLLAB_SECRET,
+    });
+
+    const now = Math.floor(Date.now() / 1000);
+    const editorToken = await signCollabToken(
+      {
+        roomId,
+        peerId: 'peer-editor',
+        userId: 'user-editor',
+        displayName: 'Host Editor',
+        username: 'host_ed',
+        color: '#38bdf8',
+        role: 'editor',
+        isHost: true,
+        iat: now,
+        exp: now + 3600,
+      },
+      TEST_COLLAB_SECRET,
+    );
+    const viewerToken = await signCollabToken(
+      {
+        roomId,
+        peerId: 'peer-viewer',
+        userId: null,
+        displayName: 'Guest Viewer',
+        username: null,
+        color: '#f97316',
+        role: 'viewer',
+        isHost: false,
+        iat: now,
+        exp: now + 3600,
+      },
+      TEST_COLLAB_SECRET,
+    );
+    const lateToken = await signCollabToken(
+      {
+        roomId,
+        peerId: 'peer-late',
+        userId: 'user-late',
+        displayName: 'Late Joiner',
+        username: 'late_j',
+        color: '#a855f7',
+        role: 'editor',
+        isHost: false,
+        iat: now,
+        exp: now + 3600,
+      },
+      TEST_COLLAB_SECRET,
+    );
+
+    await room.fetch(
+      new Request(`https://gurat-collab.example.workers.dev/ws?room=${roomId}&token=${editorToken}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+    );
+    await room.fetch(
+      new Request(`https://gurat-collab.example.workers.dev/ws?room=${roomId}&token=${viewerToken}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+    );
+
+    const editorSocket = pairs[0][1];
+    const viewerSocket = pairs[1][1];
+
+    // Initial room:welcome and peer:join include default voice fields
+    expect(editorSocket.sent[0]).toMatchObject({
+      type: 'room:welcome',
+      self: expect.objectContaining({
+        peerId: 'peer-editor',
+        voiceJoined: false,
+        voiceMuted: true,
+      }),
+    });
+    expect(editorSocket.sent[1]).toMatchObject({
+      type: 'peer:join',
+      peer: expect.objectContaining({
+        peerId: 'peer-viewer',
+        voiceJoined: false,
+        voiceMuted: true,
+      }),
+    });
+    expect(viewerSocket.sent[0]).toMatchObject({
+      type: 'room:welcome',
+      self: expect.objectContaining({
+        peerId: 'peer-viewer',
+        voiceJoined: false,
+        voiceMuted: true,
+      }),
+      peers: [
+        expect.objectContaining({
+          peerId: 'peer-editor',
+          voiceJoined: false,
+          voiceMuted: true,
+        }),
+      ],
+    });
+
+    editorSocket.sent.length = 0;
+    viewerSocket.sent.length = 0;
+    const writesBefore = doState.sql.writeCount;
+
+    // voice:mute before voice:join is ignored (no broadcast, no attachment change)
+    await room.webSocketMessage(viewerSocket, JSON.stringify({ type: 'voice:mute', muted: false }));
+    expect(editorSocket.sent).toHaveLength(0);
+    expect(viewerSocket.sent).toHaveLength(0);
+
+    // Viewer joins voice unmuted -> allowed for viewer role, updates attachment, broadcasts to ALL
+    await room.webSocketMessage(viewerSocket, JSON.stringify({ type: 'voice:join', muted: false }));
+    expect(editorSocket.sent[0]).toEqual({
+      type: 'voice:state',
+      peerId: 'peer-viewer',
+      joined: true,
+      muted: false,
+    });
+    expect(viewerSocket.sent[0]).toEqual({
+      type: 'voice:state',
+      peerId: 'peer-viewer',
+      joined: true,
+      muted: false,
+    });
+    expect(viewerSocket.deserializeAttachment()).toMatchObject({
+      peerId: 'peer-viewer',
+      voiceJoined: true,
+      voiceMuted: false,
+    });
+
+    // Viewer still cannot draw even after joining voice
+    editorSocket.sent.length = 0;
+    viewerSocket.sent.length = 0;
+    await room.webSocketMessage(
+      viewerSocket,
+      JSON.stringify({ type: 'stroke:upsert', stroke: { id: 'denied-1' } }),
+    );
+    expect(editorSocket.sent).toHaveLength(0);
+    expect(viewerSocket.sent[0]).toMatchObject({ type: 'error', code: 'READ_ONLY' });
+
+    // Viewer mutes mic -> broadcasts updated voice:state to ALL
+    editorSocket.sent.length = 0;
+    viewerSocket.sent.length = 0;
+    await room.webSocketMessage(viewerSocket, JSON.stringify({ type: 'voice:mute', muted: true }));
+    expect(editorSocket.sent[0]).toEqual({
+      type: 'voice:state',
+      peerId: 'peer-viewer',
+      joined: true,
+      muted: true,
+    });
+    expect(viewerSocket.sent[0]).toEqual({
+      type: 'voice:state',
+      peerId: 'peer-viewer',
+      joined: true,
+      muted: true,
+    });
+
+    // Editor joins voice unmuted
+    editorSocket.sent.length = 0;
+    viewerSocket.sent.length = 0;
+    await room.webSocketMessage(editorSocket, JSON.stringify({ type: 'voice:join', muted: false }));
+    expect(editorSocket.sent[0]).toEqual({
+      type: 'voice:state',
+      peerId: 'peer-editor',
+      joined: true,
+      muted: false,
+    });
+    expect(viewerSocket.sent[0]).toEqual({
+      type: 'voice:state',
+      peerId: 'peer-editor',
+      joined: true,
+      muted: false,
+    });
+
+    // Late joiner receives persisted voiceJoined/voiceMuted inside room:welcome
+    await room.fetch(
+      new Request(`https://gurat-collab.example.workers.dev/ws?room=${roomId}&token=${lateToken}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+    );
+    const lateSocket = pairs[2][1];
+    expect(lateSocket.sent[0]).toMatchObject({
+      type: 'room:welcome',
+      peers: [
+        expect.objectContaining({
+          peerId: 'peer-editor',
+          voiceJoined: true,
+          voiceMuted: false,
+        }),
+        expect.objectContaining({
+          peerId: 'peer-viewer',
+          voiceJoined: true,
+          voiceMuted: true,
+        }),
+      ],
+    });
+
+    // Viewer leaves voice -> resets voiceJoined=false, voiceMuted=true and broadcasts to ALL
+    editorSocket.sent.length = 0;
+    viewerSocket.sent.length = 0;
+    lateSocket.sent.length = 0;
+    await room.webSocketMessage(viewerSocket, JSON.stringify({ type: 'voice:leave' }));
+    const leaveEvent = {
+      type: 'voice:state',
+      peerId: 'peer-viewer',
+      joined: false,
+      muted: true,
+    };
+    expect(editorSocket.sent[0]).toEqual(leaveEvent);
+    expect(viewerSocket.sent[0]).toEqual(leaveEvent);
+    expect(lateSocket.sent[0]).toEqual(leaveEvent);
+    expect(viewerSocket.deserializeAttachment()).toMatchObject({
+      peerId: 'peer-viewer',
+      voiceJoined: false,
+      voiceMuted: true,
+    });
+
+    // Zero SQLite writes for all voice signaling state updates
+    expect(doState.sql.writeCount).toBe(writesBefore);
+  });
+
+  it('routes voice:signal strictly to targetPeerId, silently drops offline/non-voice targets, and rejects invalid or >64 KiB payloads', async () => {
+    const { pairs } = installMockWebSocketPair();
+    const doState = new MockDurableObjectState();
+    const roomId = 'RoomSignal5678';
+    const room = new GuratCollabRoom(doState, {
+      COLLAB_ROOMS: {
+        idFromName: () => roomId,
+        get: () => ({ fetch: async () => new Response('ok') }),
+      },
+      COLLAB_TOKEN_SECRET: TEST_COLLAB_SECRET,
+    });
+
+    const now = Math.floor(Date.now() / 1000);
+    const makeToken = (peerId: string, role: 'editor' | 'viewer', isHost: boolean) =>
+      signCollabToken(
+        {
+          roomId,
+          peerId,
+          userId: role === 'editor' ? `user-${peerId}` : null,
+          displayName: peerId,
+          username: role === 'editor' ? peerId : null,
+          color: '#38bdf8',
+          role,
+          isHost,
+          iat: now,
+          exp: now + 3600,
+        },
+        TEST_COLLAB_SECRET,
+      );
+
+    await room.fetch(
+      new Request(
+        `https://gurat-collab.example.workers.dev/ws?room=${roomId}&token=${await makeToken('peer-a', 'editor', true)}`,
+        { headers: { Upgrade: 'websocket' } },
+      ),
+    );
+    await room.fetch(
+      new Request(
+        `https://gurat-collab.example.workers.dev/ws?room=${roomId}&token=${await makeToken('peer-b', 'viewer', false)}`,
+        { headers: { Upgrade: 'websocket' } },
+      ),
+    );
+    await room.fetch(
+      new Request(
+        `https://gurat-collab.example.workers.dev/ws?room=${roomId}&token=${await makeToken('peer-c', 'editor', false)}`,
+        { headers: { Upgrade: 'websocket' } },
+      ),
+    );
+
+    const sockA = pairs[0][1];
+    const sockB = pairs[1][1];
+    const sockC = pairs[2][1];
+
+    // A and B join voice; C stays out of voice initially
+    await room.webSocketMessage(sockA, JSON.stringify({ type: 'voice:join', muted: false }));
+    await room.webSocketMessage(sockB, JSON.stringify({ type: 'voice:join', muted: false }));
+
+    sockA.sent.length = 0;
+    sockB.sent.length = 0;
+    sockC.sent.length = 0;
+    const writesBefore = doState.sql.writeCount;
+
+    // 1. A sends SDP offer to B -> ONLY B receives it; C and A NEVER receive it
+    await room.webSocketMessage(
+      sockA,
+      JSON.stringify({
+        type: 'voice:signal',
+        targetPeerId: 'peer-b',
+        signalType: 'offer',
+        sdp: 'v=0\r\no=- 12345 2 IN IP4 127.0.0.1\r\n',
+      }),
+    );
+    expect(sockB.sent).toEqual([
+      {
+        type: 'voice:signal',
+        fromPeerId: 'peer-a',
+        signalType: 'offer',
+        sdp: 'v=0\r\no=- 12345 2 IN IP4 127.0.0.1\r\n',
+      },
+    ]);
+    expect(sockA.sent).toHaveLength(0);
+    expect(sockC.sent).toHaveLength(0);
+
+    // 2. B (viewer) sends ICE candidate back to A -> ONLY A receives it
+    sockB.sent.length = 0;
+    await room.webSocketMessage(
+      sockB,
+      JSON.stringify({
+        type: 'voice:signal',
+        targetPeerId: 'peer-a',
+        signalType: 'ice',
+        candidate: {
+          candidate: 'candidate:1 1 UDP 2122252543 192.0.2.1 54400 typ host',
+          sdpMid: '0',
+          sdpMLineIndex: 0,
+        },
+      }),
+    );
+    expect(sockA.sent).toEqual([
+      {
+        type: 'voice:signal',
+        fromPeerId: 'peer-b',
+        signalType: 'ice',
+        candidate: {
+          candidate: 'candidate:1 1 UDP 2122252543 192.0.2.1 54400 typ host',
+          sdpMid: '0',
+          sdpMLineIndex: 0,
+        },
+      },
+    ]);
+    expect(sockB.sent).toHaveLength(0);
+    expect(sockC.sent).toHaveLength(0);
+
+    // 3. Even when C joins voice too, B->A answer NEVER leaks to C
+    await room.webSocketMessage(sockC, JSON.stringify({ type: 'voice:join', muted: false }));
+    sockA.sent.length = 0;
+    sockB.sent.length = 0;
+    sockC.sent.length = 0;
+    await room.webSocketMessage(
+      sockB,
+      JSON.stringify({
+        type: 'voice:signal',
+        targetPeerId: 'peer-a',
+        signalType: 'answer',
+        sdp: 'v=0\r\ns=answer\r\n',
+      }),
+    );
+    expect(sockA.sent).toHaveLength(1);
+    expect(sockC.sent).toHaveLength(0);
+
+    // 4. Signal to peer not in voice or nonexistent peer silently drops without error
+    await room.webSocketMessage(sockC, JSON.stringify({ type: 'voice:leave' }));
+    sockA.sent.length = 0;
+    sockB.sent.length = 0;
+    sockC.sent.length = 0;
+    await room.webSocketMessage(
+      sockA,
+      JSON.stringify({
+        type: 'voice:signal',
+        targetPeerId: 'peer-c',
+        signalType: 'offer',
+        sdp: 'v=0\r\n',
+      }),
+    );
+    await room.webSocketMessage(
+      sockA,
+      JSON.stringify({
+        type: 'voice:signal',
+        targetPeerId: 'peer-missing',
+        signalType: 'offer',
+        sdp: 'v=0\r\n',
+      }),
+    );
+    expect(sockA.sent).toHaveLength(0);
+    expect(sockB.sent).toHaveLength(0);
+    expect(sockC.sent).toHaveLength(0);
+
+    // 5. Oversized payload (>64 KiB) is safely rejected and never forwarded
+    const hugeSdp = 'a'.repeat(65 * 1024);
+    await room.webSocketMessage(
+      sockA,
+      JSON.stringify({
+        type: 'voice:signal',
+        targetPeerId: 'peer-b',
+        signalType: 'offer',
+        sdp: hugeSdp,
+      }),
+    );
+    expect(sockB.sent).toHaveLength(0);
+    expect(sockC.sent).toHaveLength(0);
+    expect(sockA.sent[0]).toMatchObject({
+      type: 'error',
+      code: 'PAYLOAD_TOO_LARGE',
+    });
+
+    // 6. Invalid signalType or empty targetPeerId is safely rejected and never forwarded
+    sockA.sent.length = 0;
+    await room.webSocketMessage(
+      sockA,
+      JSON.stringify({
+        type: 'voice:signal',
+        targetPeerId: 'peer-b',
+        signalType: 'renegotiate',
+        sdp: 'v=0\r\n',
+      }),
+    );
+    await room.webSocketMessage(
+      sockA,
+      JSON.stringify({
+        type: 'voice:signal',
+        targetPeerId: '',
+        signalType: 'offer',
+        sdp: 'v=0\r\n',
+      }),
+    );
+    expect(sockB.sent).toHaveLength(0);
+    expect(sockA.sent).toHaveLength(2);
+    expect(sockA.sent[0]).toMatchObject({ type: 'error', code: 'INVALID_VOICE_SIGNAL' });
+    expect(sockA.sent[1]).toMatchObject({ type: 'error', code: 'INVALID_VOICE_SIGNAL' });
+
+    expect(doState.sql.writeCount).toBe(writesBefore);
+  });
 });

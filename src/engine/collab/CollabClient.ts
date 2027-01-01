@@ -13,6 +13,8 @@ import {
   type CollabScenePatch,
   type CollabServerMessage,
   type CollabStateSnapshot,
+  type CollabVoiceIncomingSignal,
+  type CollabVoiceSignalPayload,
 } from './CollabProtocol';
 
 const WS_OPEN = 1;
@@ -44,6 +46,9 @@ export interface CollabClientHandlers {
   onRemoteFillDelete(fillId: string): void;
   onRemoteScenePatch(patch: CollabScenePatch): void;
   onFollowCamera(camera: CameraState, projection?: CameraProjection): void;
+  onRemoteVoiceState?(peerId: string, joined: boolean, muted: boolean): void;
+  onRemoteVoiceSignal?(signal: CollabVoiceIncomingSignal): void;
+  onPeerLeft?(peerId: string): void;
   onNotice?(message: string): void;
   getLocalSnapshotJson?(): string | null;
 }
@@ -308,6 +313,28 @@ export class CollabClient {
     this.sendMessage({ type: 'chat:send', text: trimmed });
   }
 
+  sendVoiceJoin(muted: boolean): void {
+    this.sendMessage({ type: 'voice:join', muted: Boolean(muted) });
+  }
+
+  sendVoiceLeave(): void {
+    this.sendMessage({ type: 'voice:leave' });
+  }
+
+  sendVoiceMute(muted: boolean): void {
+    this.sendMessage({ type: 'voice:mute', muted: Boolean(muted) });
+  }
+
+  sendVoiceSignal(signal: CollabVoiceSignalPayload): void {
+    this.sendMessage({
+      type: 'voice:signal',
+      targetPeerId: signal.targetPeerId,
+      signalType: signal.signalType,
+      ...(signal.sdp !== undefined ? { sdp: signal.sdp } : {}),
+      ...(signal.candidate !== undefined ? { candidate: signal.candidate } : {}),
+    });
+  }
+
   setFollowingPeer(peerId: string | null): void {
     if (peerId === null) {
       if (this.state.followingPeerId !== null) {
@@ -410,6 +437,8 @@ export class CollabClient {
           .filter((p) => p.peerId !== msg.self.peerId)
           .map((peer) => ({
             ...peer,
+            voiceJoined: Boolean(peer.voiceJoined),
+            voiceMuted: peer.voiceMuted ?? true,
             cursor: null,
             lastSeenAt: nowWall,
           }));
@@ -418,13 +447,27 @@ export class CollabClient {
           ...this.state,
           status: 'connected',
           roomId: msg.roomId,
-          self: { ...msg.self },
+          self: {
+            ...msg.self,
+            voiceJoined: Boolean(msg.self.voiceJoined),
+            voiceMuted: msg.self.voiceMuted ?? true,
+          },
           peers: remotePeers,
           chatMessages: msg.chatHistory.slice(-MAX_CHAT_HISTORY),
           unreadChatCount: 0,
           error: null,
         };
         this.emitState();
+
+        for (const peer of remotePeers) {
+          if (peer.voiceJoined === true) {
+            this.handlers.onRemoteVoiceState?.(
+              peer.peerId,
+              Boolean(peer.voiceJoined),
+              peer.voiceMuted ?? true,
+            );
+          }
+        }
 
         if (msg.snapshotJson !== null && msg.snapshotJson.length > 0) {
           this.handlers.onWelcomeSnapshot(msg.snapshotJson);
@@ -470,6 +513,7 @@ export class CollabClient {
         const leaving = this.state.peers.find((p) => p.peerId === msg.peerId);
         this.state.peers = this.state.peers.filter((p) => p.peerId !== msg.peerId);
         this.handlers.onRemoteLiveStroke(msg.peerId, null);
+        this.handlers.onPeerLeft?.(msg.peerId);
 
         if (this.state.followingPeerId === msg.peerId) {
           this.state.followingPeerId = null;
@@ -555,6 +599,39 @@ export class CollabClient {
           this.state.unreadChatCount += 1;
         }
         this.emitState();
+        break;
+      }
+
+      case 'voice:state': {
+        if (msg.peerId === selfPeerId && this.state.self) {
+          this.state.self = {
+            ...this.state.self,
+            voiceJoined: msg.joined,
+            voiceMuted: msg.muted,
+          };
+          this.emitState();
+        } else {
+          const peer = this.state.peers.find((p) => p.peerId === msg.peerId);
+          if (peer) {
+            peer.voiceJoined = msg.joined;
+            peer.voiceMuted = msg.muted;
+          }
+          this.emitState();
+          if (msg.peerId !== selfPeerId) {
+            this.handlers.onRemoteVoiceState?.(msg.peerId, msg.joined, msg.muted);
+          }
+        }
+        break;
+      }
+
+      case 'voice:signal': {
+        if (msg.fromPeerId === selfPeerId) return;
+        this.handlers.onRemoteVoiceSignal?.({
+          fromPeerId: msg.fromPeerId,
+          signalType: msg.signalType,
+          sdp: msg.sdp,
+          candidate: msg.candidate,
+        });
         break;
       }
 

@@ -16,6 +16,8 @@ import {
   Layers,
   Magnet,
   Menu,
+  Mic,
+  MicOff,
   Minus,
   Moon,
   MoreVertical,
@@ -48,6 +50,7 @@ export interface TopBarProps {
   onOpenExport(): void;
   onQuickSave(): void;
   saveStatus?: string;
+  onToggleVoiceMute?: () => void;
 }
 
 function EllipseGlyph() {
@@ -74,6 +77,7 @@ export function TopBar({
   onOpenExport,
   onQuickSave,
   saveStatus,
+  onToggleVoiceMute,
 }: TopBarProps) {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
@@ -101,6 +105,7 @@ export function TopBar({
   const pwaInstallAvailable = useGuratStore((s) => s.pwaInstallAvailable);
   const triggerPwaInstall = useGuratStore((s) => s.triggerPwaInstall);
   const collabState = useGuratStore((s) => s.collabState);
+  const collabVoiceState = useGuratStore((s) => s.collabVoiceState);
   const collabModalOpen = useGuratStore((s) => s.collabModalOpen);
   const setCollabModalOpen = useGuratStore((s) => s.setCollabModalOpen);
 
@@ -157,6 +162,9 @@ export function TopBar({
     collabState.status === 'connected' ||
     collabState.status === 'connecting' ||
     collabState.status === 'reconnecting';
+  const showQuickVoiceMute =
+    (collabState.status === 'connected' || collabState.status === 'reconnecting') &&
+    collabVoiceState.joined;
   const collabParticipantCount = collabState.peers.length + 1;
   const roundedMm = Math.round(Math.max(18, Math.min(120, snapshot.focalLengthMm)));
   const canDuplicate =
@@ -665,6 +673,33 @@ export function TopBar({
                 <Users className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
               )}
             </button>
+
+            {showQuickVoiceMute ? (
+              <button
+                type="button"
+                onClick={() => onToggleVoiceMute?.()}
+                aria-label={collabVoiceState.selfMuted ? 'Unmute microphone' : 'Mute microphone'}
+                aria-pressed={collabVoiceState.selfMuted}
+                title={collabVoiceState.selfMuted ? 'Unmute mic' : 'Mute mic'}
+                className={`studio-btn h-10 w-10 min-h-10 shrink-0 ${
+                  collabVoiceState.selfMuted
+                    ? 'bg-[var(--studio-danger-bg)] text-[var(--studio-danger)] hover:bg-[var(--studio-danger-bg)]'
+                    : `border border-emerald-500/35 bg-emerald-500/12 text-[var(--studio-fg)] hover:bg-emerald-500/20 ${
+                        collabVoiceState.selfSpeaking ? 'ring-2 ring-emerald-500/60' : ''
+                      }`
+                }`}
+              >
+                {collabVoiceState.selfMuted ? (
+                  <MicOff
+                    className="h-4 w-4 shrink-0 text-[var(--studio-danger)]"
+                    strokeWidth={1.8}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Mic className="h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+                )}
+              </button>
+            ) : null}
 
             <button
               type="button"

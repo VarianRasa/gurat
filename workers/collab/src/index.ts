@@ -11,6 +11,16 @@ export interface CollabPeerAttachment {
   color: string;
   role: CollabRole;
   isHost: boolean;
+  voiceJoined?: boolean;
+  voiceMuted?: boolean;
+}
+
+export type CollabVoiceSignalType = 'offer' | 'answer' | 'ice';
+
+export interface CollabVoiceIceCandidate {
+  candidate: string;
+  sdpMid?: string | null;
+  sdpMLineIndex?: number | null;
 }
 
 export interface CollabTokenPayload extends CollabPeerAttachment {
@@ -101,6 +111,7 @@ interface RoomChatRow {
 }
 
 const MAX_WS_MESSAGE_BYTES = 8 * 1024 * 1024; // 8 MiB
+const MAX_VOICE_SIGNAL_BYTES = 64 * 1024; // 64 KiB
 const MAX_CHAT_HISTORY = 80;
 const MAX_CHAT_TEXT_LEN = 400;
 const ROOM_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
@@ -358,6 +369,43 @@ function sanitizeChatText(raw: unknown): string | null {
   return cleaned;
 }
 
+function isVoiceSignalType(value: unknown): value is CollabVoiceSignalType {
+  return value === 'offer' || value === 'answer' || value === 'ice';
+}
+
+function sanitizeVoiceCandidate(value: unknown): CollabVoiceIceCandidate | null | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const obj = value as Record<string, unknown>;
+  if (typeof obj.candidate !== 'string') return null;
+  const out: CollabVoiceIceCandidate = {
+    candidate: obj.candidate,
+  };
+  if (obj.sdpMid !== undefined) {
+    if (obj.sdpMid !== null && typeof obj.sdpMid !== 'string') return null;
+    out.sdpMid = obj.sdpMid;
+  }
+  if (obj.sdpMLineIndex !== undefined) {
+    if (obj.sdpMLineIndex !== null && !isFiniteNumber(obj.sdpMLineIndex)) return null;
+    out.sdpMLineIndex = obj.sdpMLineIndex;
+  }
+  return out;
+}
+
+function normalizePeerVoiceFields(peer: CollabPeerAttachment): CollabPeerAttachment {
+  return {
+    peerId: peer.peerId,
+    userId: peer.userId,
+    displayName: peer.displayName,
+    username: peer.username,
+    color: peer.color,
+    role: peer.role,
+    isHost: peer.isHost,
+    voiceJoined: Boolean(peer.voiceJoined),
+    voiceMuted: peer.voiceMuted ?? true,
+  };
+}
+
 function isPeerAttachment(value: unknown): value is CollabPeerAttachment {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const obj = value as Record<string, unknown>;
@@ -369,7 +417,9 @@ function isPeerAttachment(value: unknown): value is CollabPeerAttachment {
     (obj.username === null || typeof obj.username === 'string') &&
     typeof obj.color === 'string' &&
     (obj.role === 'editor' || obj.role === 'viewer') &&
-    typeof obj.isHost === 'boolean'
+    typeof obj.isHost === 'boolean' &&
+    (obj.voiceJoined === undefined || typeof obj.voiceJoined === 'boolean') &&
+    (obj.voiceMuted === undefined || typeof obj.voiceMuted === 'boolean')
   );
 }
 
@@ -495,7 +545,7 @@ export class GuratCollabRoom {
   private readPeer(ws: HibernationWebSocket): CollabPeerAttachment | null {
     try {
       const attachment = ws.deserializeAttachment();
-      return isPeerAttachment(attachment) ? attachment : null;
+      return isPeerAttachment(attachment) ? normalizePeerVoiceFields(attachment) : null;
     } catch {
       return null;
     }
@@ -576,6 +626,8 @@ export class GuratCollabRoom {
       color: verified.color,
       role: verified.role,
       isHost: verified.isHost,
+      voiceJoined: false,
+      voiceMuted: true,
     };
 
     this.state.acceptWebSocket(server);
@@ -837,6 +889,152 @@ export class GuratCollabRoom {
         type: 'chat:msg',
         message: chatMessage,
       });
+      return;
+    }
+
+    if (type === 'voice:join') {
+      const updatedPeer: CollabPeerAttachment = {
+        ...peer,
+        voiceJoined: true,
+        voiceMuted: Boolean(msg.muted),
+      };
+      ws.serializeAttachment(updatedPeer);
+      this.broadcast({
+        type: 'voice:state',
+        peerId: updatedPeer.peerId,
+        joined: true,
+        muted: Boolean(updatedPeer.voiceMuted),
+      });
+      return;
+    }
+
+    if (type === 'voice:leave') {
+      const updatedPeer: CollabPeerAttachment = {
+        ...peer,
+        voiceJoined: false,
+        voiceMuted: true,
+      };
+      ws.serializeAttachment(updatedPeer);
+      this.broadcast({
+        type: 'voice:state',
+        peerId: updatedPeer.peerId,
+        joined: false,
+        muted: true,
+      });
+      return;
+    }
+
+    if (type === 'voice:mute') {
+      if (peer.voiceJoined !== true) {
+        return;
+      }
+      const updatedPeer: CollabPeerAttachment = {
+        ...peer,
+        voiceJoined: true,
+        voiceMuted: Boolean(msg.muted),
+      };
+      ws.serializeAttachment(updatedPeer);
+      this.broadcast({
+        type: 'voice:state',
+        peerId: updatedPeer.peerId,
+        joined: true,
+        muted: Boolean(updatedPeer.voiceMuted),
+      });
+      return;
+    }
+
+    if (type === 'voice:signal') {
+      if (textEncoder.encode(rawText).byteLength > MAX_VOICE_SIGNAL_BYTES) {
+        this.sendJson(ws, {
+          type: 'error',
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'Voice signal payload exceeds 64 KiB limit.',
+        });
+        return;
+      }
+
+      const targetPeerId = typeof msg.targetPeerId === 'string' ? msg.targetPeerId.trim() : '';
+      if (!targetPeerId || targetPeerId.length > 128 || !isVoiceSignalType(msg.signalType)) {
+        this.sendJson(ws, {
+          type: 'error',
+          code: 'INVALID_VOICE_SIGNAL',
+          message: 'Voice signal requires valid targetPeerId and signalType.',
+        });
+        return;
+      }
+
+      if (msg.sdp !== undefined && typeof msg.sdp !== 'string') {
+        this.sendJson(ws, {
+          type: 'error',
+          code: 'INVALID_VOICE_SIGNAL',
+          message: 'Voice signal sdp must be a string.',
+        });
+        return;
+      }
+
+      const candidate = sanitizeVoiceCandidate(msg.candidate);
+      if (candidate === null) {
+        this.sendJson(ws, {
+          type: 'error',
+          code: 'INVALID_VOICE_SIGNAL',
+          message: 'Voice signal candidate is malformed.',
+        });
+        return;
+      }
+
+      if (targetPeerId === peer.peerId) {
+        return;
+      }
+
+      let targetSocket: HibernationWebSocket | null = null;
+      for (const socket of this.state.getWebSockets()) {
+        if (socket === ws) continue;
+        const candidatePeer = this.readPeer(socket);
+        if (candidatePeer && candidatePeer.peerId === targetPeerId) {
+          if (candidatePeer.voiceJoined === true) {
+            targetSocket = socket;
+          }
+          break;
+        }
+      }
+
+      if (!targetSocket) {
+        return;
+      }
+
+      const outgoing: {
+        type: 'voice:signal';
+        fromPeerId: string;
+        signalType: CollabVoiceSignalType;
+        sdp?: string;
+        candidate?: CollabVoiceIceCandidate;
+      } = {
+        type: 'voice:signal',
+        fromPeerId: peer.peerId,
+        signalType: msg.signalType,
+      };
+      if (typeof msg.sdp === 'string') {
+        outgoing.sdp = msg.sdp;
+      }
+      if (candidate !== undefined) {
+        outgoing.candidate = candidate;
+      }
+
+      const serializedOutgoing = JSON.stringify(outgoing);
+      if (textEncoder.encode(serializedOutgoing).byteLength > MAX_VOICE_SIGNAL_BYTES) {
+        this.sendJson(ws, {
+          type: 'error',
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'Voice signal payload exceeds 64 KiB limit.',
+        });
+        return;
+      }
+
+      try {
+        targetSocket.send(serializedOutgoing);
+      } catch {
+        // Target socket may have already closed.
+      }
       return;
     }
 

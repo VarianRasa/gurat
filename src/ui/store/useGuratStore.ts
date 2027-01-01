@@ -13,8 +13,10 @@ import type {
 } from '../../services/communityApi';
 import {
   createDefaultCollabState,
+  createDefaultVoiceState,
   type CollabProjectedBadge,
   type CollabStateSnapshot,
+  type CollabVoiceStateSnapshot,
 } from '../../engine/collab/CollabProtocol';
 
 export type OpenPopover =
@@ -142,6 +144,7 @@ export interface GuratStoreState {
   collabModalOpen: boolean;
   collabState: CollabStateSnapshot;
   collabBadges: CollabProjectedBadge[];
+  collabVoiceState: CollabVoiceStateSnapshot;
   attachEngine(engine: GuratEngine): () => void;
   setOpenPopover(p: OpenPopover): void;
   togglePopover(p: Exclude<OpenPopover, 'none'>): void;
@@ -188,6 +191,7 @@ export interface GuratStoreState {
   setCollabModalOpen(open: boolean): void;
   setCollabState(state: CollabStateSnapshot): void;
   setCollabBadges(badges: CollabProjectedBadge[]): void;
+  setCollabVoiceState(state: CollabVoiceStateSnapshot): void;
 }
 
 function applyThemeToDocument(theme: ThemeMode): void {
@@ -265,6 +269,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   collabModalOpen: false,
   collabState: createDefaultCollabState(),
   collabBadges: [],
+  collabVoiceState: createDefaultVoiceState(),
 
   attachEngine(engine) {
     applyThemeToDocument(get().theme);
@@ -590,5 +595,9 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
 
   setCollabBadges(collabBadges) {
     set({ collabBadges });
+  },
+
+  setCollabVoiceState(collabVoiceState) {
+    set({ collabVoiceState });
   },
 }));
