@@ -1,0 +1,225 @@
+import type {
+  CameraProjection,
+  CameraState,
+  CanvasPlaneData,
+  EnvironmentConfig,
+  FillPolygonData,
+  GroupData,
+  GuideData,
+  StrokeData,
+  Vec3,
+} from '../core/types';
+
+export type CollabRole = 'editor' | 'viewer';
+
+export type CollabConnectionStatus =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'error';
+
+export interface CollabPeer {
+  peerId: string;
+  userId: string | null;
+  displayName: string;
+  username: string | null;
+  color: string;
+  role: CollabRole;
+  isHost: boolean;
+}
+
+export interface CollabCursorPayload {
+  position: Vec3;
+  color: string;
+  tool: string;
+  isDrawing: boolean;
+  camera?: CameraState;
+  cameraProjection?: CameraProjection;
+}
+
+export interface CollabPeerPresence extends CollabPeer {
+  cursor: CollabCursorPayload | null;
+  lastSeenAt: number;
+}
+
+export interface CollabProjectedBadge {
+  peerId: string;
+  displayName: string;
+  color: string;
+  role: CollabRole;
+  x: number;
+  y: number;
+  visible: boolean;
+  isDrawing: boolean;
+}
+
+export interface CollabChatMessage {
+  id: string;
+  peerId: string;
+  displayName: string;
+  color: string;
+  role: CollabRole;
+  text: string;
+  createdAt: number;
+}
+
+export interface CollabScenePatch {
+  groups?: GroupData[];
+  canvases?: CanvasPlaneData[];
+  guides?: GuideData[];
+  environment?: EnvironmentConfig;
+  activeGroupId?: string;
+}
+
+export type CollabClientMessage =
+  | { type: 'ping'; ts: number }
+  | { type: 'cursor'; cursor: CollabCursorPayload }
+  | { type: 'stroke:live'; stroke: StrokeData | null }
+  | { type: 'stroke:upsert'; stroke: StrokeData }
+  | { type: 'stroke:delete'; strokeId: string }
+  | { type: 'fill:upsert'; fill: FillPolygonData }
+  | { type: 'fill:delete'; fillId: string }
+  | { type: 'scene:patch'; patch: CollabScenePatch }
+  | { type: 'sync:snapshot'; snapshotJson: string }
+  | { type: 'chat:send'; text: string }
+  | { type: 'room:close' };
+
+export type CollabServerMessage =
+  | {
+      type: 'room:welcome';
+      roomId: string;
+      self: CollabPeer;
+      peers: CollabPeer[];
+      seq: number;
+      snapshotJson: string | null;
+      chatHistory: CollabChatMessage[];
+    }
+  | { type: 'peer:join'; peer: CollabPeer }
+  | { type: 'peer:leave'; peerId: string }
+  | { type: 'cursor'; peerId: string; cursor: CollabCursorPayload }
+  | { type: 'stroke:live'; peerId: string; stroke: StrokeData | null }
+  | { type: 'stroke:upsert'; peerId: string; seq: number; stroke: StrokeData }
+  | { type: 'stroke:delete'; peerId: string; seq: number; strokeId: string }
+  | { type: 'fill:upsert'; peerId: string; seq: number; fill: FillPolygonData }
+  | { type: 'fill:delete'; peerId: string; seq: number; fillId: string }
+  | { type: 'scene:patch'; peerId: string; seq: number; patch: CollabScenePatch }
+  | { type: 'sync:ack'; seq: number }
+  | { type: 'chat:msg'; message: CollabChatMessage }
+  | { type: 'pong'; ts: number; serverTs: number }
+  | { type: 'room:closed'; reason: string }
+  | { type: 'error'; code: string; message: string };
+
+export interface CollabStateSnapshot {
+  status: CollabConnectionStatus;
+  roomId: string | null;
+  projectName: string | null;
+  shareUrl: string | null;
+  viewerUrl: string | null;
+  self: CollabPeer | null;
+  peers: CollabPeerPresence[];
+  followingPeerId: string | null;
+  rttMs: number | null;
+  chatMessages: CollabChatMessage[];
+  unreadChatCount: number;
+  requiresLoginToEdit: boolean;
+  error: string | null;
+}
+
+export interface ParsedCollabInvite {
+  roomId: string;
+  mode: 'edit' | 'view';
+}
+
+const VALID_ROOM_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
+
+export function createDefaultCollabState(): CollabStateSnapshot {
+  return {
+    status: 'disconnected',
+    roomId: null,
+    projectName: null,
+    shareUrl: null,
+    viewerUrl: null,
+    self: null,
+    peers: [],
+    followingPeerId: null,
+    rttMs: null,
+    chatMessages: [],
+    unreadChatCount: 0,
+    requiresLoginToEdit: false,
+    error: null,
+  };
+}
+
+function normalizeInviteMode(rawMode: string | null): 'edit' | 'view' {
+  const normalized = (rawMode ?? '').trim().toLowerCase();
+  return normalized === 'view' || normalized === 'viewer' ? 'view' : 'edit';
+}
+
+/**
+ * Parses either a raw room ID (e.g. "a1b2c3d4e5") or a full share URL
+ * (e.g. "https://gurat.pages.dev/?collab=a1b2c3d4e5&mode=view").
+ */
+export function parseCollabInviteInput(input: string): ParsedCollabInvite | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  // Raw room ID without URL delimiters or whitespace
+  if (VALID_ROOM_ID_RE.test(trimmed)) {
+    return { roomId: trimmed, mode: 'edit' };
+  }
+
+  // Reject inputs with whitespace inside a URL or query
+  if (/\s/.test(trimmed)) {
+    return null;
+  }
+
+  const looksLikeUrlOrQuery =
+    /^https?:\/\//i.test(trimmed) ||
+    trimmed.startsWith('?') ||
+    trimmed.includes('collab=') ||
+    trimmed.includes('/');
+
+  if (!looksLikeUrlOrQuery) {
+    return null;
+  }
+
+  let candidateUrl: URL;
+  try {
+    if (/^https?:\/\//i.test(trimmed)) {
+      candidateUrl = new URL(trimmed);
+    } else if (trimmed.startsWith('?')) {
+      candidateUrl = new URL(`https://gurat.local/${trimmed}`);
+    } else if (trimmed.startsWith('collab=')) {
+      candidateUrl = new URL(`https://gurat.local/?${trimmed}`);
+    } else {
+      candidateUrl = new URL(`https://${trimmed}`);
+    }
+  } catch {
+    return null;
+  }
+
+  let roomId = candidateUrl.searchParams.get('collab')?.trim() ?? '';
+  let rawMode = candidateUrl.searchParams.get('mode');
+
+  // Also support hash query params like #?collab=...&mode=view
+  if (!roomId && candidateUrl.hash.includes('collab=')) {
+    const hashQueryIndex = candidateUrl.hash.indexOf('?');
+    const hashQuery =
+      hashQueryIndex >= 0
+        ? candidateUrl.hash.slice(hashQueryIndex + 1)
+        : candidateUrl.hash.replace(/^#/, '');
+    const hashParams = new URLSearchParams(hashQuery);
+    roomId = hashParams.get('collab')?.trim() ?? '';
+    rawMode = hashParams.get('mode') ?? rawMode;
+  }
+
+  if (!VALID_ROOM_ID_RE.test(roomId)) {
+    return null;
+  }
+
+  return {
+    roomId,
+    mode: normalizeInviteMode(rawMode),
+  };
+}

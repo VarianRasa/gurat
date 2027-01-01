@@ -11,6 +11,11 @@ import type {
   AuthUser,
   CommunityTab,
 } from '../../services/communityApi';
+import {
+  createDefaultCollabState,
+  type CollabProjectedBadge,
+  type CollabStateSnapshot,
+} from '../../engine/collab/CollabProtocol';
 
 export type OpenPopover =
   | 'none'
@@ -134,6 +139,9 @@ export interface GuratStoreState {
   guideTemplates: GuideTemplate[];
   aiImageTo3DOpen: boolean;
   pwaInstallAvailable: boolean;
+  collabModalOpen: boolean;
+  collabState: CollabStateSnapshot;
+  collabBadges: CollabProjectedBadge[];
   attachEngine(engine: GuratEngine): () => void;
   setOpenPopover(p: OpenPopover): void;
   togglePopover(p: Exclude<OpenPopover, 'none'>): void;
@@ -177,6 +185,9 @@ export interface GuratStoreState {
   setAiImageTo3DOpen(open: boolean): void;
   setPwaInstallEvent(ev: BeforeInstallPromptEvent | null): void;
   triggerPwaInstall(): Promise<boolean>;
+  setCollabModalOpen(open: boolean): void;
+  setCollabState(state: CollabStateSnapshot): void;
+  setCollabBadges(badges: CollabProjectedBadge[]): void;
 }
 
 function applyThemeToDocument(theme: ThemeMode): void {
@@ -251,6 +262,9 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   guideTemplates: [],
   aiImageTo3DOpen: false,
   pwaInstallAvailable: false,
+  collabModalOpen: false,
+  collabState: createDefaultCollabState(),
+  collabBadges: [],
 
   attachEngine(engine) {
     applyThemeToDocument(get().theme);
@@ -560,5 +574,21 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
     } catch {
       return false;
     }
+  },
+
+  setCollabModalOpen(collabModalOpen) {
+    set(
+      collabModalOpen
+        ? { collabModalOpen: true, openPopover: 'none' }
+        : { collabModalOpen: false },
+    );
+  },
+
+  setCollabState(collabState) {
+    set({ collabState });
+  },
+
+  setCollabBadges(collabBadges) {
+    set({ collabBadges });
   },
 }));

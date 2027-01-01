@@ -42,6 +42,14 @@ import {
   formatAuthErrorMessage,
 } from './services/communityApi';
 import {
+  closeCollabRoom,
+  createCollabRoom,
+  requestCollabJoinToken,
+} from './services/collabApi';
+import { CollabClient } from './engine/collab/CollabClient';
+import { parseCollabInviteInput } from './engine/collab/CollabProtocol';
+import { serializeGuratProject } from './storage/GuratSerializer';
+import {
   importExternalBrushFile,
   type ExternalImportResult,
 } from './storage/ExternalBrushImporter';
@@ -63,6 +71,13 @@ import { TimelineBar } from './ui/components/TimelineBar';
 import { ReferenceBoardTray } from './ui/components/ReferenceBoardTray';
 import { StageDrawer } from './ui/components/StageDrawer';
 import { CameraCubeWidget } from './ui/components/CameraCubeWidget';
+import { CollabCursorsOverlay } from './ui/components/CollabCursorsOverlay';
+
+const CollabModal = lazy(() =>
+  import('./ui/components/CollabModal').then((m) => ({
+    default: m.CollabModal,
+  })),
+);
 
 const StudioWorkspaceModal = lazy(() =>
   import('./ui/components/StudioWorkspaceModal').then((m) => ({
@@ -215,6 +230,29 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.closest('[contenteditable="true"], [contenteditable=""]') !== null;
 }
 
+function updateCollabUrlQuery(roomId: string | null, mode?: 'edit' | 'view'): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const sp = new URLSearchParams(window.location.search);
+    if (roomId) {
+      sp.set('collab', roomId);
+      if (mode === 'view') {
+        sp.set('mode', 'view');
+      } else {
+        sp.delete('mode');
+      }
+    } else {
+      sp.delete('collab');
+      sp.delete('mode');
+    }
+    const nextQuery = sp.toString();
+    const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+    window.history.replaceState(null, '', nextUrl);
+  } catch {
+    // Ignore restricted history environments.
+  }
+}
+
 export default function App() {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
@@ -225,12 +263,17 @@ export default function App() {
   const communityOpen = useGuratStore((s) => s.communityOpen);
   const publishModalOpen = useGuratStore((s) => s.publishModalOpen);
   const aiImageTo3DOpen = useGuratStore((s) => s.aiImageTo3DOpen);
+  const currentUser = useGuratStore((s) => s.currentUser);
+  const collabModalOpen = useGuratStore((s) => s.collabModalOpen);
+  const collabState = useGuratStore((s) => s.collabState);
+  const collabBadges = useGuratStore((s) => s.collabBadges);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const setLayersCanvasId = useGuratStore((s) => s.setLayersCanvasId);
   const setStudioHubOpen = useGuratStore((s) => s.setStudioHubOpen);
   const setSettingsOpen = useGuratStore((s) => s.setSettingsOpen);
   const closeCustomBrushStudio = useGuratStore((s) => s.closeCustomBrushStudio);
   const setExternalImportOpen = useGuratStore((s) => s.setExternalImportOpen);
+  const openAuthModal = useGuratStore((s) => s.openAuthModal);
   const closeAuthModal = useGuratStore((s) => s.closeAuthModal);
   const closeCommunity = useGuratStore((s) => s.closeCommunity);
   const closePublishModal = useGuratStore((s) => s.closePublishModal);
@@ -239,6 +282,8 @@ export default function App() {
   const openPublishModal = useGuratStore((s) => s.openPublishModal);
   const setGuideTemplates = useGuratStore((s) => s.setGuideTemplates);
   const setAiImageTo3DOpen = useGuratStore((s) => s.setAiImageTo3DOpen);
+  const setCollabModalOpen = useGuratStore((s) => s.setCollabModalOpen);
+  const setCollabBadges = useGuratStore((s) => s.setCollabBadges);
 
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -258,6 +303,8 @@ export default function App() {
   } | null>(null);
   const [isSavingExternalImport, setIsSavingExternalImport] = useState(false);
   const [externalImportError, setExternalImportError] = useState<string | null>(null);
+  const [collabBusy, setCollabBusy] = useState(false);
+  const [collabActionError, setCollabActionError] = useState<string | null>(null);
 
   useEffect(() => {
     setExternalImportOpen(pendingExternalImport !== null);
@@ -274,13 +321,318 @@ export default function App() {
   const saveGenRef = useRef(0);
   const storageAvailableRef = useRef(true);
   const videoAbortRef = useRef<AbortController | null>(null);
+  const engineRef = useRef<GuratEngine | null>(engine);
+  engineRef.current = engine;
+  const collabClientRef = useRef<CollabClient | null>(null);
+  const autoJoinedUrlRef = useRef(false);
+  const autoUpgradedRoomRef = useRef<string | null>(null);
 
   useEffect(() => {
     return () => {
       videoAbortRef.current?.abort();
       videoAbortRef.current = null;
+      collabClientRef.current?.disconnect();
+      collabClientRef.current = null;
     };
   }, []);
+
+  const getOrCreateCollabClient = useCallback((): CollabClient => {
+    if (collabClientRef.current) return collabClientRef.current;
+
+    const client = new CollabClient({
+      onStateChange(next) {
+        const activeEngine = engineRef.current;
+        useGuratStore.getState().setCollabState(next);
+        activeEngine?.setCollabPeers?.(next.peers);
+        const isViewer =
+          next.status === 'connected' && next.self?.role === 'viewer';
+        activeEngine?.setReadOnlyViewerMode?.(isViewer);
+        if (next.status === 'disconnected') {
+          useGuratStore.getState().setCollabBadges([]);
+        }
+      },
+      onWelcomeSnapshot(snapshotJson) {
+        engineRef.current?.applyRemoteSnapshotJson?.(snapshotJson);
+      },
+      onRemoteLiveStroke(peerId, stroke) {
+        engineRef.current?.applyRemoteLiveStroke?.(peerId, stroke);
+      },
+      onRemoteStrokeUpsert(stroke) {
+        engineRef.current?.applyRemoteStrokeUpsert?.(stroke);
+      },
+      onRemoteStrokeDelete(strokeId) {
+        engineRef.current?.applyRemoteStrokeDelete?.(strokeId);
+      },
+      onRemoteFillUpsert(fill) {
+        engineRef.current?.applyRemoteFillUpsert?.(fill);
+      },
+      onRemoteFillDelete(fillId) {
+        engineRef.current?.applyRemoteFillDelete?.(fillId);
+      },
+      onRemoteScenePatch(patch) {
+        engineRef.current?.applyRemoteScenePatch?.(patch);
+      },
+      onFollowCamera(camera, projection) {
+        engineRef.current?.followRemoteCamera?.(camera, projection);
+      },
+      onNotice(message) {
+        useGuratStore.getState().showToast(message);
+      },
+      getLocalSnapshotJson() {
+        const activeEngine = engineRef.current;
+        if (!activeEngine) return null;
+        return serializeGuratProject(activeEngine.serializeProject());
+      },
+    });
+
+    collabClientRef.current = client;
+    return client;
+  }, []);
+
+  const handleCreateCollabRoom = useCallback(async () => {
+    const activeEngine = engineRef.current;
+    if (!activeEngine || collabBusy) return;
+    setCollabBusy(true);
+    setCollabActionError(null);
+    try {
+      const project = activeEngine.serializeProject();
+      const projectName = activeEngine.getSnapshot().projectName;
+      const created = await createCollabRoom(projectName);
+      const initialSnapshotJson = serializeGuratProject(project);
+      const client = getOrCreateCollabClient();
+      client.connect({
+        roomId: created.roomId,
+        projectName: created.projectName || projectName,
+        shareUrl: created.shareUrl,
+        viewerUrl: created.viewerUrl,
+        wsUrl: created.wsUrl,
+        token: created.token,
+        self: created.peer,
+        requiresLoginToEdit: false,
+        isInitialHost: true,
+        initialSnapshotJson,
+      });
+      updateCollabUrlQuery(created.roomId);
+      useGuratStore
+        .getState()
+        .showToast('Live session started! Share the link to invite artists.');
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to start live session.';
+      setCollabActionError(message);
+      useGuratStore.getState().showToast(message);
+    } finally {
+      setCollabBusy(false);
+    }
+  }, [collabBusy, getOrCreateCollabClient]);
+
+  const handleJoinCollabRoom = useCallback(
+    async (
+      rawInput: string,
+      guestName?: string,
+      explicitMode?: 'edit' | 'view',
+    ) => {
+      if (!engineRef.current) return;
+      const parsed = parseCollabInviteInput(rawInput);
+      if (!parsed) {
+        const msg = 'Enter a valid Gurat share link or room code.';
+        setCollabActionError(msg);
+        useGuratStore.getState().showToast(msg);
+        return;
+      }
+
+      const requestedMode = explicitMode ?? parsed.mode;
+      setCollabBusy(true);
+      setCollabActionError(null);
+      try {
+        const joined = await requestCollabJoinToken({
+          roomId: parsed.roomId,
+          requestedMode,
+          guestName,
+        });
+        const baseOriginUrl =
+          typeof window !== 'undefined'
+            ? `${window.location.origin}${window.location.pathname}`
+            : '';
+        const shareUrl =
+          joined.shareUrl ??
+          (baseOriginUrl
+            ? `${baseOriginUrl}?collab=${encodeURIComponent(joined.roomId)}`
+            : null);
+        const viewerUrl =
+          joined.viewerUrl ??
+          (baseOriginUrl
+            ? `${baseOriginUrl}?collab=${encodeURIComponent(joined.roomId)}&mode=view`
+            : null);
+
+        const client = getOrCreateCollabClient();
+        client.connect({
+          roomId: joined.roomId,
+          projectName: joined.projectName || null,
+          shareUrl,
+          viewerUrl,
+          wsUrl: joined.wsUrl,
+          token: joined.token,
+          self: joined.peer,
+          requiresLoginToEdit: joined.requiresLoginToEdit,
+        });
+        updateCollabUrlQuery(
+          joined.roomId,
+          requestedMode === 'view' ? 'view' : undefined,
+        );
+        useGuratStore
+          .getState()
+          .showToast(
+            joined.peer.role === 'viewer'
+              ? joined.requiresLoginToEdit
+                ? 'Joined as Viewer (sign in to draw)'
+                : 'Joined as Viewer (read-only)'
+              : 'Joined live session!',
+          );
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Failed to join live session.';
+        setCollabActionError(message);
+        useGuratStore.getState().showToast(message);
+      } finally {
+        setCollabBusy(false);
+      }
+    },
+    [getOrCreateCollabClient],
+  );
+
+  const handleLeaveCollabRoom = useCallback(() => {
+    collabClientRef.current?.disconnect();
+    engineRef.current?.setReadOnlyViewerMode?.(false);
+    engineRef.current?.setCollabPeers?.([]);
+    setCollabBadges([]);
+    setCollabActionError(null);
+    autoUpgradedRoomRef.current = null;
+    updateCollabUrlQuery(null);
+  }, [setCollabBadges]);
+
+  const handleEndCollabRoomForAll = useCallback(() => {
+    const roomId = useGuratStore.getState().collabState.roomId;
+    collabClientRef.current?.endRoomForAll();
+    if (roomId) {
+      void closeCollabRoom(roomId).catch(() => {});
+    }
+    collabClientRef.current?.disconnect();
+    engineRef.current?.setReadOnlyViewerMode?.(false);
+    engineRef.current?.setCollabPeers?.([]);
+    setCollabBadges([]);
+    setCollabActionError(null);
+    autoUpgradedRoomRef.current = null;
+    updateCollabUrlQuery(null);
+  }, [setCollabBadges]);
+
+  // Forward engine collab events to CollabClient and track projected 3D peer badges.
+  useEffect(() => {
+    if (!engine) return;
+
+    const unsubLiveStroke = engine.events.on('collabLiveStroke', (stroke) => {
+      const client = collabClientRef.current;
+      if (!client || useGuratStore.getState().collabState.status !== 'connected') return;
+      client.sendLiveStroke(stroke);
+    });
+    const unsubStrokeUpsert = engine.events.on('collabStrokeUpsert', (stroke) => {
+      const client = collabClientRef.current;
+      if (!client || useGuratStore.getState().collabState.status !== 'connected') return;
+      client.sendStrokeUpsert(stroke);
+    });
+    const unsubStrokeDelete = engine.events.on('collabStrokeDelete', (strokeId) => {
+      const client = collabClientRef.current;
+      if (!client || useGuratStore.getState().collabState.status !== 'connected') return;
+      client.sendStrokeDelete(strokeId);
+    });
+    const unsubFillUpsert = engine.events.on('collabFillUpsert', (fill) => {
+      const client = collabClientRef.current;
+      if (!client || useGuratStore.getState().collabState.status !== 'connected') return;
+      client.sendFillUpsert(fill);
+    });
+    const unsubFillDelete = engine.events.on('collabFillDelete', (fillId) => {
+      const client = collabClientRef.current;
+      if (!client || useGuratStore.getState().collabState.status !== 'connected') return;
+      client.sendFillDelete(fillId);
+    });
+    const unsubScenePatch = engine.events.on('collabScenePatch', (patch) => {
+      const client = collabClientRef.current;
+      if (!client || useGuratStore.getState().collabState.status !== 'connected') return;
+      client.sendScenePatch(patch);
+    });
+    const unsubCursorMove = engine.events.on('collabCursorMove', (cursor) => {
+      const client = collabClientRef.current;
+      if (!client || useGuratStore.getState().collabState.status !== 'connected') return;
+      client.sendCursor(cursor);
+    });
+    const unsubBadges = engine.events.on('collabBadges', (badges) => {
+      setCollabBadges(badges);
+    });
+    const unsubLocalCameraMove = engine.events.on('localCameraManualMove', () => {
+      const client = collabClientRef.current;
+      if (client && useGuratStore.getState().collabState.followingPeerId) {
+        client.setFollowingPeer(null);
+      }
+    });
+
+    return () => {
+      unsubLiveStroke();
+      unsubStrokeUpsert();
+      unsubStrokeDelete();
+      unsubFillUpsert();
+      unsubFillDelete();
+      unsubScenePatch();
+      unsubCursorMove();
+      unsubBadges();
+      unsubLocalCameraMove();
+    };
+  }, [engine, setCollabBadges]);
+
+  // Auto-join collaboration room from URL query (?collab=<roomId>&mode=view) once engine is ready.
+  useEffect(() => {
+    if (!engine || autoJoinedUrlRef.current || typeof window === 'undefined') return;
+    const search = window.location.search;
+    if (!search) return;
+    const sp = new URLSearchParams(search);
+    const collabParam = sp.get('collab')?.trim();
+    if (!collabParam) return;
+    const modeParam = sp.get('mode')?.trim().toLowerCase();
+    const explicitMode: 'edit' | 'view' =
+      modeParam === 'view' || modeParam === 'viewer' ? 'view' : 'edit';
+    autoJoinedUrlRef.current = true;
+    void handleJoinCollabRoom(collabParam, undefined, explicitMode);
+  }, [engine, handleJoinCollabRoom]);
+
+  // Auto-upgrade Guest Viewer to Editor seamlessly once the user signs in.
+  useEffect(() => {
+    if (currentUser === null || !collabState.roomId) {
+      autoUpgradedRoomRef.current = null;
+      return;
+    }
+    if (
+      collabState.status === 'connected' &&
+      collabState.self?.role === 'viewer' &&
+      collabState.requiresLoginToEdit === true
+    ) {
+      if (autoUpgradedRoomRef.current === collabState.roomId) return;
+      autoUpgradedRoomRef.current = collabState.roomId;
+      void handleJoinCollabRoom(collabState.roomId, undefined, 'edit');
+    }
+  }, [
+    currentUser,
+    collabState.status,
+    collabState.roomId,
+    collabState.self?.role,
+    collabState.requiresLoginToEdit,
+    handleJoinCollabRoom,
+  ]);
+
+  // Clear unread chat indicator whenever Live Collaboration modal is open.
+  useEffect(() => {
+    if (collabModalOpen && collabState.unreadChatCount > 0) {
+      collabClientRef.current?.markChatRead();
+    }
+  }, [collabModalOpen, collabState.unreadChatCount]);
 
   // Capture PWA beforeinstallprompt and appinstalled lifecycle events.
   useEffect(() => {
@@ -1596,7 +1948,8 @@ export default function App() {
         authModalOpen ||
         publishModalOpen ||
         communityOpen ||
-        aiImageTo3DOpen
+        aiImageTo3DOpen ||
+        collabModalOpen
       ) {
         return;
       }
@@ -1672,6 +2025,7 @@ export default function App() {
     publishModalOpen,
     communityOpen,
     aiImageTo3DOpen,
+    collabModalOpen,
     handleImportGuideOrModelFile,
   ]);
 
@@ -1691,6 +2045,10 @@ export default function App() {
         }
         if (authModalOpen) {
           closeAuthModal();
+          return;
+        }
+        if (collabModalOpen) {
+          setCollabModalOpen(false);
           return;
         }
         if (publishModalOpen) {
@@ -1759,7 +2117,8 @@ export default function App() {
           !authModalOpen &&
           !publishModalOpen &&
           !communityOpen &&
-          !aiImageTo3DOpen
+          !aiImageTo3DOpen &&
+          !collabModalOpen
         ) {
           e.preventDefault();
           setSettingsOpen(!useGuratStore.getState().settingsOpen);
@@ -1776,7 +2135,8 @@ export default function App() {
         authModalOpen ||
         publishModalOpen ||
         communityOpen ||
-        aiImageTo3DOpen
+        aiImageTo3DOpen ||
+        collabModalOpen
       )
         return;
       if (isEditableTarget(e.target)) return;
@@ -1909,6 +2269,7 @@ export default function App() {
     publishModalOpen,
     communityOpen,
     aiImageTo3DOpen,
+    collabModalOpen,
     customBrushModalOpen,
     exportOpen,
     galleryOpen,
@@ -1919,6 +2280,7 @@ export default function App() {
     closePublishModal,
     closeCommunity,
     setAiImageTo3DOpen,
+    setCollabModalOpen,
     closeCustomBrushStudio,
     handleCloseExport,
     handleQuickSave,
@@ -1927,6 +2289,13 @@ export default function App() {
     setStudioHubOpen,
     setSettingsOpen,
   ]);
+
+  const isCollabViewerMode =
+    collabState.status === 'connected' && collabState.self?.role === 'viewer';
+  const followingPeerName = collabState.followingPeerId
+    ? (collabState.peers.find((p) => p.peerId === collabState.followingPeerId)
+        ?.displayName ?? null)
+    : null;
 
   return (
     <main
@@ -1954,6 +2323,15 @@ export default function App() {
       }}
     >
       <ViewportCanvas />
+
+      <CollabCursorsOverlay
+        badges={collabBadges}
+        isViewerMode={isCollabViewerMode}
+        requiresLoginToEdit={collabState.requiresLoginToEdit}
+        followingPeerName={followingPeerName}
+        onSignInToEdit={() => openAuthModal('login')}
+        onStopFollowing={() => collabClientRef.current?.setFollowingPeer(null)}
+      />
 
       {isDraggingFile ? (
         <div
@@ -2193,6 +2571,53 @@ export default function App() {
             open={aiImageTo3DOpen}
             onClose={() => setAiImageTo3DOpen(false)}
             onApplyGuide={handleApplyAiGuide}
+          />
+        ) : null}
+
+        {collabModalOpen ? (
+          <CollabModal
+            open={collabModalOpen}
+            status={collabState.status}
+            roomId={collabState.roomId}
+            projectName={collabState.projectName ?? snapshot.projectName}
+            shareUrl={collabState.shareUrl}
+            viewerUrl={collabState.viewerUrl}
+            self={collabState.self}
+            peers={collabState.peers}
+            followingPeerId={collabState.followingPeerId}
+            rttMs={collabState.rttMs}
+            chatMessages={collabState.chatMessages}
+            isLoggedIn={currentUser !== null}
+            currentUserDisplayName={
+              currentUser?.displayName ?? currentUser?.username ?? null
+            }
+            error={collabActionError ?? collabState.error}
+            busy={collabBusy}
+            onClose={() => setCollabModalOpen(false)}
+            onOpenAuth={() => {
+              setCollabModalOpen(false);
+              openAuthModal('login');
+            }}
+            onCreateRoom={() => {
+              void handleCreateCollabRoom();
+            }}
+            onJoinRoom={(input, guestName) => {
+              void handleJoinCollabRoom(input, guestName);
+            }}
+            onLeaveRoom={handleLeaveCollabRoom}
+            onEndRoomForAll={handleEndCollabRoomForAll}
+            onToggleFollowPeer={(peerId) => {
+              const client = collabClientRef.current;
+              if (!client) return;
+              const nextId =
+                useGuratStore.getState().collabState.followingPeerId === peerId
+                  ? null
+                  : peerId;
+              client.setFollowingPeer(nextId);
+            }}
+            onSendChat={(text) => {
+              collabClientRef.current?.sendChat(text);
+            }}
           />
         ) : null}
 

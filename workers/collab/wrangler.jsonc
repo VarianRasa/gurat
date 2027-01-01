@@ -1,0 +1,30 @@
+{
+  // Cloudflare Durable Objects real-time collaboration worker for Gurat.
+  // Configure COLLAB_TOKEN_SECRET via `wrangler secret put COLLAB_TOKEN_SECRET`.
+  "name": "gurat-collab",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-29",
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "COLLAB_ROOMS",
+        "class_name": "GuratCollabRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "GuratCollabRoom"
+      ]
+    }
+  ]
+}

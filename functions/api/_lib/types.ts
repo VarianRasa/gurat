@@ -71,6 +71,8 @@ export interface PagesEnv {
   MESHY_API_KEY?: string;
   TRIPO_API_KEY?: string;
   AI_3D_PROXY_ENDPOINT?: string;
+  COLLAB_TOKEN_SECRET?: string;
+  COLLAB_WORKER_URL?: string;
 }
 
 export type PagesParams = Record<string, string | string[]>;
@@ -94,6 +96,17 @@ export type ContentReportTargetType = 'artwork' | 'brush';
 export type ContentReportReason = 'spam' | 'copyright' | 'inappropriate' | 'broken' | 'other';
 export type ContentReportStatus = 'open' | 'reviewed' | 'resolved' | 'dismissed';
 export type Ai3DProvider = 'meshy' | 'tripo';
+export type CollabRole = 'editor' | 'viewer';
+
+export interface CollabRoomRow {
+  id: string;
+  host_user_id: string;
+  project_name: string;
+  is_active: number;
+  created_at: number;
+  updated_at: number;
+  expires_at: number;
+}
 
 export interface UserRow {
   id: string;

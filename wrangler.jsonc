@@ -17,6 +17,7 @@
   ],
   "vars": {
     "APP_ORIGIN": "https://gurat.pages.dev",
-    "ENABLE_SANDBOX_PAYMENTS": "true"
+    "ENABLE_SANDBOX_PAYMENTS": "true",
+    "COLLAB_WORKER_URL": "https://gurat-collab.mp2n2-var-app.workers.dev"
   }
 }

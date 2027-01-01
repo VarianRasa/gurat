@@ -1,0 +1,814 @@
+import type {
+  CameraProjection,
+  CameraState,
+  FillPolygonData,
+  StrokeData,
+} from '../core/types';
+import {
+  createDefaultCollabState,
+  type CollabClientMessage,
+  type CollabCursorPayload,
+  type CollabPeer,
+  type CollabPeerPresence,
+  type CollabScenePatch,
+  type CollabServerMessage,
+  type CollabStateSnapshot,
+} from './CollabProtocol';
+
+const WS_OPEN = 1;
+const DEFAULT_PING_INTERVAL_MS = 4000;
+const DEFAULT_CURSOR_THROTTLE_MS = 33;
+const DEFAULT_LIVE_STROKE_THROTTLE_MS = 33;
+const DEFAULT_SNAPSHOT_DEBOUNCE_MS = 1500;
+const DEFAULT_MAX_RECONNECT_ATTEMPTS = 5;
+const DEFAULT_RECONNECT_BASE_DELAY_MS = 800;
+const MAX_CHAT_HISTORY = 200;
+
+export interface CollabWebSocketLike {
+  readonly readyState: number;
+  onopen: ((ev: Event) => void) | null;
+  onmessage: ((ev: MessageEvent) => void) | null;
+  onerror: ((ev: Event) => void) | null;
+  onclose: ((ev: CloseEvent) => void) | null;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+export interface CollabClientHandlers {
+  onStateChange(state: CollabStateSnapshot): void;
+  onWelcomeSnapshot(snapshotJson: string): void;
+  onRemoteLiveStroke(peerId: string, stroke: StrokeData | null): void;
+  onRemoteStrokeUpsert(stroke: StrokeData): void;
+  onRemoteStrokeDelete(strokeId: string): void;
+  onRemoteFillUpsert(fill: FillPolygonData): void;
+  onRemoteFillDelete(fillId: string): void;
+  onRemoteScenePatch(patch: CollabScenePatch): void;
+  onFollowCamera(camera: CameraState, projection?: CameraProjection): void;
+  onNotice?(message: string): void;
+  getLocalSnapshotJson?(): string | null;
+}
+
+export interface CollabClientOptions {
+  webSocketFactory?: (url: string) => CollabWebSocketLike;
+  pingIntervalMs?: number;
+  cursorThrottleMs?: number;
+  liveStrokeThrottleMs?: number;
+  snapshotSyncDebounceMs?: number;
+  maxReconnectAttempts?: number;
+  reconnectBaseDelayMs?: number;
+  now?: () => number;
+  wallClock?: () => number;
+}
+
+export interface CollabConnectParams {
+  roomId: string;
+  projectName: string | null;
+  shareUrl: string | null;
+  viewerUrl: string | null;
+  wsUrl: string;
+  token: string;
+  self: CollabPeer;
+  requiresLoginToEdit: boolean;
+  isInitialHost?: boolean;
+  initialSnapshotJson?: string | null;
+}
+
+export class CollabClient {
+  private readonly handlers: CollabClientHandlers;
+  private readonly webSocketFactory: (url: string) => CollabWebSocketLike;
+  private readonly pingIntervalMs: number;
+  private readonly cursorThrottleMs: number;
+  private readonly liveStrokeThrottleMs: number;
+  private readonly snapshotSyncDebounceMs: number;
+  private readonly maxReconnectAttempts: number;
+  private readonly reconnectBaseDelayMs: number;
+  private readonly now: () => number;
+  private readonly wallClock: () => number;
+
+  private state: CollabStateSnapshot = createDefaultCollabState();
+  private ws: CollabWebSocketLike | null = null;
+  private connectParams: CollabConnectParams | null = null;
+  private deliberateDisconnect = false;
+  private roomClosedByServer = false;
+  private authRejected = false;
+  private reconnectAttempt = 0;
+  private initialSnapshotUploaded = false;
+
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private snapshotSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private cursorTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastCursorSentAt = -Infinity;
+  private lastSentCursorDrawing: boolean | null = null;
+  private pendingCursor: CollabCursorPayload | null = null;
+
+  private liveStrokeTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastLiveStrokeSentAt = -Infinity;
+  private pendingLiveStroke: StrokeData | null = null;
+
+  private readonly pendingPings = new Map<number, number>();
+  private pingCounter = 0;
+
+  constructor(handlers: CollabClientHandlers, options: CollabClientOptions = {}) {
+    this.handlers = handlers;
+    this.webSocketFactory =
+      options.webSocketFactory ?? ((url: string) => new WebSocket(url) as unknown as CollabWebSocketLike);
+    this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS;
+    this.cursorThrottleMs = options.cursorThrottleMs ?? DEFAULT_CURSOR_THROTTLE_MS;
+    this.liveStrokeThrottleMs = options.liveStrokeThrottleMs ?? DEFAULT_LIVE_STROKE_THROTTLE_MS;
+    this.snapshotSyncDebounceMs =
+      options.snapshotSyncDebounceMs ?? DEFAULT_SNAPSHOT_DEBOUNCE_MS;
+    this.maxReconnectAttempts =
+      options.maxReconnectAttempts ?? DEFAULT_MAX_RECONNECT_ATTEMPTS;
+    this.reconnectBaseDelayMs =
+      options.reconnectBaseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
+    this.now = options.now ?? (() => performance.now());
+    this.wallClock = options.wallClock ?? (() => Date.now());
+  }
+
+  getState(): CollabStateSnapshot {
+    return {
+      ...this.state,
+      self: this.state.self ? { ...this.state.self } : null,
+      peers: this.state.peers.map((peer) => ({
+        ...peer,
+        cursor: peer.cursor ? { ...peer.cursor } : null,
+      })),
+      chatMessages: this.state.chatMessages.map((msg) => ({ ...msg })),
+    };
+  }
+
+  connect(params: CollabConnectParams): void {
+    this.teardownSocketOnly();
+    this.clearAllTimers();
+    this.clearPendingThrottles();
+    this.pendingPings.clear();
+
+    this.connectParams = { ...params };
+    this.deliberateDisconnect = false;
+    this.roomClosedByServer = false;
+    this.authRejected = false;
+    this.reconnectAttempt = 0;
+    this.initialSnapshotUploaded = false;
+
+    this.state = {
+      status: 'connecting',
+      roomId: params.roomId,
+      projectName: params.projectName,
+      shareUrl: params.shareUrl,
+      viewerUrl: params.viewerUrl,
+      self: { ...params.self },
+      peers: [],
+      followingPeerId: null,
+      rttMs: null,
+      chatMessages: [],
+      unreadChatCount: 0,
+      requiresLoginToEdit: params.requiresLoginToEdit,
+      error: null,
+    };
+    this.emitState();
+
+    this.openSocket();
+  }
+
+  disconnect(): void {
+    this.deliberateDisconnect = true;
+    const prevPeers = this.state.peers;
+
+    this.clearAllTimers();
+    this.clearPendingThrottles();
+    this.pendingPings.clear();
+    this.teardownSocketOnly(1000, 'Client disconnected');
+
+    for (const peer of prevPeers) {
+      this.handlers.onRemoteLiveStroke(peer.peerId, null);
+    }
+
+    this.connectParams = null;
+    this.state = createDefaultCollabState();
+    this.emitState();
+  }
+
+  sendCursor(cursor: CollabCursorPayload): void {
+    if (!this.isSocketOpen()) return;
+
+    const nowMs = this.now();
+    const drawingTransition =
+      this.lastSentCursorDrawing !== null &&
+      cursor.isDrawing !== this.lastSentCursorDrawing;
+    const elapsed = nowMs - this.lastCursorSentAt;
+
+    if (drawingTransition || elapsed >= this.cursorThrottleMs) {
+      if (this.cursorTimer !== null) {
+        clearTimeout(this.cursorTimer);
+        this.cursorTimer = null;
+      }
+      this.pendingCursor = null;
+      this.flushCursorNow(cursor, nowMs);
+      return;
+    }
+
+    this.pendingCursor = cursor;
+    if (this.cursorTimer === null) {
+      const waitMs = Math.max(1, Math.ceil(this.cursorThrottleMs - elapsed));
+      this.cursorTimer = setTimeout(() => {
+        this.cursorTimer = null;
+        if (this.pendingCursor) {
+          const nextCursor = this.pendingCursor;
+          this.pendingCursor = null;
+          this.flushCursorNow(nextCursor, this.now());
+        }
+      }, waitMs);
+    }
+  }
+
+  sendLiveStroke(stroke: StrokeData | null): void {
+    if (!this.canEdit() || !this.isSocketOpen()) return;
+
+    // Always flush stroke completion (null) immediately
+    if (stroke === null) {
+      if (this.liveStrokeTimer !== null) {
+        clearTimeout(this.liveStrokeTimer);
+        this.liveStrokeTimer = null;
+      }
+      this.pendingLiveStroke = null;
+      this.lastLiveStrokeSentAt = this.now();
+      this.sendMessage({ type: 'stroke:live', stroke: null });
+      return;
+    }
+
+    const nowMs = this.now();
+    const elapsed = nowMs - this.lastLiveStrokeSentAt;
+
+    if (elapsed >= this.liveStrokeThrottleMs) {
+      if (this.liveStrokeTimer !== null) {
+        clearTimeout(this.liveStrokeTimer);
+        this.liveStrokeTimer = null;
+      }
+      this.pendingLiveStroke = null;
+      this.lastLiveStrokeSentAt = nowMs;
+      this.sendMessage({ type: 'stroke:live', stroke });
+      return;
+    }
+
+    this.pendingLiveStroke = stroke;
+    if (this.liveStrokeTimer === null) {
+      const waitMs = Math.max(1, Math.ceil(this.liveStrokeThrottleMs - elapsed));
+      this.liveStrokeTimer = setTimeout(() => {
+        this.liveStrokeTimer = null;
+        if (this.pendingLiveStroke && this.canEdit() && this.isSocketOpen()) {
+          const nextStroke = this.pendingLiveStroke;
+          this.pendingLiveStroke = null;
+          this.lastLiveStrokeSentAt = this.now();
+          this.sendMessage({ type: 'stroke:live', stroke: nextStroke });
+        }
+      }, waitMs);
+    }
+  }
+
+  sendStrokeUpsert(stroke: StrokeData): void {
+    if (!this.canEdit()) return;
+    if (this.sendMessage({ type: 'stroke:upsert', stroke })) {
+      this.scheduleSnapshotSync();
+    }
+  }
+
+  sendStrokeDelete(strokeId: string): void {
+    if (!this.canEdit()) return;
+    if (this.sendMessage({ type: 'stroke:delete', strokeId })) {
+      this.scheduleSnapshotSync();
+    }
+  }
+
+  sendFillUpsert(fill: FillPolygonData): void {
+    if (!this.canEdit()) return;
+    if (this.sendMessage({ type: 'fill:upsert', fill })) {
+      this.scheduleSnapshotSync();
+    }
+  }
+
+  sendFillDelete(fillId: string): void {
+    if (!this.canEdit()) return;
+    if (this.sendMessage({ type: 'fill:delete', fillId })) {
+      this.scheduleSnapshotSync();
+    }
+  }
+
+  sendScenePatch(patch: CollabScenePatch): void {
+    if (!this.canEdit()) return;
+    if (this.sendMessage({ type: 'scene:patch', patch })) {
+      this.scheduleSnapshotSync();
+    }
+  }
+
+  sendChat(text: string): void {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.sendMessage({ type: 'chat:send', text: trimmed });
+  }
+
+  setFollowingPeer(peerId: string | null): void {
+    if (peerId === null) {
+      if (this.state.followingPeerId !== null) {
+        this.state.followingPeerId = null;
+        this.emitState();
+      }
+      return;
+    }
+
+    const peer = this.state.peers.find((p) => p.peerId === peerId);
+    if (!peer) return;
+
+    this.state.followingPeerId = peerId;
+    this.emitState();
+
+    if (peer.cursor?.camera) {
+      this.handlers.onFollowCamera(peer.cursor.camera, peer.cursor.cameraProjection);
+    }
+  }
+
+  markChatRead(): void {
+    if (this.state.unreadChatCount === 0) return;
+    this.state.unreadChatCount = 0;
+    this.emitState();
+  }
+
+  endRoomForAll(): void {
+    if (!this.state.self?.isHost) return;
+    this.sendMessage({ type: 'room:close' });
+  }
+
+  private openSocket(): void {
+    if (!this.connectParams) return;
+
+    const { wsUrl, roomId, token } = this.connectParams;
+    const sep = wsUrl.includes('?') ? '&' : '?';
+    const fullUrl = `${wsUrl}${sep}room=${encodeURIComponent(roomId)}&token=${encodeURIComponent(token)}`;
+
+    let socket: CollabWebSocketLike;
+    try {
+      socket = this.webSocketFactory(fullUrl);
+    } catch (err) {
+      this.state.status = 'error';
+      this.state.error =
+        err instanceof Error ? err.message : 'Failed to open collaboration socket.';
+      this.emitState();
+      return;
+    }
+
+    this.ws = socket;
+
+    socket.onopen = () => {
+      if (this.ws !== socket) return;
+      this.reconnectAttempt = 0;
+      this.startPingLoop();
+    };
+
+    socket.onmessage = (ev: MessageEvent) => {
+      if (this.ws !== socket) return;
+      this.handleRawMessage(ev.data);
+    };
+
+    socket.onerror = () => {
+      if (this.ws !== socket) return;
+      // Actual recovery is handled cleanly in onclose.
+    };
+
+    socket.onclose = (ev: CloseEvent) => {
+      if (this.ws !== socket) return;
+      this.ws = null;
+      this.stopPingLoop();
+      this.clearPendingThrottles();
+      this.handleSocketClose(ev);
+    };
+  }
+
+  private handleRawMessage(rawData: unknown): void {
+    if (typeof rawData !== 'string') return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawData);
+    } catch {
+      return;
+    }
+
+    if (!parsed || typeof parsed !== 'object' || typeof (parsed as { type?: unknown }).type !== 'string') {
+      return;
+    }
+
+    this.handleServerMessage(parsed as CollabServerMessage);
+  }
+
+  private handleServerMessage(msg: CollabServerMessage): void {
+    const selfPeerId = this.state.self?.peerId ?? null;
+
+    switch (msg.type) {
+      case 'room:welcome': {
+        const nowWall = this.wallClock();
+        const remotePeers: CollabPeerPresence[] = msg.peers
+          .filter((p) => p.peerId !== msg.self.peerId)
+          .map((peer) => ({
+            ...peer,
+            cursor: null,
+            lastSeenAt: nowWall,
+          }));
+
+        this.state = {
+          ...this.state,
+          status: 'connected',
+          roomId: msg.roomId,
+          self: { ...msg.self },
+          peers: remotePeers,
+          chatMessages: msg.chatHistory.slice(-MAX_CHAT_HISTORY),
+          unreadChatCount: 0,
+          error: null,
+        };
+        this.emitState();
+
+        if (msg.snapshotJson !== null && msg.snapshotJson.length > 0) {
+          this.handlers.onWelcomeSnapshot(msg.snapshotJson);
+        } else if (
+          this.connectParams?.isInitialHost &&
+          this.connectParams.initialSnapshotJson &&
+          !this.initialSnapshotUploaded &&
+          msg.self.role === 'editor'
+        ) {
+          this.initialSnapshotUploaded = true;
+          this.sendMessage({
+            type: 'sync:snapshot',
+            snapshotJson: this.connectParams.initialSnapshotJson,
+          });
+        }
+        break;
+      }
+
+      case 'peer:join': {
+        if (msg.peer.peerId === selfPeerId) return;
+        const nowWall = this.wallClock();
+        const existingIndex = this.state.peers.findIndex((p) => p.peerId === msg.peer.peerId);
+        if (existingIndex >= 0) {
+          const prev = this.state.peers[existingIndex];
+          this.state.peers[existingIndex] = {
+            ...msg.peer,
+            cursor: prev.cursor,
+            lastSeenAt: nowWall,
+          };
+        } else {
+          this.state.peers.push({
+            ...msg.peer,
+            cursor: null,
+            lastSeenAt: nowWall,
+          });
+        }
+        this.emitState();
+        this.handlers.onNotice?.(`${msg.peer.displayName} joined`);
+        break;
+      }
+
+      case 'peer:leave': {
+        const leaving = this.state.peers.find((p) => p.peerId === msg.peerId);
+        this.state.peers = this.state.peers.filter((p) => p.peerId !== msg.peerId);
+        this.handlers.onRemoteLiveStroke(msg.peerId, null);
+
+        if (this.state.followingPeerId === msg.peerId) {
+          this.state.followingPeerId = null;
+        }
+        this.emitState();
+        if (leaving) {
+          this.handlers.onNotice?.(`${leaving.displayName} left`);
+        }
+        break;
+      }
+
+      case 'cursor': {
+        if (msg.peerId === selfPeerId) return;
+        const peer = this.state.peers.find((p) => p.peerId === msg.peerId);
+        if (!peer) return;
+
+        const incomingCursor = this.extractIncomingCursor(msg, peer);
+        if (!incomingCursor) return;
+
+        peer.cursor = incomingCursor;
+        peer.lastSeenAt = this.wallClock();
+        this.emitState();
+
+        if (this.state.followingPeerId === msg.peerId && incomingCursor.camera) {
+          this.handlers.onFollowCamera(
+            incomingCursor.camera,
+            incomingCursor.cameraProjection,
+          );
+        }
+        break;
+      }
+
+      case 'stroke:live': {
+        if (msg.peerId === selfPeerId) return;
+        this.handlers.onRemoteLiveStroke(msg.peerId, msg.stroke);
+        break;
+      }
+
+      case 'stroke:upsert': {
+        if (msg.peerId === selfPeerId) return;
+        this.handlers.onRemoteStrokeUpsert(msg.stroke);
+        break;
+      }
+
+      case 'stroke:delete': {
+        if (msg.peerId === selfPeerId) return;
+        this.handlers.onRemoteStrokeDelete(msg.strokeId);
+        break;
+      }
+
+      case 'fill:upsert': {
+        if (msg.peerId === selfPeerId) return;
+        this.handlers.onRemoteFillUpsert(msg.fill);
+        break;
+      }
+
+      case 'fill:delete': {
+        if (msg.peerId === selfPeerId) return;
+        this.handlers.onRemoteFillDelete(msg.fillId);
+        break;
+      }
+
+      case 'scene:patch': {
+        if (msg.peerId === selfPeerId) return;
+        this.handlers.onRemoteScenePatch(msg.patch);
+        break;
+      }
+
+      case 'sync:ack': {
+        break;
+      }
+
+      case 'chat:msg': {
+        const alreadyExists = this.state.chatMessages.some((m) => m.id === msg.message.id);
+        if (alreadyExists) return;
+
+        this.state.chatMessages = [
+          ...this.state.chatMessages,
+          msg.message,
+        ].slice(-MAX_CHAT_HISTORY);
+
+        if (msg.message.peerId !== selfPeerId) {
+          this.state.unreadChatCount += 1;
+        }
+        this.emitState();
+        break;
+      }
+
+      case 'pong': {
+        const sentPerf = this.pendingPings.get(msg.ts);
+        if (sentPerf !== undefined) {
+          this.pendingPings.delete(msg.ts);
+          this.state.rttMs = Math.max(1, Math.round(this.now() - sentPerf));
+          this.emitState();
+        }
+        break;
+      }
+
+      case 'room:closed': {
+        this.roomClosedByServer = true;
+        const prevPeers = this.state.peers;
+        this.clearAllTimers();
+        this.clearPendingThrottles();
+        this.pendingPings.clear();
+        this.teardownSocketOnly(1000, 'Room closed');
+
+        for (const peer of prevPeers) {
+          this.handlers.onRemoteLiveStroke(peer.peerId, null);
+        }
+
+        const reason = msg.reason || 'Room closed by host.';
+        this.connectParams = null;
+        this.state = {
+          ...createDefaultCollabState(),
+          error: reason,
+        };
+        this.emitState();
+        this.handlers.onNotice?.(reason);
+        break;
+      }
+
+      case 'error': {
+        const codeLower = msg.code.toLowerCase();
+        if (codeLower === 'unauthorized' || codeLower === '401' || codeLower === 'auth_failed') {
+          this.authRejected = true;
+        }
+        this.state.error = msg.message;
+        this.emitState();
+        this.handlers.onNotice?.(msg.message);
+        break;
+      }
+    }
+  }
+
+  private handleSocketClose(ev: CloseEvent): void {
+    if (this.deliberateDisconnect || this.roomClosedByServer) {
+      return;
+    }
+
+    const reasonLower = (ev.reason ?? '').toLowerCase();
+    const isAuthClose =
+      this.authRejected ||
+      ev.code === 401 ||
+      ev.code === 4401 ||
+      ev.code === 4001 ||
+      ev.code === 1008 ||
+      reasonLower.includes('401') ||
+      reasonLower.includes('unauthorized');
+
+    if (isAuthClose) {
+      this.state.status = 'error';
+      this.state.error = ev.reason || 'Authentication required for collaboration session.';
+      this.emitState();
+      return;
+    }
+
+    if (ev.code === 4410 || ev.code === 4010) {
+      this.roomClosedByServer = true;
+      this.state = {
+        ...createDefaultCollabState(),
+        error: ev.reason || 'Collaboration room has been closed.',
+      };
+      this.emitState();
+      return;
+    }
+
+    if (this.reconnectAttempt < this.maxReconnectAttempts && this.connectParams) {
+      this.reconnectAttempt += 1;
+      const delayMs = this.reconnectBaseDelayMs * Math.pow(2, this.reconnectAttempt - 1);
+      this.state.status = 'reconnecting';
+      this.state.error = null;
+      this.emitState();
+
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null;
+        if (!this.deliberateDisconnect && !this.roomClosedByServer && this.connectParams) {
+          this.openSocket();
+        }
+      }, delayMs);
+      return;
+    }
+
+    this.state.status = 'error';
+    this.state.error = 'Lost connection to collaboration session.';
+    this.emitState();
+  }
+
+  private startPingLoop(): void {
+    this.stopPingLoop();
+    this.pingTimer = setInterval(() => {
+      if (!this.isSocketOpen()) return;
+      this.pingCounter += 1;
+      const pingTs = this.wallClock() + this.pingCounter;
+      this.pendingPings.set(pingTs, this.now());
+
+      if (this.pendingPings.size > 20) {
+        const oldestKey = this.pendingPings.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.pendingPings.delete(oldestKey);
+        }
+      }
+
+      this.sendMessage({ type: 'ping', ts: pingTs });
+    }, this.pingIntervalMs);
+  }
+
+  private stopPingLoop(): void {
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  private scheduleSnapshotSync(): void {
+    if (!this.canEdit() || !this.handlers.getLocalSnapshotJson) return;
+
+    if (this.snapshotSyncTimer !== null) {
+      clearTimeout(this.snapshotSyncTimer);
+    }
+
+    this.snapshotSyncTimer = setTimeout(() => {
+      this.snapshotSyncTimer = null;
+      if (!this.canEdit() || !this.isSocketOpen()) return;
+      const snapshotJson = this.handlers.getLocalSnapshotJson?.();
+      if (typeof snapshotJson === 'string' && snapshotJson.length > 0) {
+        this.sendMessage({ type: 'sync:snapshot', snapshotJson });
+      }
+    }, this.snapshotSyncDebounceMs);
+  }
+
+  private extractIncomingCursor(
+    msg: Extract<CollabServerMessage, { type: 'cursor' }>,
+    peer: CollabPeerPresence,
+  ): CollabCursorPayload | null {
+    if (msg.cursor && Array.isArray(msg.cursor.position) && msg.cursor.position.length === 3) {
+      return msg.cursor;
+    }
+
+    // Defensive fallback if a relay flattens cursor fields onto the envelope.
+    const flat = msg as unknown as Record<string, unknown>;
+    const pos = flat.position;
+    if (
+      Array.isArray(pos) &&
+      pos.length === 3 &&
+      pos.every((v) => typeof v === 'number' && Number.isFinite(v))
+    ) {
+      return {
+        position: [pos[0], pos[1], pos[2]],
+        color: typeof flat.color === 'string' ? flat.color : peer.color,
+        tool: typeof flat.tool === 'string' ? flat.tool : 'draw',
+        isDrawing:
+          typeof flat.isDrawing === 'boolean'
+            ? flat.isDrawing
+            : typeof flat.drawing === 'boolean'
+              ? flat.drawing
+              : false,
+        camera:
+          typeof flat.camera === 'object' && flat.camera !== null
+            ? (flat.camera as CameraState)
+            : undefined,
+        cameraProjection:
+          flat.cameraProjection === 'perspective' || flat.cameraProjection === 'orthographic'
+            ? flat.cameraProjection
+            : undefined,
+      };
+    }
+
+    return null;
+  }
+
+  private flushCursorNow(cursor: CollabCursorPayload, nowMs: number): void {
+    if (!this.isSocketOpen()) return;
+    this.lastCursorSentAt = nowMs;
+    this.lastSentCursorDrawing = cursor.isDrawing;
+    this.sendMessage({ type: 'cursor', cursor });
+  }
+
+  private canEdit(): boolean {
+    return this.state.self?.role === 'editor';
+  }
+
+  private isSocketOpen(): boolean {
+    return this.ws !== null && this.ws.readyState === WS_OPEN;
+  }
+
+  private sendMessage(message: CollabClientMessage): boolean {
+    if (!this.ws || this.ws.readyState !== WS_OPEN) return false;
+    try {
+      this.ws.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private teardownSocketOnly(code?: number, reason?: string): void {
+    if (!this.ws) return;
+    const socket = this.ws;
+    this.ws = null;
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    try {
+      socket.close(code, reason);
+    } catch {
+      // Ignore close errors on already-closed sockets.
+    }
+  }
+
+  private clearAllTimers(): void {
+    this.stopPingLoop();
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.snapshotSyncTimer !== null) {
+      clearTimeout(this.snapshotSyncTimer);
+      this.snapshotSyncTimer = null;
+    }
+  }
+
+  private clearPendingThrottles(): void {
+    if (this.cursorTimer !== null) {
+      clearTimeout(this.cursorTimer);
+      this.cursorTimer = null;
+    }
+    if (this.liveStrokeTimer !== null) {
+      clearTimeout(this.liveStrokeTimer);
+      this.liveStrokeTimer = null;
+    }
+    this.pendingCursor = null;
+    this.pendingLiveStroke = null;
+    this.lastSentCursorDrawing = null;
+    this.lastCursorSentAt = -Infinity;
+    this.lastLiveStrokeSentAt = -Infinity;
+  }
+
+  private emitState(): void {
+    this.handlers.onStateChange(this.getState());
+  }
+}

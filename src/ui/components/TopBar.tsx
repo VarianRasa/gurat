@@ -36,6 +36,7 @@ import {
   Undo2,
   UploadCloud,
   User,
+  Users,
   Waves,
   Wind,
 } from 'lucide-react';
@@ -99,6 +100,9 @@ export function TopBar({
   const openAuthModal = useGuratStore((s) => s.openAuthModal);
   const pwaInstallAvailable = useGuratStore((s) => s.pwaInstallAvailable);
   const triggerPwaInstall = useGuratStore((s) => s.triggerPwaInstall);
+  const collabState = useGuratStore((s) => s.collabState);
+  const collabModalOpen = useGuratStore((s) => s.collabModalOpen);
+  const setCollabModalOpen = useGuratStore((s) => s.setCollabModalOpen);
 
   const isLeftHanded = handedness === 'left';
   const idPrefix = useId();
@@ -149,6 +153,11 @@ export function TopBar({
   const isErase = snapshot.activeTool === 'erase';
   const isVacuum = snapshot.activeTool === 'vacuum';
   const isEraseGroupActive = isErase || isVacuum;
+  const isCollabActive =
+    collabState.status === 'connected' ||
+    collabState.status === 'connecting' ||
+    collabState.status === 'reconnecting';
+  const collabParticipantCount = collabState.peers.length + 1;
   const roundedMm = Math.round(Math.max(18, Math.min(120, snapshot.focalLengthMm)));
   const canDuplicate =
     snapshot.selectedStrokeIds.length > 0 ||
@@ -601,6 +610,60 @@ export function TopBar({
               <span className="hidden text-[11.5px] font-medium tracking-tight lg:inline">
                 Stage
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCollabModalOpen(!collabModalOpen)}
+              aria-label="Live Collaboration"
+              aria-expanded={collabModalOpen}
+              title={
+                isCollabActive
+                  ? collabState.status === 'connected'
+                    ? `Live session (${collabParticipantCount} online)`
+                    : collabState.status === 'reconnecting'
+                      ? 'Reconnecting to live session...'
+                      : 'Connecting to live session...'
+                  : 'Collaborate live via share link'
+              }
+              className={`studio-btn relative shrink-0 ${
+                isCollabActive
+                  ? collabModalOpen
+                    ? 'studio-btn-active gap-1.5 px-2.5'
+                    : 'gap-1.5 border border-emerald-500/35 bg-emerald-500/12 px-2.5 text-[var(--studio-fg)] hover:bg-emerald-500/20'
+                  : collabModalOpen
+                    ? 'studio-btn-active'
+                    : ''
+              }`}
+            >
+              {isCollabActive ? (
+                <>
+                  <span
+                    className="relative flex h-2.5 w-2.5 shrink-0 items-center justify-center"
+                    aria-hidden="true"
+                  >
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-75" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+                  </span>
+                  <span className="text-[11.5px] font-semibold tabular-nums leading-none">
+                    {collabParticipantCount}
+                  </span>
+                  {collabState.unreadChatCount > 0 ? (
+                    <>
+                      <span
+                        data-testid="collab-unread-dot"
+                        aria-hidden="true"
+                        className="h-2 w-2 shrink-0 rounded-full bg-[var(--studio-accent)] ring-2 ring-[var(--studio-surface-elevated)]"
+                      />
+                      <span className="sr-only">
+                        {collabState.unreadChatCount} unread messages
+                      </span>
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                <Users className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              )}
             </button>
 
             <button
