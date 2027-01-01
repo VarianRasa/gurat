@@ -298,6 +298,7 @@ export interface CanvasLayerGroupData {
 }
 
 export interface CanvasLayerData {
+  planePaint?: import('../pixel/PlanePaint').PlaneRecord;
   id: string;
   name: string;
   visible: boolean;

@@ -647,6 +647,11 @@ export class CanvasPlaneManager {
     }
   }
 
+  setPlanePaint(canvasId:string,layerId:string,paint:CanvasLayerData['planePaint']):void {
+    const layer=this.findLayer(canvasId,layerId);
+    if(layer)layer.planePaint=paint;
+  }
+
   setLayerLocked(canvasId: string, layerId: string, locked: boolean): void {
     const layer = this.findLayer(canvasId, layerId);
     if (layer) {

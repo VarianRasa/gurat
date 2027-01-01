@@ -1,5 +1,6 @@
 import { validatePaintRecord } from '../engine/pixel/PixelBrush';
 import { archiveComic, unpackComic } from './ComicArchive';
+import {validPlanePaint} from '../engine/pixel/PlanePaint';
 import {
   createDefaultMaterial,
   createDefaultProject,
@@ -186,6 +187,7 @@ function roundCanvasLayerGroup(g: CanvasLayerGroupData): CanvasLayerGroupData {
 
 function roundCanvasLayer(l: CanvasLayerData): CanvasLayerData {
   const out: CanvasLayerData = {
+    ...(l.planePaint && {planePaint:l.planePaint}),
     id: l.id,
     name: l.name,
     visible: Boolean(l.visible),
@@ -521,7 +523,7 @@ export function serializeGuratProject(project: GuratProject): string {
   const defaults = createDefaultProject(project.id, project.name);
   const useV4 = hasV4StudioFields(project);
   const compact: GuratProject = {
-    schemaVersion: project.comic || project.strokes.some(s=>s.pixelPaint || s.points[0]?.vectorAnchor) ? 5 : useV4 ? 4 : 3,
+    schemaVersion: project.comic || project.canvases?.some(c=>c.layers.some(l=>l.planePaint)) || project.strokes.some(s=>s.pixelPaint || s.points[0]?.vectorAnchor) ? 5 : useV4 ? 4 : 3,
     ...(project.comic && {comic:archiveComic(project.comic)}),
     app: 'gurat',
     id: project.id,
@@ -1039,7 +1041,9 @@ function parseCanvasLayer(
   if (!isNonEmptyString(raw.id)) {
     return `Canvas "${canvasId}" layer at index ${index} is missing a valid "id".`;
   }
+  if(raw.planePaint!==undefined&&!validPlanePaint(raw.planePaint))return 'Invalid paint tiles on layer.';
   const layer: CanvasLayerData = {
+    ...(raw.planePaint?{planePaint:raw.planePaint}:{}),
     id: raw.id,
     name: typeof raw.name === 'string' ? raw.name : 'Layer',
     visible: typeof raw.visible === 'boolean' ? raw.visible : true,

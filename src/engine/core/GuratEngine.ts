@@ -2,6 +2,7 @@ import { StudioController, type StudioId } from './StudioController';
 import { PenDraft } from '../vector/PenDraft';
 import { pencilPath, recoverPath, samplePath, type VectorNode } from '../vector/VectorPath';
 import { PixelBrush, splitPaint, validatePaintRecord } from '../pixel/PixelBrush';
+import { PlaneLayers } from '../pixel/PlaneLayers';
 import { editNode, splitPath, midpointDistance, splitCoordinates, type NodeAction } from '../vector/PathOperations';
 import type { PixelTool } from '../pixel/PixelTools';
 import * as THREE from 'three';
@@ -269,6 +270,7 @@ export interface EngineSnapshot {
   pickingPixelSource?: boolean;
   pixelSelectedOnly?: boolean;
   pixelVolume?: boolean;
+  pixelPlane?: boolean;
   penNodeCount?: number;
   shapeKind: ShapeKind;
   brushId: string;
@@ -924,6 +926,8 @@ export class GuratEngine {
   private pickingPixelSource = false;
   private pixelSelectedOnly = false;
   private pixelVolume = false;
+  private pixelPlane = false;
+  private readonly planeLayers = new PlaneLayers();
   private paintingPixels = false;
   private penDragStart: DrawPointerSample | null = null;
   private readonly studio = new StudioController(
@@ -1421,6 +1425,7 @@ export class GuratEngine {
       pickingPixelSource: this.pickingPixelSource,
       pixelSelectedOnly: this.pixelSelectedOnly,
       pixelVolume: this.pixelVolume,
+      pixelPlane: this.pixelPlane,
       penNodeCount: this.penDraft?.count ?? 0,
       shapeKind: this.tools.getShapeKind(),
       brushId: this.brushId,
@@ -8342,6 +8347,8 @@ export class GuratEngine {
       brushRegistry.setProjectBrushes(project.customBrushes ?? []);
 
       this.projectId = project.id;
+      this.planeLayers?.clearSource();
+      this.pixelBrush?.clearSource();
       this.comic = project.comic;
       this.projectName = project.name;
       this.timeline?.hydrate(project.animation);
@@ -8549,6 +8556,7 @@ export class GuratEngine {
     this.mirrorBorderGeo.dispose();
     this.mirrorBorderMat.dispose();
 
+    this.planeLayers?.dispose();
     this.canvases?.dispose();
     this.guides.dispose();
     this.lights?.dispose();
@@ -8563,38 +8571,77 @@ export class GuratEngine {
     }
   }
 
-  configurePixels(tool: PixelTool, options: { source?: boolean; selected?: boolean; volume?: boolean } = {}): void {
+  configurePixels(tool: PixelTool, options: { source?: boolean; selected?: boolean; volume?: boolean; plane?: boolean } = {}): void {
     if (this.studio.active !== 'pixel' || this.guardViewerMode()) return;
     this.pixelTool = tool;
     this.pickingPixelSource = options.source ?? false;
     this.pixelSelectedOnly = options.selected ?? this.pixelSelectedOnly;
     this.pixelVolume = options.volume ?? this.pixelVolume;
+    this.pixelPlane = options.plane ?? this.pixelPlane;
     this.setTool('retouch');
   }
 
   private paintPixels(sample: DrawPointerSample): void {
     const ray = this.sampleToRay(sample.clientX, sample.clientY);
-    const hit = this.pickAccessibleStrokeMesh(ray);
+    const pressure = sample.pointerType === 'pen' ? sample.pressure : 1;
+    if (this.pixelPlane) {
+      const hit = this.canvases.raycastActiveCanvas(ray);
+      if (!hit || hit.clamped) return this.planeLayers.breakLine();
+      const canvas = this.canvases.getCanvas(hit.canvasId);
+      const layer = canvas?.layers.find(l => l.id === hit.layerId);
+      if (!canvas || !layer) return;
+      const u = .5 + hit.localPos[0] / canvas.width;
+      const v = .5 + hit.localPos[1] / canvas.height;
+      if (u < 0 || v < 0 || u > 1 || v > 1) return this.planeLayers.breakLine();
+      if (this.pickingPixelSource) {
+        const source = this.planeLayers.sample(this.canvases, canvas, layer, u, v);
+        if (!source?.alpha) return;
+        this.pixelBrush.pickPlane(source);
+        this.pickingPixelSource = false;
+        this.emitSnapshot();
+        return;
+      }
+      this.planeLayers.dab(this.canvases, canvas, layer, u, v, Math.max(.025, this.brushSize * 2),
+        this.pixelTool, this.brushOpacity * pressure, this.pixelBrush.planeSource(), this.pixelBrush.sourceMean());
+      return;
+    }
+    const visible = [...this.strokeMeshes.values()].filter(mesh =>
+      mesh.visible && !this.strokes.get(mesh.userData.strokeId)?.isMaskStroke);
+    _raycaster.ray.copy(ray);
+    const hit = _raycaster.intersectObjects(visible, false)[0];
     if (!hit || !(hit.object instanceof THREE.Mesh)) return;
     const mesh = hit.object;
     const stroke = this.strokes.get(mesh.userData.strokeId);
     if (!stroke || stroke.isMaskStroke) return;
     if (this.pickingPixelSource) {
+      this.planeLayers.clearSource();
       this.pixelBrush.source(mesh, hit);
       this.pickingPixelSource = false;
       this.emitSnapshot();
       return;
     }
-    if (this.pixelSelectedOnly && !this.tools.getSelection().includes(stroke.id)) return;
-    const pressure = sample.pointerType === 'pen' ? sample.pressure : 1;
+    const selected = this.pixelSelectedOnly ? new Set(this.tools.getSelection()) : null;
+    const targets = this.accessibleStrokeMeshes().filter(target => {
+      const id = target.userData.strokeId;
+      return (!selected || selected.has(id)) && !this.strokes.get(id)?.isMaskStroke;
+    });
     const radius = Math.max(.025, this.brushSize * (this.pixelVolume ? 4 : 2));
-    this.pixelBrush.dab(mesh, hit, radius, this.brushOpacity * pressure,
-      {volume: this.pixelVolume, alphaLocked: !!stroke.alphaLocked});
+    this.pixelBrush.dabScene(hit, this.cameraRig.camera, visible, targets, radius,
+      this.brushOpacity * pressure, this.pixelVolume, target => !!this.strokes.get(target.userData.strokeId)?.alphaLocked);
   }
 
   private finishPixels(): void {
     if (!this.paintingPixels) return;
     this.paintingPixels = false;
+    if (this.pixelPlane) {
+      const command = this.planeLayers.finish(this.canvases, !this.guardViewerMode());
+      if (command) {
+        this.history.pushExecuted(command);
+        this.emitSnapshot();
+        this.events.emit('mutated', undefined);
+      }
+      return;
+    }
     const command = this.pixelBrush.end();
     if (!command) return;
     const edits = command.meshes.flatMap(mesh => {
@@ -10654,7 +10701,7 @@ export class GuratEngine {
     }
   }
 
-  private pickAccessibleStrokeMesh(ray: THREE.Ray): THREE.Intersection<THREE.Object3D> | null {
+  private accessibleStrokeMeshes(): THREE.Mesh[] {
     const targets: THREE.Mesh[] = [];
     const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
     for (const [id, mesh] of this.strokeMeshes) {
@@ -10673,6 +10720,11 @@ export class GuratEngine {
       if (!this.guides.isStrokeAccessibleUnderIsolation(stroke)) continue;
       targets.push(mesh);
     }
+    return targets;
+  }
+
+  private pickAccessibleStrokeMesh(ray: THREE.Ray): THREE.Intersection<THREE.Object3D> | null {
+    const targets = this.accessibleStrokeMeshes();
     if (targets.length === 0) return null;
 
     _raycaster.ray.copy(ray);
@@ -11368,6 +11420,7 @@ export class GuratEngine {
 
   private cancelTransientDrawings(): void {
     if (this.paintingPixels) {
+      this.planeLayers.finish(this.canvases, false);
       this.pixelBrush.end()?.undo();
       this.paintingPixels = false;
     }
@@ -12127,6 +12180,7 @@ export class GuratEngine {
   }
 
   private syncArtworkRenderStates(forExport = false): void {
+    this.planeLayers?.sync(this.canvases);
     const animConfig = this.timeline ? this.timeline.getConfig() : createDefaultAnimationConfig();
     const motionCentroids = this.computeMotionGroupCentroids(animConfig);
     for (const [id, mesh] of this.strokeMeshes) {

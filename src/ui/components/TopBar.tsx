@@ -448,7 +448,7 @@ export function TopBar({
                 </>
               ) : studio === 'pixel' ? (
                 <>
-                  <select aria-label="Pixel tool" className="studio-chip min-h-10 max-w-32"
+                  <select aria-label="Pixel tool" className="studio-chip min-h-10 max-w-32 px-1 [field-sizing:content]"
                     value={snapshot.activeTool === 'retouch' ? pixel : snapshot.activeTool}
                     onChange={e => {
                       const value = e.target.value;
@@ -480,17 +480,20 @@ export function TopBar({
                   </select>
                   {snapshot.activeTool === 'retouch' && <>
                     {(pixel === 'clone' || pixel === 'healing') &&
-                      <button type="button" className="studio-chip min-h-10" aria-pressed={!!snapshot.pickingPixelSource}
+                      <button type="button" aria-label={snapshot.pickingPixelSource ? 'Tap source' : 'Pick source'}
+                        title={snapshot.pickingPixelSource ? 'Tap the source area' : 'Pick source'}
+                        className={`studio-btn shrink-0 ${snapshot.pickingPixelSource ? 'studio-btn-active' : ''}`} aria-pressed={!!snapshot.pickingPixelSource}
                         onClick={() => engine?.configurePixels(pixel, {source: !snapshot.pickingPixelSource})}>
-                        {snapshot.pickingPixelSource ? 'Tap a stroke' : 'Pick source'}
+                        <Pipette className="h-4 w-4" strokeWidth={1.7} />
                       </button>}
-                    <select aria-label="Paint scope" className="studio-chip min-h-10 max-w-24"
-                      value={Number(!!snapshot.pixelVolume) + 2 * Number(!!snapshot.pixelSelectedOnly)}
-                      onChange={e => engine?.configurePixels(pixel, {selected: +e.target.value >= 2, volume: !!(+e.target.value % 2)})}>
+                    <select aria-label="Paint scope" className="studio-chip min-h-10 max-w-32 px-1 [field-sizing:content]"
+                      value={snapshot.pixelPlane ? 4 : Number(!!snapshot.pixelVolume) + 2 * Number(!!snapshot.pixelSelectedOnly)}
+                      onChange={e => engine?.configurePixels(pixel, {plane: e.target.value === '4', selected: [2,3].includes(+e.target.value), volume: !!(+e.target.value % 2)})}>
                       <option value="0">Surface</option>
                       <option value="1">Volume</option>
-                      <option value="2">Selected surface</option>
-                      <option value="3">Selected volume</option>
+                      <option value="2">Selected face</option>
+                      <option value="3">Selected 3D</option>
+                      <option value="4" disabled={!snapshot.activeCanvasId}>Plane</option>
                     </select>
                   </>}
                 </>

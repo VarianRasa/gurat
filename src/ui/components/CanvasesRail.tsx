@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, useLayoutEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowDown,
@@ -121,6 +121,7 @@ export function CanvasesRail() {
   } | null>(null);
   const engineRef = useRef(engine);
   const newCanvasMenuRef = useRef<HTMLDivElement | null>(null);
+  const optionsRef = useRef<HTMLDivElement | null>(null);
 
   // Draggable CanvasesRail floating offset (desktop/tablet relocation)
   const railRef = useRef<HTMLElement | null>(null);
@@ -160,11 +161,27 @@ export function CanvasesRail() {
     }
   }, [canvasesRailOpen, layersCanvasId]);
 
+  useLayoutEffect(() => {
+    if (openPopover !== 'new-canvas') return;
+    const position = () => {
+      const rect = newCanvasMenuRef.current?.getBoundingClientRect();
+      const menu = optionsRef.current;
+      if (!rect || !menu) return;
+      const left = rect.right + menu.offsetWidth + 16 < window.innerWidth
+        ? rect.right + 8 : rect.left - menu.offsetWidth - 8;
+      menu.style.left = Math.max(8, Math.min(left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+      menu.style.top = Math.max(8, Math.min(rect.bottom - menu.offsetHeight, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+    };
+    position();
+    window.addEventListener('resize', position);
+    return () => window.removeEventListener('resize', position);
+  }, [openPopover, panelOffset]);
+
   useEffect(() => {
     if (openPopover !== 'new-canvas') return;
     const onPointerDown = (e: PointerEvent) => {
       const container = newCanvasMenuRef.current;
-      if (container && !container.contains(e.target as Node)) {
+      if (container && !container.contains(e.target as Node) && !optionsRef.current?.contains(e.target as Node)) {
         setOpenPopover('none');
       }
     };
@@ -770,15 +787,12 @@ export function CanvasesRail() {
             <span className="truncate">Portal Frame</span>
           </button>
 
-          {openPopover === 'new-canvas' ? (
+          {openPopover === 'new-canvas' ? createPortal(
             <div
+              ref={optionsRef}
               role="menu"
               aria-label="New canvas options"
-              className={`studio-popover absolute bottom-full z-30 mb-2 flex min-w-[164px] flex-col gap-1 rounded-2xl p-1.5 sm:bottom-0 sm:mb-0 ${
-                isLeftHanded
-                  ? 'right-0 sm:right-full sm:mr-2'
-                  : 'left-0 sm:left-full sm:ml-2'
-              }`}
+              className="studio-popover fixed z-[110] flex max-h-[calc(100dvh-16px)] min-w-[164px] flex-col gap-1 overflow-y-auto rounded-2xl p-1.5"
             >
               {NEW_CANVAS_OPTIONS.map((opt) => (
                 <button
@@ -791,7 +805,7 @@ export function CanvasesRail() {
                   {opt.label}
                 </button>
               ))}
-            </div>
+            </div>, document.body
           ) : null}
         </div>
       </div>

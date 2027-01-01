@@ -245,6 +245,22 @@ export class PixelBrush {
     this.pickedMean = s?.mean;
   }
 
+  pickPlane(sample: PaintSample) {
+    this.picked = sample;
+    this.pickedMean = sample;
+  }
+  clearSource() {
+    this.picked = this.pickedMean = this.carried = undefined;
+  }
+
+  planeSource() {
+    return this.tool === 'clone' || this.tool === 'healing' ? this.picked : this.carried;
+  }
+
+  sourceMean() {
+    return this.pickedMean;
+  }
+
   begin(tool: PixelTool, color: string) {
     this.tool = tool;
     this.carried =
@@ -253,22 +269,72 @@ export class PixelBrush {
         : undefined;
   }
 
+  dabScene(
+    hit: THREE.Intersection,
+    camera: THREE.Camera,
+    occluders: THREE.Mesh[],
+    targets: THREE.Mesh[],
+    radius: number,
+    strength: number,
+    volume: boolean,
+    alphaLocked: (mesh: THREE.Mesh) => boolean,
+  ) {
+    if (!(hit.object instanceof THREE.Mesh)) return;
+    const center = this.sample(hit.object, hit);
+    if (!center) return;
+    const ray = new THREE.Raycaster();
+    const ndc = new THREE.Vector2(),
+      projected = new THREE.Vector3();
+    const visible = (world: THREE.Vector3) => {
+      projected.copy(world).project(camera);
+      if (Math.abs(projected.x) > 1 || Math.abs(projected.y) > 1 || Math.abs(projected.z) > 1)
+        return false;
+      ray.setFromCamera(ndc.set(projected.x, projected.y), camera);
+      ray.far = ray.ray.origin.distanceTo(world) - Math.max(1e-5, radius * 0.001);
+      return !occluders.some((mesh) => ray.intersectObject(mesh, false).length > 0);
+    };
+    const sphere = new THREE.Sphere(hit.point, radius);
+    const bounds = new THREE.Box3();
+    const carried = this.carried;
+    for (const mesh of targets) {
+      if (!mesh.visible) continue;
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      if (
+        !bounds
+          .copy(mesh.geometry.boundingBox!)
+          .applyMatrix4(mesh.matrixWorld)
+          .intersectsSphere(sphere)
+      )
+        continue;
+      this.carried = carried;
+      this.dab(
+        mesh,
+        hit,
+        radius,
+        strength,
+        { volume, alphaLocked: alphaLocked(mesh), visible },
+        center,
+      );
+    }
+  }
+
   dab(
     mesh: THREE.Mesh,
     hit: THREE.Intersection,
     radius: number,
     strength: number,
     options: Options = {},
+    sharedCenter?: { value: PaintSample; mean: PaintSample },
   ) {
     if (!(radius > 0 && strength > 0) || !mesh.visible) return;
     const s = this.state(mesh);
-    const center = this.sample(mesh, hit);
+    const center = sharedCenter ?? this.sample(mesh, hit);
     if (!center) return;
     const source = this.tool === 'clone' || this.tool === 'healing' ? this.picked : this.carried;
     const pos = s.geometry.getAttribute('position');
     const world = new THREE.Vector3();
     const normal = s.geometry.getAttribute('normal');
-    const face = hit.face?.normal;
+    const face = mesh === hit.object ? hit.face?.normal : undefined;
     const n = new THREE.Vector3();
     const touched: { index: number; weight: number; value: PaintSample }[] = [];
     for (let i = 0; i < pos.count; i++) {

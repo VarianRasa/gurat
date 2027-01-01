@@ -2754,7 +2754,7 @@ export default function App() {
           engine?.cancelAssetPlacement();
         }}
       />
-      {!(snapshot.activeStudio === 'vector' && snapshot.editingCurveStrokeId) && <BottomContextDock />}
+      {snapshot.activeTool !== 'retouch' && !(snapshot.activeStudio === 'vector' && snapshot.editingCurveStrokeId) && <BottomContextDock />}
       <BookmarksBar />
       <TimelineBar
         onOpenExport={() => {
