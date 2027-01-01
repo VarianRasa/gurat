@@ -37,6 +37,20 @@
   --studio-shadow: 0 2px 14px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 0 0 0.5px rgba(255, 255, 255, 0.7);
   --studio-shadow-lg: 0 16px 40px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.05), inset 0 0 0 0.5px rgba(255, 255, 255, 0.75);
   --studio-ring: rgba(29, 78, 216, 0.55);
+  --studio-font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+  --studio-font-scale: 1;
+  --studio-design-scale: 1;
+  --studio-control-size: 40px;
+  --studio-chip-px: 12px;
+  --studio-border-w: 1px;
+  --studio-radius-sm: 8px;
+  --studio-radius-md: 12px;
+  --studio-radius-lg: 16px;
+  --studio-radius-modal: 26px;
+  --studio-radius-pill: 9999px;
+  --studio-radius-btn: 9999px;
+  --studio-blur-pill: blur(16px) saturate(145%);
+  --studio-blur-popover: blur(22px) saturate(150%);
 }
 
 [data-theme="dark"] {
@@ -77,7 +91,61 @@
   --studio-ring: rgba(96, 165, 250, 0.7);
 }
 
+/* Surface style variants */
+[data-surface="solid"] {
+  --studio-surface: #ffffff;
+  --studio-surface-elevated: #ffffff;
+  --studio-blur-pill: none;
+  --studio-blur-popover: none;
+}
+
+[data-theme="dark"][data-surface="solid"] {
+  --studio-surface: #181b22;
+  --studio-surface-elevated: #1d212b;
+}
+
+[data-surface="minimal"] {
+  --studio-surface: #f9fafb;
+  --studio-surface-elevated: #ffffff;
+  --studio-blur-pill: none;
+  --studio-blur-popover: none;
+  --studio-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --studio-shadow-lg: 0 8px 24px rgba(15, 23, 42, 0.09);
+}
+
+[data-theme="dark"][data-surface="minimal"] {
+  --studio-surface: #14171f;
+  --studio-surface-elevated: #181c26;
+  --studio-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --studio-shadow-lg: 0 10px 28px rgba(0, 0, 0, 0.42);
+}
+
+/* Border weight variants */
+[data-border="hairline"] {
+  --studio-border: rgba(15, 23, 42, 0.075);
+  --studio-divider: rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="dark"][data-border="hairline"] {
+  --studio-border: rgba(255, 255, 255, 0.085);
+  --studio-divider: rgba(255, 255, 255, 0.065);
+}
+
+[data-border="bold"] {
+  --studio-border: rgba(15, 23, 42, 0.24);
+  --studio-divider: rgba(15, 23, 42, 0.16);
+}
+
+[data-theme="dark"][data-border="bold"] {
+  --studio-border: rgba(255, 255, 255, 0.26);
+  --studio-divider: rgba(255, 255, 255, 0.18);
+}
+
 @layer base {
+  html {
+    font-size: calc(16px * var(--studio-font-scale, 1));
+  }
+
   html,
   body,
   #root {
@@ -86,7 +154,7 @@
     overflow: hidden;
     background-color: var(--studio-canvas);
     color: var(--studio-fg);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+    font-family: var(--studio-font-family);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     caret-color: var(--studio-accent);
@@ -127,19 +195,19 @@
   .studio-pill {
     background-color: var(--studio-surface);
     color: var(--studio-fg);
-    border: 1px solid var(--studio-border);
+    border: var(--studio-border-w, 1px) solid var(--studio-border);
     box-shadow: var(--studio-shadow);
-    backdrop-filter: blur(16px) saturate(145%);
-    -webkit-backdrop-filter: blur(16px) saturate(145%);
+    backdrop-filter: var(--studio-blur-pill);
+    -webkit-backdrop-filter: var(--studio-blur-pill);
   }
 
   .studio-popover {
     background-color: var(--studio-surface-elevated);
     color: var(--studio-fg);
-    border: 1px solid var(--studio-border);
+    border: var(--studio-border-w, 1px) solid var(--studio-border);
     box-shadow: var(--studio-shadow-lg);
-    backdrop-filter: blur(22px) saturate(150%);
-    -webkit-backdrop-filter: blur(22px) saturate(150%);
+    backdrop-filter: var(--studio-blur-popover);
+    -webkit-backdrop-filter: var(--studio-blur-popover);
   }
 
   .studio-backdrop {
@@ -165,9 +233,9 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 2.5rem;
-    min-width: 2.5rem;
-    border-radius: 9999px;
+    min-height: var(--studio-control-size, 2.5rem);
+    min-width: var(--studio-control-size, 2.5rem);
+    border-radius: var(--studio-radius-btn, 9999px);
     color: var(--studio-fg);
     transition: background-color 140ms ease, color 140ms ease, transform 120ms ease, opacity 140ms ease;
     cursor: pointer;
@@ -211,16 +279,16 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 2.5rem;
-    padding-left: 0.75rem;
-    padding-right: 0.75rem;
-    border-radius: 0.75rem;
-    font-size: 0.75rem;
+    min-height: var(--studio-control-size, 2.5rem);
+    padding-left: var(--studio-chip-px, 0.75rem);
+    padding-right: var(--studio-chip-px, 0.75rem);
+    border-radius: var(--studio-radius-md, 0.75rem);
+    font-size: calc(0.75rem * var(--studio-design-scale, 1));
     font-weight: 500;
     letter-spacing: -0.01em;
     color: var(--studio-fg);
     background-color: var(--studio-surface-subtle);
-    border: 1px solid transparent;
+    border: var(--studio-border-w, 1px) solid transparent;
     transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms ease;
     cursor: pointer;
     user-select: none;
@@ -258,8 +326,8 @@
   .studio-slider {
     -webkit-appearance: none;
     appearance: none;
-    height: 2.5rem;
-    min-height: 2.5rem;
+    height: var(--studio-control-size, 2.5rem);
+    min-height: var(--studio-control-size, 2.5rem);
     background: transparent;
     outline: none;
     cursor: pointer;
@@ -490,4 +558,57 @@
   .studio-chip:active:not(:disabled) {
     transform: none !important;
   }
+}
+
+/* Global corner geometry overrides when user switches away from default rounded curves */
+[data-corners="sharp"] .studio-pill,
+[data-corners="crisp"] .studio-pill {
+  border-radius: var(--studio-radius-pill) !important;
+}
+
+[data-corners="sharp"] .studio-popover,
+[data-corners="crisp"] .studio-popover,
+[data-corners="pill"] .studio-popover {
+  border-radius: var(--studio-radius-lg) !important;
+}
+
+[data-corners="sharp"] [role="dialog"].studio-popover,
+[data-corners="crisp"] [role="dialog"].studio-popover,
+[data-corners="pill"] [role="dialog"].studio-popover {
+  border-radius: var(--studio-radius-modal) !important;
+}
+
+[data-corners="sharp"] .studio-popover :is(button, input, select, textarea, article, section),
+[data-corners="sharp"] .studio-pill :is(button, input, select) {
+  border-radius: var(--studio-radius-md) !important;
+}
+
+[data-corners="crisp"] .studio-popover :is(button, input, select, textarea, article) {
+  border-radius: var(--studio-radius-md) !important;
+}
+
+[data-corners="sharp"] .studio-btn,
+[data-corners="crisp"] .studio-btn {
+  border-radius: var(--studio-radius-btn) !important;
+}
+
+/* Global component density & design scale responsiveness on interactive controls */
+[data-density="compact"] .studio-btn,
+[data-density="spacious"] .studio-btn {
+  height: var(--studio-control-size) !important;
+  width: var(--studio-control-size) !important;
+  min-height: var(--studio-control-size) !important;
+  min-width: var(--studio-control-size) !important;
+}
+
+[data-density="compact"] .studio-chip,
+[data-density="spacious"] .studio-chip {
+  min-height: var(--studio-control-size) !important;
+}
+
+[data-border="bold"] .studio-popover input,
+[data-border="bold"] .studio-popover select,
+[data-border="bold"] .studio-popover textarea,
+[data-border="bold"] .studio-popover article {
+  border-width: var(--studio-border-w);
 }

@@ -42,6 +42,15 @@ import {
   useGuratStore,
   type SettingsTab,
 } from '../store/useGuratStore';
+import {
+  APPEARANCE_ACCENTS,
+  APPEARANCE_PRESETS,
+  type AppearanceBorderWeight,
+  type AppearanceComponentSize,
+  type AppearanceCornerStyle,
+  type AppearanceFontFamily,
+  type AppearanceSurfaceStyle,
+} from '../appearance/AppearanceSettings';
 
 export interface SettingsModalProps {
   onCreateFromTemplate: (templateId: StarterTemplateId) => Promise<boolean> | boolean | void;
@@ -111,6 +120,56 @@ const MOUSE_PRESSURE_MODES: ReadonlyArray<{
   { id: 'velocity', label: 'Velocity' },
   { id: 'taper-only', label: 'Taper Only' },
   { id: 'constant', label: 'Constant' },
+];
+
+const CORNER_STYLES: ReadonlyArray<{
+  id: AppearanceCornerStyle;
+  label: string;
+  radiusPx: string;
+}> = [
+  { id: 'sharp', label: 'Sharp', radiusPx: '2px' },
+  { id: 'crisp', label: 'Crisp', radiusPx: '7px' },
+  { id: 'rounded', label: 'Rounded', radiusPx: '12px' },
+  { id: 'pill', label: 'Pill', radiusPx: '9999px' },
+];
+
+const SURFACE_STYLES: ReadonlyArray<{
+  id: AppearanceSurfaceStyle;
+  label: string;
+  detail: string;
+}> = [
+  { id: 'frosted', label: 'Frosted', detail: 'Translucent glass' },
+  { id: 'solid', label: 'Solid', detail: 'Crisp matte' },
+  { id: 'minimal', label: 'Minimal', detail: 'Flat hairline' },
+];
+
+const BORDER_WEIGHTS: ReadonlyArray<{
+  id: AppearanceBorderWeight;
+  label: string;
+}> = [
+  { id: 'hairline', label: 'Hairline' },
+  { id: 'standard', label: 'Standard' },
+  { id: 'bold', label: 'Bold' },
+];
+
+const FONT_FAMILIES: ReadonlyArray<{
+  id: AppearanceFontFamily;
+  label: string;
+}> = [
+  { id: 'system', label: 'System Sans' },
+  { id: 'geometric', label: 'Geometric' },
+  { id: 'editorial', label: 'Editorial' },
+  { id: 'mono', label: 'Mono' },
+];
+
+const COMPONENT_SIZES: ReadonlyArray<{
+  id: AppearanceComponentSize;
+  label: string;
+  detail: string;
+}> = [
+  { id: 'compact', label: 'Compact', detail: '36px' },
+  { id: 'comfortable', label: 'Comfortable', detail: '40px' },
+  { id: 'spacious', label: 'Spacious', detail: '46px' },
 ];
 
 function buildStylusCurvePath(gamma: number, minPressure: number): string {
@@ -284,6 +343,10 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
   const adaptive = useGuratStore((s) => s.adaptiveInputSettings);
   const updateAdaptiveInputSettings = useGuratStore((s) => s.updateAdaptiveInputSettings);
   const resetAdaptiveInputSettings = useGuratStore((s) => s.resetAdaptiveInputSettings);
+  const appearance = useGuratStore((s) => s.appearanceSettings);
+  const updateAppearanceSettings = useGuratStore((s) => s.updateAppearanceSettings);
+  const applyAppearancePreset = useGuratStore((s) => s.applyAppearancePreset);
+  const resetAppearanceSettings = useGuratStore((s) => s.resetAppearanceSettings);
   const setSettingsOpen = useGuratStore((s) => s.setSettingsOpen);
   const setSettingsTab = useGuratStore((s) => s.setSettingsTab);
   const setTheme = useGuratStore((s) => s.setTheme);
@@ -453,9 +516,96 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
 
               <div className="studio-divider-x" aria-hidden="true" />
 
-              {/* Appearance */}
-              <div className="flex flex-col gap-2.5">
-                <h3 className="text-[13px] font-semibold tracking-tight">Appearance</h3>
+              {/* Appearance & UI Design System */}
+              <div className="flex flex-col gap-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-[13px] font-semibold tracking-tight">
+                      Appearance &amp; Interface Style
+                    </h3>
+                    <p className="text-[11.5px] text-[var(--studio-fg-muted)]">
+                      Customize theme, accent, corner curves, surface finish, typography, and control scale live.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => resetAppearanceSettings()}
+                    className="studio-chip gap-1.5 px-3 text-[11.5px]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                    <span>Reset Style</span>
+                  </button>
+                </div>
+
+                {/* Live Appearance Preview */}
+                <div
+                  aria-label="Live interface style preview"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-canvas)] p-3"
+                >
+                  <div className="studio-pill flex items-center gap-2 rounded-full px-3 py-1.5">
+                    <span
+                      aria-hidden="true"
+                      className="h-2.5 w-2.5 shrink-0 rounded-full bg-[var(--studio-accent)]"
+                    />
+                    <span className="text-[12.5px] font-semibold tracking-tight">Gurat Studio</span>
+                    <span className="text-[11px] tabular-nums text-[var(--studio-fg-muted)]">
+                      {Math.round(appearance.fontScale * 100)}% · {Math.round(appearance.designScale * 100)}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="studio-chip studio-chip-active pointer-events-none px-3 text-[11.5px]">
+                      Primary
+                    </span>
+                    <span className="studio-chip pointer-events-none px-3 text-[11.5px]">
+                      Secondary
+                    </span>
+                  </div>
+                </div>
+
+                {/* Curated Presets */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11.5px] font-medium text-[var(--studio-fg-muted)]">
+                    Style Presets
+                  </span>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {APPEARANCE_PRESETS.map((preset) => {
+                      const matches =
+                        appearance.accent === preset.settings.accent &&
+                        appearance.surfaceStyle === preset.settings.surfaceStyle &&
+                        appearance.cornerStyle === preset.settings.cornerStyle &&
+                        appearance.borderWeight === preset.settings.borderWeight &&
+                        appearance.fontFamily === preset.settings.fontFamily &&
+                        appearance.componentSize === preset.settings.componentSize;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          aria-pressed={matches}
+                          onClick={() => applyAppearancePreset(preset.id)}
+                          title={preset.summary}
+                          className={`flex min-h-12 flex-col items-start justify-center rounded-xl border px-3 py-2 text-left transition-colors ${
+                            matches
+                              ? 'border-[var(--studio-active-bg)] bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
+                              : 'border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] text-[var(--studio-fg)] hover:bg-[var(--studio-hover)]'
+                          }`}
+                        >
+                          <span className="text-[12px] font-semibold tracking-tight">
+                            {preset.label}
+                          </span>
+                          <span
+                            className={`mt-0.5 line-clamp-1 text-[11px] ${
+                              matches ? 'opacity-80' : 'text-[var(--studio-fg-muted)]'
+                            }`}
+                          >
+                            {preset.settings.cornerStyle} · {preset.settings.surfaceStyle}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Light / Dark Theme */}
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -475,6 +625,263 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
                     <Moon className="h-4 w-4" strokeWidth={1.75} />
                     <span>Dark Studio</span>
                   </button>
+                </div>
+
+                {/* Accent Color */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11.5px] font-medium text-[var(--studio-fg-muted)]">
+                    Accent Color
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                    {APPEARANCE_ACCENTS.map((item) => {
+                      const active = appearance.accent === item.id;
+                      const swatch = theme === 'dark' ? item.dark : item.light;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => updateAppearanceSettings({ accent: item.id })}
+                          className={`studio-chip gap-1.5 px-2.5 text-[11.5px] ${
+                            active ? 'studio-chip-active' : ''
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="h-3 w-3 shrink-0 rounded-full border border-black/15"
+                            style={{ backgroundColor: swatch }}
+                          />
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Corner Geometry (Edges / Curves) */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11.5px] font-medium text-[var(--studio-fg-muted)]">
+                    Corner Curves &amp; Edges
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                    {CORNER_STYLES.map((item) => {
+                      const active = appearance.cornerStyle === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => updateAppearanceSettings({ cornerStyle: item.id })}
+                          className={`studio-chip gap-2 px-3 text-[12px] ${
+                            active ? 'studio-chip-active' : ''
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5 shrink-0 border-2 border-current"
+                            style={{ borderRadius: item.radiusPx }}
+                          />
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Surface Material & Border Weight */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[11.5px] font-medium text-[var(--studio-fg-muted)]">
+                      Surface Finish
+                    </span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {SURFACE_STYLES.map((item) => {
+                        const active = appearance.surfaceStyle === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            aria-pressed={active}
+                            title={item.detail}
+                            onClick={() => updateAppearanceSettings({ surfaceStyle: item.id })}
+                            className={`studio-chip px-2 text-[11.5px] ${
+                              active ? 'studio-chip-active' : ''
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-[11.5px] font-medium text-[var(--studio-fg-muted)]">
+                      Border Weight
+                    </span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {BORDER_WEIGHTS.map((item) => {
+                        const active = appearance.borderWeight === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => updateAppearanceSettings({ borderWeight: item.id })}
+                            className={`studio-chip px-2 text-[11.5px] ${
+                              active ? 'studio-chip-active' : ''
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Glass Opacity (Frosted mode) */}
+                <div className="flex flex-col gap-1 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3.5 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`${idPrefix}-surface-opacity`}
+                      className="text-[12px] font-medium text-[var(--studio-fg)]"
+                    >
+                      Panel Opacity (Frosted)
+                    </label>
+                    <span className="text-[11.5px] tabular-nums text-[var(--studio-fg-muted)]">
+                      {appearance.surfaceStyle === 'frosted'
+                        ? `${Math.round(appearance.surfaceOpacity * 100)}%`
+                        : 'Opaque'}
+                    </span>
+                  </div>
+                  <input
+                    id={`${idPrefix}-surface-opacity`}
+                    type="range"
+                    min={65}
+                    max={100}
+                    step={5}
+                    disabled={appearance.surfaceStyle !== 'frosted'}
+                    aria-label="Panel opacity"
+                    value={Math.round(appearance.surfaceOpacity * 100)}
+                    onChange={(e) =>
+                      updateAppearanceSettings({ surfaceOpacity: Number(e.target.value) / 100 })
+                    }
+                    className="studio-slider w-full"
+                  />
+                </div>
+
+                {/* Typography: Font Family & Font Size */}
+                <div className="flex flex-col gap-2">
+                  <span className="text-[11.5px] font-medium text-[var(--studio-fg-muted)]">
+                    Typography
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                    {FONT_FAMILIES.map((item) => {
+                      const active = appearance.fontFamily === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => updateAppearanceSettings({ fontFamily: item.id })}
+                          className={`studio-chip px-2.5 text-[11.5px] ${
+                            active ? 'studio-chip-active' : ''
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="flex flex-col gap-1 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3.5 py-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor={`${idPrefix}-font-scale`}
+                          className="text-[12px] font-medium text-[var(--studio-fg)]"
+                        >
+                          Font Size
+                        </label>
+                        <span className="text-[11.5px] tabular-nums text-[var(--studio-fg-muted)]">
+                          {Math.round(appearance.fontScale * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        id={`${idPrefix}-font-scale`}
+                        type="range"
+                        min={90}
+                        max={120}
+                        step={5}
+                        aria-label="Font size scale"
+                        value={Math.round(appearance.fontScale * 100)}
+                        onChange={(e) =>
+                          updateAppearanceSettings({ fontScale: Number(e.target.value) / 100 })
+                        }
+                        className="studio-slider w-full"
+                      />
+                    </div>
+
+                    <div className="flex flex-col gap-1 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3.5 py-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor={`${idPrefix}-design-scale`}
+                          className="text-[12px] font-medium text-[var(--studio-fg)]"
+                        >
+                          Design Scale
+                        </label>
+                        <span className="text-[11.5px] tabular-nums text-[var(--studio-fg-muted)]">
+                          {Math.round(appearance.designScale * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        id={`${idPrefix}-design-scale`}
+                        type="range"
+                        min={90}
+                        max={115}
+                        step={5}
+                        aria-label="Overall design scale"
+                        value={Math.round(appearance.designScale * 100)}
+                        onChange={(e) =>
+                          updateAppearanceSettings({ designScale: Number(e.target.value) / 100 })
+                        }
+                        className="studio-slider w-full"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Component Size (Control Density) */}
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11.5px] font-medium text-[var(--studio-fg-muted)]">
+                    Component Size
+                  </span>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {COMPONENT_SIZES.map((item) => {
+                      const active = appearance.componentSize === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => updateAppearanceSettings({ componentSize: item.id })}
+                          className={`studio-chip gap-1.5 px-2.5 text-[11.5px] ${
+                            active ? 'studio-chip-active' : ''
+                          }`}
+                        >
+                          <span>{item.label}</span>
+                          <span
+                            className={`text-[11px] tabular-nums ${
+                              active ? 'opacity-80' : 'text-[var(--studio-fg-muted)]'
+                            }`}
+                          >
+                            {item.detail}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <SettingSwitchRow

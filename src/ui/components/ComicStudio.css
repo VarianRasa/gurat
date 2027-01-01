@@ -112,13 +112,13 @@
 }
 .comic-studio :is(button, select, input, textarea) {
   font: inherit;
-  font-size: 12px;
+  font-size: calc(12px * var(--studio-design-scale, 1));
   font-weight: 500;
   color: var(--studio-fg);
-  border: 1px solid var(--studio-border);
-  padding: 6px 12px;
-  border-radius: 12px;
-  min-height: 40px;
+  border: var(--studio-border-w, 1px) solid var(--studio-border);
+  padding: 6px var(--studio-chip-px, 12px);
+  border-radius: var(--studio-radius-md, 12px);
+  min-height: var(--studio-control-size, 40px);
   max-width: 100%;
   background: var(--studio-surface-subtle);
   transition:

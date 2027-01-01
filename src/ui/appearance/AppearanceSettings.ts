@@ -1,0 +1,327 @@
+import type { ThemeMode } from '../../engine/core/types';
+
+export type AppearanceAccentId =
+  | 'cobalt'
+  | 'graphite'
+  | 'forest'
+  | 'terracotta'
+  | 'plum'
+  | 'teal';
+
+export type AppearanceSurfaceStyle = 'frosted' | 'solid' | 'minimal';
+export type AppearanceCornerStyle = 'sharp' | 'crisp' | 'rounded' | 'pill';
+export type AppearanceBorderWeight = 'hairline' | 'standard' | 'bold';
+export type AppearanceFontFamily = 'system' | 'geometric' | 'editorial' | 'mono';
+export type AppearanceComponentSize = 'compact' | 'comfortable' | 'spacious';
+
+export interface AppearanceSettings {
+  accent: AppearanceAccentId;
+  surfaceStyle: AppearanceSurfaceStyle;
+  cornerStyle: AppearanceCornerStyle;
+  borderWeight: AppearanceBorderWeight;
+  fontFamily: AppearanceFontFamily;
+  /** Global font scale multiplier (0.90 to 1.20). */
+  fontScale: number;
+  /** Control height & spacing density. */
+  componentSize: AppearanceComponentSize;
+  /** Overall UI chrome proportion multiplier (0.90 to 1.15). */
+  designScale: number;
+  /** Glass surface opacity for frosted mode (0.65 to 1.0). */
+  surfaceOpacity: number;
+}
+
+export interface AppearancePreset {
+  id: 'studio' | 'cad' | 'editorial' | 'tablet';
+  label: string;
+  summary: string;
+  settings: AppearanceSettings;
+}
+
+export interface AccentDefinition {
+  id: AppearanceAccentId;
+  label: string;
+  light: string;
+  lightRing: string;
+  dark: string;
+  darkRing: string;
+}
+
+export const APPEARANCE_ACCENTS: readonly AccentDefinition[] = [
+  {
+    id: 'cobalt',
+    label: 'Cobalt',
+    light: '#1d4ed8',
+    lightRing: 'rgba(29, 78, 216, 0.55)',
+    dark: '#60a5fa',
+    darkRing: 'rgba(96, 165, 250, 0.7)',
+  },
+  {
+    id: 'graphite',
+    label: 'Graphite',
+    light: '#14161a',
+    lightRing: 'rgba(20, 22, 26, 0.48)',
+    dark: '#e5e7eb',
+    darkRing: 'rgba(229, 231, 235, 0.65)',
+  },
+  {
+    id: 'forest',
+    label: 'Forest',
+    light: '#15803d',
+    lightRing: 'rgba(21, 128, 61, 0.52)',
+    dark: '#4ade80',
+    darkRing: 'rgba(74, 222, 128, 0.65)',
+  },
+  {
+    id: 'terracotta',
+    label: 'Terracotta',
+    light: '#9a3412',
+    lightRing: 'rgba(154, 52, 18, 0.52)',
+    dark: '#fb923c',
+    darkRing: 'rgba(251, 146, 60, 0.68)',
+  },
+  {
+    id: 'plum',
+    label: 'Plum',
+    light: '#7e22ce',
+    lightRing: 'rgba(126, 34, 206, 0.52)',
+    dark: '#c084fc',
+    darkRing: 'rgba(192, 132, 252, 0.68)',
+  },
+  {
+    id: 'teal',
+    label: 'Teal',
+    light: '#0f766e',
+    lightRing: 'rgba(15, 118, 110, 0.52)',
+    dark: '#2dd4bf',
+    darkRing: 'rgba(45, 212, 191, 0.68)',
+  },
+];
+
+export const APPEARANCE_FONT_STACKS: Record<AppearanceFontFamily, string> = {
+  system:
+    '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif',
+  geometric:
+    '"Avenir Next", "Plus Jakarta Sans", "Century Gothic", "Trebuchet MS", system-ui, sans-serif',
+  editorial:
+    '"Iowan Old Style", "Palatino Linotype", Georgia, Cambria, "Times New Roman", serif',
+  mono:
+    'ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Consolas, monospace',
+};
+
+export const APPEARANCE_CORNER_TOKENS: Record<
+  AppearanceCornerStyle,
+  { sm: string; md: string; lg: string; modal: string; pill: string; btn: string }
+> = {
+  sharp: {
+    sm: '2px',
+    md: '3px',
+    lg: '4px',
+    modal: '6px',
+    pill: '4px',
+    btn: '4px',
+  },
+  crisp: {
+    sm: '6px',
+    md: '8px',
+    lg: '10px',
+    modal: '14px',
+    pill: '10px',
+    btn: '8px',
+  },
+  rounded: {
+    sm: '8px',
+    md: '12px',
+    lg: '16px',
+    modal: '26px',
+    pill: '9999px',
+    btn: '9999px',
+  },
+  pill: {
+    sm: '12px',
+    md: '9999px',
+    lg: '24px',
+    modal: '32px',
+    pill: '9999px',
+    btn: '9999px',
+  },
+};
+
+const CONTROL_SIZE_BASE_PX: Record<AppearanceComponentSize, number> = {
+  compact: 36,
+  comfortable: 40,
+  spacious: 46,
+};
+
+const VALID_ACCENTS = new Set<AppearanceAccentId>(APPEARANCE_ACCENTS.map((a) => a.id));
+const VALID_SURFACES = new Set<AppearanceSurfaceStyle>(['frosted', 'solid', 'minimal']);
+const VALID_CORNERS = new Set<AppearanceCornerStyle>(['sharp', 'crisp', 'rounded', 'pill']);
+const VALID_BORDERS = new Set<AppearanceBorderWeight>(['hairline', 'standard', 'bold']);
+const VALID_FONTS = new Set<AppearanceFontFamily>(['system', 'geometric', 'editorial', 'mono']);
+const VALID_SIZES = new Set<AppearanceComponentSize>(['compact', 'comfortable', 'spacious']);
+
+export function createDefaultAppearanceSettings(): AppearanceSettings {
+  return {
+    accent: 'cobalt',
+    surfaceStyle: 'frosted',
+    cornerStyle: 'rounded',
+    borderWeight: 'standard',
+    fontFamily: 'system',
+    fontScale: 1,
+    componentSize: 'comfortable',
+    designScale: 1,
+    surfaceOpacity: 0.84,
+  };
+}
+
+export const APPEARANCE_PRESETS: readonly AppearancePreset[] = [
+  {
+    id: 'studio',
+    label: 'Gurat Studio',
+    summary: 'Frosted glass, soft curves, balanced 40px controls',
+    settings: createDefaultAppearanceSettings(),
+  },
+  {
+    id: 'cad',
+    label: 'Drafting CAD',
+    summary: 'Sharp edges, solid panels, bold borders, compact mono',
+    settings: {
+      accent: 'graphite',
+      surfaceStyle: 'solid',
+      cornerStyle: 'sharp',
+      borderWeight: 'bold',
+      fontFamily: 'mono',
+      fontScale: 0.95,
+      componentSize: 'compact',
+      designScale: 0.95,
+      surfaceOpacity: 1,
+    },
+  },
+  {
+    id: 'editorial',
+    label: 'Editorial Ink',
+    summary: 'Minimal flat panels, crisp corners, warm terracotta serif',
+    settings: {
+      accent: 'terracotta',
+      surfaceStyle: 'minimal',
+      cornerStyle: 'crisp',
+      borderWeight: 'hairline',
+      fontFamily: 'editorial',
+      fontScale: 1.05,
+      componentSize: 'comfortable',
+      designScale: 1,
+      surfaceOpacity: 0.94,
+    },
+  },
+  {
+    id: 'tablet',
+    label: 'Tablet Touch',
+    summary: 'Spacious 46px targets, pill curves, 110% text',
+    settings: {
+      accent: 'cobalt',
+      surfaceStyle: 'frosted',
+      cornerStyle: 'pill',
+      borderWeight: 'standard',
+      fontFamily: 'system',
+      fontScale: 1.1,
+      componentSize: 'spacious',
+      designScale: 1.05,
+      surfaceOpacity: 0.86,
+    },
+  },
+];
+
+function clampStep(value: unknown, min: number, max: number, fallback: number): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  const clamped = Math.min(max, Math.max(min, num));
+  return Math.round(clamped * 100) / 100;
+}
+
+export function sanitizeAppearanceSettings(input: unknown): AppearanceSettings {
+  const defaults = createDefaultAppearanceSettings();
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return defaults;
+  }
+  const obj = input as Partial<Record<keyof AppearanceSettings, unknown>>;
+  return {
+    accent: VALID_ACCENTS.has(obj.accent as AppearanceAccentId)
+      ? (obj.accent as AppearanceAccentId)
+      : defaults.accent,
+    surfaceStyle: VALID_SURFACES.has(obj.surfaceStyle as AppearanceSurfaceStyle)
+      ? (obj.surfaceStyle as AppearanceSurfaceStyle)
+      : defaults.surfaceStyle,
+    cornerStyle: VALID_CORNERS.has(obj.cornerStyle as AppearanceCornerStyle)
+      ? (obj.cornerStyle as AppearanceCornerStyle)
+      : defaults.cornerStyle,
+    borderWeight: VALID_BORDERS.has(obj.borderWeight as AppearanceBorderWeight)
+      ? (obj.borderWeight as AppearanceBorderWeight)
+      : defaults.borderWeight,
+    fontFamily: VALID_FONTS.has(obj.fontFamily as AppearanceFontFamily)
+      ? (obj.fontFamily as AppearanceFontFamily)
+      : defaults.fontFamily,
+    fontScale: clampStep(obj.fontScale, 0.9, 1.2, defaults.fontScale),
+    componentSize: VALID_SIZES.has(obj.componentSize as AppearanceComponentSize)
+      ? (obj.componentSize as AppearanceComponentSize)
+      : defaults.componentSize,
+    designScale: clampStep(obj.designScale, 0.9, 1.15, defaults.designScale),
+    surfaceOpacity: clampStep(obj.surfaceOpacity, 0.65, 1, defaults.surfaceOpacity),
+  };
+}
+
+export function applyAppearanceToDocument(
+  settings: AppearanceSettings,
+  theme: ThemeMode,
+): void {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  const safe = sanitizeAppearanceSettings(settings);
+  const accentDef =
+    APPEARANCE_ACCENTS.find((a) => a.id === safe.accent) ?? APPEARANCE_ACCENTS[0];
+  const corners = APPEARANCE_CORNER_TOKENS[safe.cornerStyle];
+  const controlPx = Math.round(CONTROL_SIZE_BASE_PX[safe.componentSize] * safe.designScale);
+  const chipPx =
+    safe.componentSize === 'compact'
+      ? Math.round(9 * safe.designScale)
+      : safe.componentSize === 'spacious'
+        ? Math.round(15 * safe.designScale)
+        : Math.round(12 * safe.designScale);
+  const borderWidth = safe.borderWeight === 'bold' ? '1.5px' : '1px';
+
+  root.dataset.accent = safe.accent;
+  root.dataset.surface = safe.surfaceStyle;
+  root.dataset.corners = safe.cornerStyle;
+  root.dataset.border = safe.borderWeight;
+  root.dataset.density = safe.componentSize;
+  root.dataset.font = safe.fontFamily;
+
+  const style = root.style;
+  style.setProperty('--studio-accent', theme === 'dark' ? accentDef.dark : accentDef.light);
+  style.setProperty('--studio-ring', theme === 'dark' ? accentDef.darkRing : accentDef.lightRing);
+  style.setProperty('--studio-font-family', APPEARANCE_FONT_STACKS[safe.fontFamily]);
+  style.setProperty('--studio-font-scale', String(safe.fontScale));
+  style.setProperty('--studio-design-scale', String(safe.designScale));
+  style.setProperty('--studio-control-size', `${controlPx}px`);
+  style.setProperty('--studio-chip-px', `${chipPx}px`);
+  style.setProperty('--studio-border-w', borderWidth);
+  style.setProperty('--studio-radius-sm', corners.sm);
+  style.setProperty('--studio-radius-md', corners.md);
+  style.setProperty('--studio-radius-lg', corners.lg);
+  style.setProperty('--studio-radius-modal', corners.modal);
+  style.setProperty('--studio-radius-pill', corners.pill);
+  style.setProperty('--studio-radius-btn', corners.btn);
+
+  // Surface opacity applies cleanly to frosted mode; solid/minimal stay crisp via CSS rules.
+  if (safe.surfaceStyle === 'frosted') {
+    const elevatedOpacity = Math.min(0.98, Math.round((safe.surfaceOpacity + 0.1) * 100) / 100);
+    if (theme === 'dark') {
+      style.setProperty('--studio-surface', `rgba(24, 27, 34, ${safe.surfaceOpacity})`);
+      style.setProperty('--studio-surface-elevated', `rgba(26, 29, 37, ${elevatedOpacity})`);
+    } else {
+      style.setProperty('--studio-surface', `rgba(255, 255, 255, ${safe.surfaceOpacity})`);
+      style.setProperty('--studio-surface-elevated', `rgba(255, 255, 255, ${elevatedOpacity})`);
+    }
+  } else {
+    style.removeProperty('--studio-surface');
+    style.removeProperty('--studio-surface-elevated');
+  }
+}

@@ -23,6 +23,14 @@ import {
   sanitizeAdaptiveInputSettings,
   type AdaptiveInputSettings,
 } from '../../engine/input/AdaptivePressureEngine';
+import {
+  APPEARANCE_PRESETS,
+  applyAppearanceToDocument,
+  createDefaultAppearanceSettings,
+  sanitizeAppearanceSettings,
+  type AppearancePreset,
+  type AppearanceSettings,
+} from '../appearance/AppearanceSettings';
 
 export type OpenPopover =
   | 'none'
@@ -76,6 +84,7 @@ interface StoredUiPrefs {
   handedness: Handedness;
   syncBackdropWithTheme: boolean;
   adaptiveInputSettings: AdaptiveInputSettings;
+  appearanceSettings: AppearanceSettings;
 }
 
 function readStoredPrefs(): StoredUiPrefs {
@@ -84,6 +93,7 @@ function readStoredPrefs(): StoredUiPrefs {
     handedness: 'right',
     syncBackdropWithTheme: true,
     adaptiveInputSettings: createDefaultAdaptiveInputSettings(),
+    appearanceSettings: createDefaultAppearanceSettings(),
   };
   if (typeof window === 'undefined') return defaults;
   try {
@@ -98,6 +108,7 @@ function readStoredPrefs(): StoredUiPrefs {
           ? parsed.syncBackdropWithTheme
           : true,
       adaptiveInputSettings: sanitizeAdaptiveInputSettings(parsed.adaptiveInputSettings),
+      appearanceSettings: sanitizeAppearanceSettings(parsed.appearanceSettings),
     };
   } catch {
     return defaults;
@@ -123,6 +134,7 @@ export interface GuratStoreState {
   handedness: Handedness;
   syncBackdropWithTheme: boolean;
   adaptiveInputSettings: AdaptiveInputSettings;
+  appearanceSettings: AppearanceSettings;
   settingsOpen: boolean;
   settingsTab: SettingsTab;
   canvasesRailOpen: boolean;
@@ -182,6 +194,9 @@ export interface GuratStoreState {
   setSyncBackdropWithTheme(sync: boolean): void;
   updateAdaptiveInputSettings(patch: Partial<AdaptiveInputSettings>): void;
   resetAdaptiveInputSettings(): void;
+  updateAppearanceSettings(patch: Partial<AppearanceSettings>): void;
+  applyAppearancePreset(presetId: AppearancePreset['id']): void;
+  resetAppearanceSettings(): void;
   setSettingsOpen(open: boolean): void;
   setSettingsTab(tab: SettingsTab): void;
   openSettings(tab?: SettingsTab): void;
@@ -240,6 +255,9 @@ function syncSceneBackdropForTheme(
 }
 
 const initialPrefs = readStoredPrefs();
+applyThemeToDocument(initialPrefs.theme);
+applyHandednessToDocument(initialPrefs.handedness);
+applyAppearanceToDocument(initialPrefs.appearanceSettings, initialPrefs.theme);
 
 export const useGuratStore = create<GuratStoreState>((set, get) => ({
   engine: null,
@@ -251,6 +269,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   handedness: initialPrefs.handedness,
   syncBackdropWithTheme: initialPrefs.syncBackdropWithTheme,
   adaptiveInputSettings: initialPrefs.adaptiveInputSettings,
+  appearanceSettings: initialPrefs.appearanceSettings,
   settingsOpen: false,
   settingsTab: 'workspace',
   canvasesRailOpen: false,
@@ -287,6 +306,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   attachEngine(engine) {
     applyThemeToDocument(get().theme);
     applyHandednessToDocument(get().handedness);
+    applyAppearanceToDocument(get().appearanceSettings, get().theme);
     const savedAdaptive = sanitizeAdaptiveInputSettings(get().adaptiveInputSettings);
     engine.setAdaptiveInputSettings?.(savedAdaptive);
     set({
@@ -458,30 +478,63 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
 
   setTheme(theme) {
     applyThemeToDocument(theme);
-    const { engine, snapshot, handedness, syncBackdropWithTheme, adaptiveInputSettings } = get();
+    const {
+      engine,
+      snapshot,
+      handedness,
+      syncBackdropWithTheme,
+      adaptiveInputSettings,
+      appearanceSettings,
+    } = get();
+    applyAppearanceToDocument(appearanceSettings, theme);
     set({ theme });
-    persistStoredPrefs({ theme, handedness, syncBackdropWithTheme, adaptiveInputSettings });
+    persistStoredPrefs({
+      theme,
+      handedness,
+      syncBackdropWithTheme,
+      adaptiveInputSettings,
+      appearanceSettings,
+    });
     syncSceneBackdropForTheme(engine, snapshot, theme, syncBackdropWithTheme);
   },
 
   setHandedness(handedness) {
     applyHandednessToDocument(handedness);
-    const { theme, syncBackdropWithTheme, adaptiveInputSettings } = get();
+    const { theme, syncBackdropWithTheme, adaptiveInputSettings, appearanceSettings } = get();
     set({ handedness });
-    persistStoredPrefs({ theme, handedness, syncBackdropWithTheme, adaptiveInputSettings });
+    persistStoredPrefs({
+      theme,
+      handedness,
+      syncBackdropWithTheme,
+      adaptiveInputSettings,
+      appearanceSettings,
+    });
   },
 
   setSyncBackdropWithTheme(syncBackdropWithTheme) {
-    const { theme, handedness, engine, snapshot, adaptiveInputSettings } = get();
+    const { theme, handedness, engine, snapshot, adaptiveInputSettings, appearanceSettings } = get();
     set({ syncBackdropWithTheme });
-    persistStoredPrefs({ theme, handedness, syncBackdropWithTheme, adaptiveInputSettings });
+    persistStoredPrefs({
+      theme,
+      handedness,
+      syncBackdropWithTheme,
+      adaptiveInputSettings,
+      appearanceSettings,
+    });
     if (syncBackdropWithTheme) {
       syncSceneBackdropForTheme(engine, snapshot, theme, true);
     }
   },
 
   updateAdaptiveInputSettings(patch) {
-    const { theme, handedness, syncBackdropWithTheme, adaptiveInputSettings, engine } = get();
+    const {
+      theme,
+      handedness,
+      syncBackdropWithTheme,
+      adaptiveInputSettings,
+      appearanceSettings,
+      engine,
+    } = get();
     const next = sanitizeAdaptiveInputSettings({
       ...adaptiveInputSettings,
       ...patch,
@@ -492,12 +545,13 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
       handedness,
       syncBackdropWithTheme,
       adaptiveInputSettings: next,
+      appearanceSettings,
     });
     engine?.setAdaptiveInputSettings?.(next);
   },
 
   resetAdaptiveInputSettings() {
-    const { theme, handedness, syncBackdropWithTheme, engine } = get();
+    const { theme, handedness, syncBackdropWithTheme, appearanceSettings, engine } = get();
     const next = createDefaultAdaptiveInputSettings();
     set({ adaptiveInputSettings: next });
     persistStoredPrefs({
@@ -505,8 +559,47 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
       handedness,
       syncBackdropWithTheme,
       adaptiveInputSettings: next,
+      appearanceSettings,
     });
     engine?.setAdaptiveInputSettings?.(next);
+  },
+
+  updateAppearanceSettings(patch) {
+    const { theme, handedness, syncBackdropWithTheme, adaptiveInputSettings, appearanceSettings } =
+      get();
+    const next = sanitizeAppearanceSettings({
+      ...appearanceSettings,
+      ...patch,
+    });
+    applyAppearanceToDocument(next, theme);
+    set({ appearanceSettings: next });
+    persistStoredPrefs({
+      theme,
+      handedness,
+      syncBackdropWithTheme,
+      adaptiveInputSettings,
+      appearanceSettings: next,
+    });
+  },
+
+  applyAppearancePreset(presetId) {
+    const preset = APPEARANCE_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    get().updateAppearanceSettings(preset.settings);
+  },
+
+  resetAppearanceSettings() {
+    const { theme, handedness, syncBackdropWithTheme, adaptiveInputSettings } = get();
+    const next = createDefaultAppearanceSettings();
+    applyAppearanceToDocument(next, theme);
+    set({ appearanceSettings: next });
+    persistStoredPrefs({
+      theme,
+      handedness,
+      syncBackdropWithTheme,
+      adaptiveInputSettings,
+      appearanceSettings: next,
+    });
   },
 
   setSettingsOpen(settingsOpen) {

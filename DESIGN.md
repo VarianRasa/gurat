@@ -43,3 +43,14 @@ Gurat uses an authored, minimalist **Operate-mode creative studio** design syste
 - All focusable controls render a `2px` `--studio-accent` focus ring via `:focus-visible`.
 - Disabled controls share `opacity: 0.38` and `cursor: not-allowed`.
 - `@media (prefers-reduced-motion: reduce)` eliminates kinetic animations (`animate-ping`, scale/translate transforms, smooth scroll) while keeping subtle `80ms` color/opacity feedback transitions intact.
+
+## User Appearance Customization (`src/ui/appearance/AppearanceSettings.ts`)
+
+Users can personalize the studio UI live from **Settings > Workspace > Appearance & Interface Style** (persisted locally via `gurat-ui-prefs-v1`, without affecting 3D WebGL canvas DPR or pointer math):
+
+- **Presets:** `Gurat Studio`, `Drafting CAD`, `Editorial Ink`, `Tablet Touch`, plus one-click `Reset Style`.
+- **Color & Accent:** Light/Dark Studio + 6 WCAG AA accent palettes (`Cobalt`, `Graphite`, `Forest`, `Terracotta`, `Plum`, `Teal`).
+- **Corner Geometry (`data-corners`):** `sharp` (`2–6px`), `crisp` (`6–14px`), `rounded` (`8–26px` default), `pill` (`12–32px` / capsule).
+- **Surface & Border (`data-surface`, `data-border`):** `frosted` (with 65–100% panel opacity), `solid` (matte, no blur), `minimal` (flat hairline); border weights `hairline`, `standard`, `bold`.
+- **Typography & Sizing (`--studio-font-family`, `--studio-font-scale`, `--studio-design-scale`, `--studio-control-size`):** 4 font stacks (`System Sans`, `Geometric`, `Editorial`, `Mono`), font scale (`90–120%`), component density (`Compact 36px`, `Comfortable 40px`, `Spacious 46px`), and design scale (`90–115%`).
+
