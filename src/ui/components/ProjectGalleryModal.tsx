@@ -6,6 +6,7 @@ import {
   CloudCheck,
   CloudOff,
   Copy,
+  Download,
   FileUp,
   FolderOpen,
   HardDrive,
@@ -45,6 +46,7 @@ export interface ProjectGalleryModalProps {
   onOpenProject(id: string): void;
   onOpenProjectRevisions?(id: string): void;
   onRenameProject?(id: string, name: string): void;
+  onExportProject?(id: string): void;
   onDuplicateProject(id: string, includePrivateNotes?: boolean): void;
   onDeleteProject(id: string): void;
   onImportFile(): void;
@@ -90,6 +92,7 @@ export function ProjectGalleryModal({
   onOpenProject,
   onOpenProjectRevisions,
   onRenameProject,
+  onExportProject,
   onDuplicateProject,
   onDeleteProject,
   onImportFile,
@@ -258,6 +261,17 @@ export function ProjectGalleryModal({
               <FileUp className="h-4 w-4 shrink-0" strokeWidth={1.7} />
               <span>Import .gurat</span>
             </button>
+
+            {onExportProject && activeProjectId ? (
+              <button
+                type="button"
+                onClick={() => onExportProject(activeProjectId)}
+                className="studio-chip gap-1.5 px-3.5"
+              >
+                <Download className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                <span>Export .gurat</span>
+              </button>
+            ) : null}
 
             <button
               type="button"
@@ -518,7 +532,7 @@ export function ProjectGalleryModal({
                             {project.name}
                           </span>
                           {updatedLabel ? (
-                            <span className="shrink-0 text-[10.5px] tabular-nums text-[var(--studio-fg-muted)]">
+                            <span className="shrink-0 text-[11px] tabular-nums text-[var(--studio-fg-muted)]">
                               {updatedLabel}
                             </span>
                           ) : null}
@@ -537,7 +551,7 @@ export function ProjectGalleryModal({
                               }
                               aria-label={`${openRevCount} open revisions on ${project.name}`}
                               title="Open project revisions"
-                              className="studio-chip min-h-10 gap-1 px-2 text-[10.5px] font-semibold text-[var(--studio-accent)]"
+                              className="studio-chip min-h-10 gap-1 px-2 text-[11px] font-semibold text-[var(--studio-accent)]"
                             >
                               <ClipboardCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
                               <span>{openRevCount} open</span>
@@ -553,6 +567,18 @@ export function ProjectGalleryModal({
                               className="studio-btn h-10 w-10"
                             >
                               <Pencil className="h-3.5 w-3.5" strokeWidth={1.7} />
+                            </button>
+                          ) : null}
+
+                          {onExportProject ? (
+                            <button
+                              type="button"
+                              onClick={() => onExportProject(project.id)}
+                              aria-label={`Export ${project.name} as .gurat`}
+                              title="Export .gurat"
+                              className="studio-btn h-10 w-10"
+                            >
+                              <Download className="h-3.5 w-3.5" strokeWidth={1.7} />
                             </button>
                           ) : null}
 

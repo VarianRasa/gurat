@@ -1703,6 +1703,46 @@ export default function App() {
     }
   }, [engine, flushAutoSaveNow]);
 
+  const handleExportProjectGurat = useCallback(
+    async (id: string) => {
+      if (!engine) return;
+      const store = projectStoreRef.current;
+      if (!store) return;
+      setImportError(null);
+      try {
+        let target: GuratProject | null = null;
+        if (id === engine.getSnapshot().projectId) {
+          await flushAutoSaveNow(store);
+          target = engine.serializeProject();
+        } else {
+          target = await store.loadProject(id);
+          if (!target && currentUserRef.current) {
+            const downloaded = await fetchCloudProject(id);
+            const parsed = deserializeGuratProject(downloaded.projectJson);
+            if (!parsed.ok) {
+              setImportError(`Could not export cloud project: ${parsed.error}`);
+              return;
+            }
+            target = parsed.project;
+          }
+        }
+        if (!target) {
+          setImportError('Could not export project because its saved data was not found.');
+          return;
+        }
+        const saved = await store.saveProjectToDisk(target, true);
+        if (saved) {
+          useGuratStore.getState().showToast(`Exported "${target.name}.gurat"`);
+        }
+      } catch (err) {
+        setImportError(
+          err instanceof Error ? err.message : 'Failed to export .gurat project file.',
+        );
+      }
+    },
+    [engine, flushAutoSaveNow],
+  );
+
   const handleCancelVideo = useCallback(() => {
     videoAbortRef.current?.abort();
   }, []);
@@ -3100,6 +3140,9 @@ export default function App() {
             }}
             onRenameProject={(id, name) => {
               void handleRenameProject(id, name);
+            }}
+            onExportProject={(id) => {
+              void handleExportProjectGurat(id);
             }}
             onDuplicateProject={(id, includeNotes) => {
               void handleDuplicateProject(id, includeNotes);

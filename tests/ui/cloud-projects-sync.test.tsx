@@ -101,6 +101,7 @@ describe('Local-first + Private Cloud Sync helpers & Gallery UI', () => {
   it('shows Sign in to sync for guests and Sync + status badges when cloud sync is active', () => {
     const onOpenAccount = vi.fn();
     const onSyncNow = vi.fn();
+    const onExportProject = vi.fn();
     const projects: ProjectSummary[] = [
       { id: 'p1', name: 'Local Sketch', updatedAt: Date.now(), thumbnailDataUrl: null },
       { id: 'p2', name: 'iPad Sketch', updatedAt: Date.now() - 10_000, thumbnailDataUrl: null },
@@ -113,6 +114,7 @@ describe('Local-first + Private Cloud Sync helpers & Gallery UI', () => {
         activeProjectId="p1"
         cloudSyncEnabled={false}
         onOpenAccount={onOpenAccount}
+        onExportProject={onExportProject}
         onClose={vi.fn()}
         onNewSketch={vi.fn()}
         onOpenProject={vi.fn()}
@@ -125,6 +127,13 @@ describe('Local-first + Private Cloud Sync helpers & Gallery UI', () => {
     fireEvent.click(screen.getByRole('button', { name: /sign in to sync/i }));
     expect(onOpenAccount).toHaveBeenCalledTimes(1);
 
+    // Header Export .gurat exports active project, per-card button exports chosen project
+    fireEvent.click(screen.getByRole('button', { name: /^export \.gurat$/i }));
+    expect(onExportProject).toHaveBeenCalledWith('p1');
+
+    fireEvent.click(screen.getByRole('button', { name: /export ipad sketch as \.gurat/i }));
+    expect(onExportProject).toHaveBeenCalledWith('p2');
+
     rerender(
       <ProjectGalleryModal
         open={true}
@@ -134,6 +143,7 @@ describe('Local-first + Private Cloud Sync helpers & Gallery UI', () => {
         cloudSyncStatus="synced"
         projectSyncMap={{ p1: 'synced', p2: 'cloud' }}
         onSyncNow={onSyncNow}
+        onExportProject={onExportProject}
         onClose={vi.fn()}
         onNewSketch={vi.fn()}
         onOpenProject={vi.fn()}
