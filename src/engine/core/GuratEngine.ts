@@ -136,6 +136,8 @@ import type {
   CollabPeerPresence,
   CollabProjectedBadge,
   CollabScenePatch,
+  StudioOperation,
+  StudioOperationKind,
 } from '../collab/CollabProtocol';
 import { deserializeGuratProject } from '../../storage/GuratSerializer';
 import {
@@ -367,6 +369,7 @@ export type GuratEngineEvents = {
   collabFillUpsert: FillPolygonData;
   collabFillDelete: string;
   collabScenePatch: CollabScenePatch;
+  collabStudioOp: { kind: StudioOperationKind; targetId: string; payload: unknown };
   collabCursorMove: CollabCursorPayload;
   collabBadges: CollabProjectedBadge[];
   localCameraManualMove: undefined;
@@ -1686,6 +1689,7 @@ export class GuratEngine {
         this.addStrokeInternal(stroke);
       }
       this.syncStrokeVisibility();
+      this.history.recordRemoteRevision(stroke.id, this.history.getTargetRevision(stroke.id) + 1);
       this.emitSnapshot();
     } finally {
       this.isApplyingRemoteOp = false;
@@ -1706,9 +1710,82 @@ export class GuratEngine {
       this.removeStrokeInternal(strokeId);
       this.pruneSelection();
       this.updateSelectionOverlay();
+      this.history.recordRemoteRevision(strokeId, this.history.getTargetRevision(strokeId) + 1);
       this.emitSnapshot();
     } finally {
       this.isApplyingRemoteOp = false;
+    }
+  }
+
+  recordLocalTargetRevision(targetId: string, revision: number): void {
+    if (this.disposed || !targetId) return;
+    this.history.setTargetRevision(targetId, revision);
+  }
+
+  applyRemoteStudioOp(op: StudioOperation, revision: number): void {
+    if (this.disposed || !op || typeof op.targetId !== 'string') return;
+    this.history.recordRemoteRevision(op.targetId, revision);
+    switch (op.kind) {
+      case 'stroke:upsert':
+      case 'vector:path':
+      case 'pixel:tile': {
+        const stroke = op.payload as StrokeData | null;
+        if (stroke && typeof stroke.id === 'string') {
+          this.applyRemoteStrokeUpsert(stroke);
+          this.history.recordRemoteRevision(op.targetId, revision);
+        }
+        break;
+      }
+      case 'stroke:delete': {
+        const strokeId =
+          typeof op.payload === 'string'
+            ? op.payload
+            : ((op.payload as { strokeId?: string } | null)?.strokeId ?? op.targetId);
+        if (strokeId) {
+          this.applyRemoteStrokeDelete(strokeId);
+          this.history.recordRemoteRevision(op.targetId, revision);
+        }
+        break;
+      }
+      case 'fill:upsert': {
+        const fill = op.payload as FillPolygonData | null;
+        if (fill && typeof fill.id === 'string') {
+          this.applyRemoteFillUpsert(fill);
+        }
+        break;
+      }
+      case 'fill:delete': {
+        const fillId =
+          typeof op.payload === 'string'
+            ? op.payload
+            : ((op.payload as { fillId?: string } | null)?.fillId ?? op.targetId);
+        if (fillId) {
+          this.applyRemoteFillDelete(fillId);
+        }
+        break;
+      }
+      case 'scene:patch': {
+        if (op.payload && typeof op.payload === 'object') {
+          this.applyRemoteScenePatch(op.payload as CollabScenePatch);
+        }
+        break;
+      }
+      case 'comic:page':
+      case 'variation:patch': {
+        if (op.payload && typeof op.payload === 'object') {
+          this.isApplyingRemoteOp = true;
+          try {
+            this.comic = structuredClone(op.payload as NonNullable<GuratProject['comic']>);
+            this.events.emit('mutated', undefined);
+            this.emitSnapshot();
+          } finally {
+            this.isApplyingRemoteOp = false;
+          }
+        }
+        break;
+      }
+      default:
+        break;
     }
   }
 
@@ -7337,7 +7414,13 @@ export class GuratEngine {
     this.cancelTransientDrawings();
     this.finalizeLiquifySession(true);
     this.tools.commitEraseSession();
-    if (!this.history.undo()) return;
+    const undoRes = this.history.undoLocal();
+    if (!undoRes.undone) {
+      if (undoRes.reason === 'revision_mismatch') {
+        this.emitToast('Undo skipped: another collaborator updated this item.');
+      }
+      return;
+    }
     this.pruneSelection();
     this.syncStrokeVisibility();
     this.syncGroupModifiers(true);
@@ -8132,6 +8215,13 @@ export class GuratEngine {
     if (this.guardViewerMode()) return;
     this.comic = book;
     this.events.emit('mutated', undefined);
+    if (!this.isApplyingRemoteOp && !this.isHydratingProject) {
+      this.events.emit('collabStudioOp', {
+        kind: 'comic:page',
+        targetId: 'comic:book',
+        payload: book,
+      });
+    }
   }
 
   serializeProject(): GuratProject {

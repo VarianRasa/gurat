@@ -5,7 +5,10 @@ import type {
   StrokeData,
 } from '../core/types';
 import {
+  STUDIO_DOCUMENT_VERSION,
+  STUDIO_PROTOCOL_VERSION,
   createDefaultCollabState,
+  type ApplyResult,
   type CollabClientMessage,
   type CollabCursorPayload,
   type CollabPeer,
@@ -15,6 +18,10 @@ import {
   type CollabStateSnapshot,
   type CollabVoiceIncomingSignal,
   type CollabVoiceSignalPayload,
+  type ConflictCopy,
+  type StudioAssetRef,
+  type StudioOperation,
+  type StudioOperationKind,
 } from './CollabProtocol';
 
 const WS_OPEN = 1;
@@ -48,9 +55,24 @@ export interface CollabClientHandlers {
   onFollowCamera(camera: CameraState, projection?: CameraProjection): void;
   onRemoteVoiceState?(peerId: string, joined: boolean, muted: boolean): void;
   onRemoteVoiceSignal?(signal: CollabVoiceIncomingSignal): void;
+  onRemoteStudioOp?(op: StudioOperation, revision: number, seq: number): void;
+  onRemoteStudioPreview?(peerId: string, op: StudioOperation): void;
+  onStudioAck?(result: ApplyResult): void;
+  onStudioConflict?(conflictCopy: ConflictCopy, result: ApplyResult): void;
+  onRoomAssetData?(assetRef: StudioAssetRef, dataBase64: string): void;
   onPeerLeft?(peerId: string): void;
   onNotice?(message: string): void;
   getLocalSnapshotJson?(): string | null;
+}
+
+export interface StudioOperationInput {
+  opId?: string;
+  kind: StudioOperationKind;
+  targetId: string;
+  payload: unknown;
+  baseRevision?: number;
+  preview?: boolean;
+  assetRefs?: StudioAssetRef[];
 }
 
 export interface CollabClientOptions {
@@ -114,6 +136,11 @@ export class CollabClient {
 
   private readonly pendingPings = new Map<number, number>();
   private pingCounter = 0;
+  private readonly targetRevisions = new Map<string, number>();
+  private readonly inFlightOps = new Map<string, StudioOperation>();
+  private readonly conflictCopies = new Map<string, ConflictCopy>();
+  private roomDocumentVersion = STUDIO_DOCUMENT_VERSION;
+  private upgradeRequired = false;
 
   constructor(handlers: CollabClientHandlers, options: CollabClientOptions = {}) {
     this.handlers = handlers;
@@ -191,8 +218,106 @@ export class CollabClient {
     }
 
     this.connectParams = null;
+    this.targetRevisions.clear();
+    this.inFlightOps.clear();
+    this.conflictCopies.clear();
+    this.upgradeRequired = false;
     this.state = createDefaultCollabState();
     this.emitState();
+  }
+
+  getTargetRevision(targetId: string): number {
+    return this.targetRevisions.get(targetId) ?? 0;
+  }
+
+  getConflictCopies(): ConflictCopy[] {
+    return Array.from(this.conflictCopies.values()).map((c) => structuredClone(c));
+  }
+
+  discardConflictCopy(copyId: string): boolean {
+    return this.conflictCopies.delete(copyId);
+  }
+
+  sendStudioOperation(input: StudioOperationInput): StudioOperation | null {
+    if (!this.canEdit() || this.upgradeRequired || !this.state.self || !this.state.roomId) {
+      return null;
+    }
+    const op: StudioOperation = {
+      opId: input.opId ?? crypto.randomUUID(),
+      roomId: this.state.roomId,
+      peerId: this.state.self.peerId,
+      role: this.state.self.role,
+      protocolVersion: STUDIO_PROTOCOL_VERSION,
+      documentVersion: STUDIO_DOCUMENT_VERSION,
+      kind: input.kind,
+      targetId: input.targetId,
+      baseRevision:
+        input.baseRevision !== undefined
+          ? input.baseRevision
+          : (this.targetRevisions.get(input.targetId) ?? 0),
+      payload: structuredClone(input.payload),
+      preview: input.preview === true,
+      ...(input.assetRefs ? { assetRefs: input.assetRefs.map((r) => ({ ...r })) } : {}),
+      createdAt: this.wallClock(),
+    };
+    if (!op.preview) {
+      this.inFlightOps.set(op.opId, op);
+    }
+    if (this.sendMessage({ type: 'studio:op', op }) && !op.preview) {
+      this.scheduleSnapshotSync();
+    }
+    return op;
+  }
+
+  sendStudioPreview(kind: StudioOperationKind, targetId: string, payload: unknown): boolean {
+    if (!this.canEdit() || this.upgradeRequired || !this.isSocketOpen()) return false;
+    return (
+      this.sendStudioOperation({
+        kind,
+        targetId,
+        payload,
+        preview: true,
+      }) !== null
+    );
+  }
+
+  reapplyConflictCopy(copyId: string): StudioOperation | null {
+    const copy = this.conflictCopies.get(copyId);
+    if (!copy) return null;
+    const latestRevision = Math.max(
+      copy.serverRevision,
+      this.targetRevisions.get(copy.targetId) ?? 0,
+    );
+    const rebased = this.sendStudioOperation({
+      kind: copy.kind,
+      targetId: copy.targetId,
+      payload: copy.localPayload,
+      baseRevision: latestRevision,
+    });
+    if (rebased) {
+      this.conflictCopies.delete(copyId);
+    }
+    return rebased;
+  }
+
+  uploadRoomAsset(assetId: string, mimeType: string, dataBase64: string, sha256?: string): boolean {
+    if (!this.canEdit() || this.upgradeRequired) return false;
+    return this.sendMessage({
+      type: 'asset:put',
+      assetId,
+      mimeType,
+      dataBase64,
+      ...(sha256 ? { sha256 } : {}),
+    });
+  }
+
+  requestRoomAsset(assetId: string): boolean {
+    if (!this.state.roomId) return false;
+    return this.sendMessage({
+      type: 'asset:get',
+      roomId: this.state.roomId,
+      assetId,
+    });
   }
 
   sendCursor(cursor: CollabCursorPayload): void {
@@ -443,6 +568,16 @@ export class CollabClient {
             lastSeenAt: nowWall,
           }));
 
+        this.roomDocumentVersion = msg.documentVersion ?? STUDIO_DOCUMENT_VERSION;
+        this.upgradeRequired = this.roomDocumentVersion > STUDIO_DOCUMENT_VERSION;
+        if (msg.revisions) {
+          for (const [targetId, rev] of Object.entries(msg.revisions)) {
+            if (Number.isSafeInteger(rev) && rev >= 0) {
+              this.targetRevisions.set(targetId, rev);
+            }
+          }
+        }
+
         this.state = {
           ...this.state,
           status: 'connected',
@@ -455,7 +590,10 @@ export class CollabClient {
           peers: remotePeers,
           chatMessages: msg.chatHistory.slice(-MAX_CHAT_HISTORY),
           unreadChatCount: 0,
-          error: null,
+          upgradeRequired: this.upgradeRequired,
+          error: this.upgradeRequired
+            ? 'Update Gurat to the latest version before editing this document.'
+            : null,
         };
         this.emitState();
 
@@ -482,6 +620,13 @@ export class CollabClient {
             type: 'sync:snapshot',
             snapshotJson: this.connectParams.initialSnapshotJson,
           });
+        }
+
+        // Replay unacknowledged studio operations after reconnect with original opId for server deduplication.
+        if (this.canEdit() && !this.upgradeRequired && this.inFlightOps.size > 0) {
+          for (const pendingOp of this.inFlightOps.values()) {
+            this.sendMessage({ type: 'studio:op', op: pendingOp });
+          }
         }
         break;
       }
@@ -582,6 +727,45 @@ export class CollabClient {
         break;
       }
 
+      case 'studio:op': {
+        this.targetRevisions.set(msg.op.targetId, msg.revision);
+        if (msg.peerId === selfPeerId) return;
+        this.handlers.onRemoteStudioOp?.(msg.op, msg.revision, msg.seq);
+        break;
+      }
+
+      case 'studio:preview': {
+        if (msg.peerId === selfPeerId) return;
+        this.handlers.onRemoteStudioPreview?.(msg.peerId, msg.op);
+        break;
+      }
+
+      case 'studio:ack': {
+        this.inFlightOps.delete(msg.result.opId);
+        this.targetRevisions.set(msg.result.targetId, msg.result.revision);
+        this.handlers.onStudioAck?.(msg.result);
+        break;
+      }
+
+      case 'studio:conflict': {
+        this.inFlightOps.delete(msg.result.opId);
+        this.targetRevisions.set(msg.result.targetId, msg.result.revision);
+        if (msg.result.conflictCopy) {
+          this.conflictCopies.set(msg.result.conflictCopy.copyId, msg.result.conflictCopy);
+          this.handlers.onStudioConflict?.(msg.result.conflictCopy, msg.result);
+        }
+        break;
+      }
+
+      case 'asset:ack': {
+        break;
+      }
+
+      case 'asset:data': {
+        this.handlers.onRoomAssetData?.(msg.assetRef, msg.dataBase64);
+        break;
+      }
+
       case 'sync:ack': {
         break;
       }
@@ -672,6 +856,10 @@ export class CollabClient {
         const codeLower = msg.code.toLowerCase();
         if (codeLower === 'unauthorized' || codeLower === '401' || codeLower === 'auth_failed') {
           this.authRejected = true;
+        }
+        if (codeLower === 'upgrade_required') {
+          this.upgradeRequired = true;
+          this.state.upgradeRequired = true;
         }
         this.state.error = msg.message;
         this.emitState();

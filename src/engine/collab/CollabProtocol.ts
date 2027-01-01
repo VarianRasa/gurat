@@ -12,6 +12,78 @@ import type {
 
 export type CollabRole = 'editor' | 'viewer';
 
+export const STUDIO_PROTOCOL_VERSION = 2;
+export const MIN_STUDIO_PROTOCOL_VERSION = 2;
+export const STUDIO_DOCUMENT_VERSION = 5;
+
+export type StudioOperationKind =
+  | 'stroke:upsert'
+  | 'stroke:delete'
+  | 'fill:upsert'
+  | 'fill:delete'
+  | 'vector:path'
+  | 'pixel:tile'
+  | 'comic:page'
+  | 'variation:patch'
+  | 'scene:patch'
+  | 'asset:ref'
+  | 'preview';
+
+export interface StudioAssetRef {
+  assetId: string;
+  roomId: string;
+  mimeType: string;
+  byteLength: number;
+  sha256?: string;
+}
+
+export interface StudioOperation {
+  opId: string;
+  roomId: string;
+  peerId: string;
+  role: CollabRole;
+  protocolVersion: number;
+  documentVersion: number;
+  kind: StudioOperationKind;
+  targetId: string;
+  baseRevision: number;
+  payload: unknown;
+  preview?: boolean;
+  assetRefs?: StudioAssetRef[];
+  createdAt?: number;
+}
+
+export interface ConflictCopy {
+  copyId: string;
+  opId: string;
+  targetId: string;
+  kind: StudioOperationKind;
+  localPayload: unknown;
+  serverRevision: number;
+  serverPayload?: unknown;
+  createdAt: number;
+}
+
+export interface ApplyResult {
+  ok: boolean;
+  status: 'applied' | 'preview' | 'denied' | 'upgrade_required' | 'conflict' | 'invalid';
+  code?:
+    | 'READ_ONLY'
+    | 'UPGRADE_REQUIRED'
+    | 'REVISION_CONFLICT'
+    | 'INVALID_OP'
+    | 'ASSET_ACCESS_DENIED'
+    | 'ASSET_NOT_FOUND';
+  message?: string;
+  opId: string;
+  targetId: string;
+  revision: number;
+  seq: number;
+  deduplicated?: boolean;
+  serverPayload?: unknown;
+  conflictCopy?: ConflictCopy;
+}
+
 export type CollabConnectionStatus =
   | 'disconnected'
   | 'connecting'
@@ -146,6 +218,9 @@ export type CollabClientMessage =
   | { type: 'fill:upsert'; fill: FillPolygonData }
   | { type: 'fill:delete'; fillId: string }
   | { type: 'scene:patch'; patch: CollabScenePatch }
+  | { type: 'studio:op'; op: StudioOperation }
+  | { type: 'asset:put'; assetId: string; mimeType: string; dataBase64: string; sha256?: string }
+  | { type: 'asset:get'; roomId: string; assetId: string }
   | { type: 'sync:snapshot'; snapshotJson: string }
   | { type: 'chat:send'; text: string }
   | { type: 'voice:join'; muted?: boolean }
@@ -173,6 +248,9 @@ export type CollabServerMessage =
       seq: number;
       snapshotJson: string | null;
       chatHistory: CollabChatMessage[];
+      protocolVersion?: number;
+      documentVersion?: number;
+      revisions?: Record<string, number>;
     }
   | { type: 'peer:join'; peer: CollabPeer }
   | { type: 'peer:leave'; peerId: string }
@@ -183,6 +261,12 @@ export type CollabServerMessage =
   | { type: 'fill:upsert'; peerId: string; seq: number; fill: FillPolygonData }
   | { type: 'fill:delete'; peerId: string; seq: number; fillId: string }
   | { type: 'scene:patch'; peerId: string; seq: number; patch: CollabScenePatch }
+  | { type: 'studio:op'; peerId: string; seq: number; revision: number; op: StudioOperation }
+  | { type: 'studio:preview'; peerId: string; op: StudioOperation }
+  | { type: 'studio:ack'; result: ApplyResult }
+  | { type: 'studio:conflict'; result: ApplyResult }
+  | { type: 'asset:ack'; assetRef: StudioAssetRef }
+  | { type: 'asset:data'; assetRef: StudioAssetRef; dataBase64: string }
   | { type: 'sync:ack'; seq: number }
   | { type: 'chat:msg'; message: CollabChatMessage }
   | { type: 'voice:state'; peerId: string; joined: boolean; muted: boolean }
@@ -214,6 +298,7 @@ export interface CollabStateSnapshot {
   chatMessages: CollabChatMessage[];
   unreadChatCount: number;
   requiresLoginToEdit: boolean;
+  upgradeRequired?: boolean;
   error: string | null;
 }
 

@@ -387,9 +387,10 @@ export default function App() {
         const activeEngine = engineRef.current;
         useGuratStore.getState().setCollabState(next);
         activeEngine?.setCollabPeers?.(next.peers);
-        const isViewer =
-          next.status === 'connected' && next.self?.role === 'viewer';
-        activeEngine?.setReadOnlyViewerMode?.(isViewer);
+        const isReadOnly =
+          next.status === 'connected' &&
+          (next.self?.role === 'viewer' || Boolean(next.upgradeRequired));
+        activeEngine?.setReadOnlyViewerMode?.(isReadOnly);
         if (next.status === 'disconnected') {
           useGuratStore.getState().setCollabBadges([]);
           collabVoiceRef.current?.leaveVoice(false);
@@ -415,6 +416,17 @@ export default function App() {
       },
       onRemoteScenePatch(patch) {
         engineRef.current?.applyRemoteScenePatch?.(patch);
+      },
+      onRemoteStudioOp(op, revision) {
+        engineRef.current?.applyRemoteStudioOp?.(op, revision);
+      },
+      onStudioAck(result) {
+        engineRef.current?.recordLocalTargetRevision?.(result.targetId, result.revision);
+      },
+      onStudioConflict() {
+        useGuratStore
+          .getState()
+          .showToast('Sync conflict: your local copy was kept for re-apply after sync.');
       },
       onFollowCamera(camera, projection) {
         engineRef.current?.followRemoteCamera?.(camera, projection);
@@ -671,6 +683,11 @@ export default function App() {
       if (!client || useGuratStore.getState().collabState.status !== 'connected') return;
       client.sendScenePatch(patch);
     });
+    const unsubStudioOp = engine.events.on('collabStudioOp', (studioOp) => {
+      const client = collabClientRef.current;
+      if (!client || useGuratStore.getState().collabState.status !== 'connected') return;
+      client.sendStudioOperation(studioOp);
+    });
     const unsubCursorMove = engine.events.on('collabCursorMove', (cursor) => {
       const client = collabClientRef.current;
       if (!client || useGuratStore.getState().collabState.status !== 'connected') return;
@@ -693,6 +710,7 @@ export default function App() {
       unsubFillUpsert();
       unsubFillDelete();
       unsubScenePatch();
+      unsubStudioOp();
       unsubCursorMove();
       unsubBadges();
       unsubLocalCameraMove();
