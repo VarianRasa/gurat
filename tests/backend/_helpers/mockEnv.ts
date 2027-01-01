@@ -508,6 +508,9 @@ export class MockD1Database implements D1Database {
           provider,
           provider_subscription_id,
           current_period_end,
+          ...(sql.includes('cancel_at_period_end = 0')
+            ? { cancel_at_period_end: 0, canceled_at: null }
+            : {}),
           updated_at,
         });
         return this.ok([], 1);

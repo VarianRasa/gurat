@@ -157,6 +157,19 @@ import {
   createAssetInstance,
   unlinkAssetInstance,
 } from '../assets/AssetLibrary';
+import {
+  CanvasMeasureController,
+  type CanvasMeasureMode,
+  type CanvasMeasureState,
+} from '../tools/CanvasMeasureController';
+import {
+  VolumePushPullController,
+  type VolumePushPullState,
+} from '../modeling/VolumePushPullController';
+import {
+  AssetPlacementController,
+  type AssetPlacementState,
+} from '../assets/AssetPlacementController';
 import type { RevisionNote } from '../../storage/PrivateStudioStore';
 import {
   createDefaultAnimationConfig,
@@ -172,6 +185,7 @@ import {
   type CameraBookmark,
   type CameraProjection,
   type CameraState,
+  type CanvasLayerGroupData,
   type CanvasPlaneData,
   type CustomBrushDefinition,
   type DefaultPlaneMode,
@@ -208,6 +222,13 @@ import {
   type ToolId,
   type Vec3,
 } from './types';
+
+export type {
+  CanvasMeasureMode,
+  CanvasMeasureState,
+  VolumePushPullState,
+  AssetPlacementState,
+};
 
 export interface EngineSnapshot {
   projectId: string;
@@ -286,6 +307,9 @@ export interface EngineSnapshot {
   audioMarkers: AudioMarkerData[];
   maskPaintLayerKey: string | null;
   hasLastTransform: boolean;
+  measureState: CanvasMeasureState;
+  pushPullState: VolumePushPullState;
+  assetPlacementState: AssetPlacementState;
 }
 
 export type GuratEngineEvents = {
@@ -558,6 +582,36 @@ export function createDefaultEngineSnapshot(): EngineSnapshot {
     audioMarkers: [],
     maskPaintLayerKey: null,
     hasLastTransform: false,
+    measureState: {
+      mode: 'none',
+      points: [],
+      hoverPoint: null,
+      worldDistance: 0,
+      totalMeters: null,
+      awaitingInput: false,
+      segmentMeters: [],
+      segmentLabels: [],
+      totalLabel: null,
+      hasRoundingMismatch: false,
+    },
+    pushPullState: {
+      active: false,
+      volumeId: null,
+      volumeName: '',
+      baseHeightMeters: 0,
+      previewHeightMeters: 0,
+      wallThicknessMeters: 0,
+    },
+    assetPlacementState: {
+      active: false,
+      definitionId: null,
+      assetName: '',
+      widthMeters: 0,
+      depthMeters: 0,
+      heightMeters: 0,
+      position: [0, 0, 0],
+      rotationYRad: 0,
+    },
   };
 }
 
@@ -732,6 +786,9 @@ export class GuratEngine {
   } | null = null;
   private measurementConfig: MeasurementConfig = createDefaultMeasurementConfig();
   private dimensionAnnotations: DimensionAnnotationData[] = [];
+  private readonly canvasMeasure = new CanvasMeasureController();
+  private readonly volumePushPull = new VolumePushPullController();
+  private readonly assetPlacement = new AssetPlacementController();
   private drawingGuideConfig: DrawingGuideConfig = createDefaultDrawingGuideConfig();
   private stencilInstances: StencilInstanceData[] = [];
   private extrudedVolumes: ExtrudedVolumeData[] = [];
@@ -757,6 +814,7 @@ export class GuratEngine {
 
   private strokeIdSeq = 1;
   private fillIdSeq = 1;
+  private suppressActiveDrawUntilEnd = false;
   private activeStroke: StrokeData | null = null;
   private activeStrokeStartedOnGuideId: string | null = null;
   private activeStrokeCanvasId: string | null = null;
@@ -802,6 +860,7 @@ export class GuratEngine {
   private readonly onCanvasPointerCancel = (): void => this.handleCanvasPointerCancel();
   private readonly onLiquifyPointerMove = (e: PointerEvent): void => this.handleLiquifyPointerMove(e);
   private readonly onLiquifyPointerLeave = (): void => this.handleLiquifyPointerLeave();
+  private readonly onOverlayPointerMove = (e: PointerEvent): void => this.handleOverlayPointerMove(e);
 
   private resizeObserver: ResizeObserver | null = null;
   private rafId: number | null = null;
@@ -1096,11 +1155,14 @@ export class GuratEngine {
     this.renderer.domElement.addEventListener('pointercancel', this.onCanvasPointerCancel);
     this.renderer.domElement.addEventListener('pointermove', this.onLiquifyPointerMove);
     this.renderer.domElement.addEventListener('pointerleave', this.onLiquifyPointerLeave);
+    this.renderer.domElement.addEventListener('pointermove', this.onOverlayPointerMove);
     if (typeof window !== 'undefined') {
       window.addEventListener('blur', this.onWindowBlur);
     }
     this.transformControlsHelper = this.transformControls.getHelper();
     this.transformControlsHelper.name = 'gurat-transform-controls';
+
+    this.canvasMeasure.setMeasurement(this.measurementConfig);
 
     this.overlaysRoot.add(
       this.primaryPreviewMesh,
@@ -1116,6 +1178,9 @@ export class GuratEngine {
       this.activeAxisPlaneGrid,
       this.gizmoProxy,
       this.transformControlsHelper,
+      this.canvasMeasure.root,
+      this.volumePushPull.root,
+      this.assetPlacement.root,
     );
     this.scene.add(this.overlaysRoot);
 
@@ -1152,8 +1217,22 @@ export class GuratEngine {
         this.interruptBookmarksPlayback();
         this.cameraRig.zoom(delta);
       },
-      onUndoGesture: () => this.undo(),
-      onRedoGesture: () => this.redo(),
+      onQuickUndo: () => {
+        if (this.history.canUndo()) {
+          this.undo();
+          this.emitToast('Undo');
+        }
+      },
+      onQuickRedo: () => {
+        if (this.history.canRedo()) {
+          this.redo();
+          this.emitToast('Redo');
+        }
+      },
+      onTouchEyedropper: (clientX, clientY) => {
+        this.cancelTransientDrawings();
+        this.pickColorAt(clientX, clientY);
+      },
       onStylusDetected: (detected) => {
         if (this.stylusDetected !== detected) {
           this.stylusDetected = detected;
@@ -1310,6 +1389,42 @@ export class GuratEngine {
       audioMarkers: (this.audioMarkers ?? []).map((m) => ({ ...m })),
       maskPaintLayerKey: this.maskPaintLayerKey ?? null,
       hasLastTransform: this.lastTransformRecord !== null,
+      measureState: this.canvasMeasure
+        ? this.canvasMeasure.getState()
+        : {
+            mode: 'none',
+            points: [],
+            hoverPoint: null,
+            worldDistance: 0,
+            totalMeters: null,
+            awaitingInput: false,
+            segmentMeters: [],
+            segmentLabels: [],
+            totalLabel: null,
+            hasRoundingMismatch: false,
+          },
+      pushPullState: this.volumePushPull
+        ? this.volumePushPull.getState()
+        : {
+            active: false,
+            volumeId: null,
+            volumeName: '',
+            baseHeightMeters: 0,
+            previewHeightMeters: 0,
+            wallThicknessMeters: 0,
+          },
+      assetPlacementState: this.assetPlacement
+        ? this.assetPlacement.getState()
+        : {
+            active: false,
+            definitionId: null,
+            assetName: '',
+            widthMeters: 0,
+            depthMeters: 0,
+            heightMeters: 0,
+            position: [0, 0, 0],
+            rotationYRad: 0,
+          },
     };
   }
 
@@ -1830,10 +1945,12 @@ export class GuratEngine {
       label: 'Update Project Scale',
       execute: () => {
         this.measurementConfig = after;
+        this.canvasMeasure?.setMeasurement(this.measurementConfig);
         this.rebuildStudioMeshes();
       },
       undo: () => {
         this.measurementConfig = before;
+        this.canvasMeasure?.setMeasurement(this.measurementConfig);
         this.rebuildStudioMeshes();
       },
     });
@@ -1903,6 +2020,152 @@ export class GuratEngine {
     const fill = this.fills.get(fillId);
     if (!fill) return null;
     return computeNetArea(fill.contour, fill.holes, this.measurementConfig);
+  }
+
+  // --- Interactive Canvas Measure, Push/Pull & Real-Scale Asset Placement ---
+  setCanvasMeasureMode(mode: CanvasMeasureMode): void {
+    if (mode !== 'none') {
+      this.volumePushPull.cancel();
+      this.assetPlacement.cancel();
+      this.cancelTransientDrawings();
+    }
+    this.canvasMeasure.setMeasurement(this.measurementConfig);
+    this.canvasMeasure.setMode(mode);
+    this.emitSnapshot();
+  }
+
+  commitCanvasCalibration(
+    realMeters: number,
+    displayUnit: MeasurementUnit = this.measurementConfig.displayUnit,
+  ): CalibrationResult {
+    const state = this.canvasMeasure.getState();
+    if (state.points.length < 2) {
+      const errRes = this.canvasMeasure.computeCalibration(realMeters, displayUnit);
+      if (!errRes.ok) {
+        this.emitToast(errRes.error);
+      }
+      return errRes;
+    }
+    const res = this.calibrateScaleFromTwoPoints(
+      state.points[0],
+      state.points[1],
+      realMeters,
+      displayUnit,
+    );
+    if (res.ok) {
+      this.canvasMeasure.reset();
+      this.emitSnapshot();
+    }
+    return res;
+  }
+
+  finishChainDimension(): DimensionAnnotationData | null {
+    const state = this.canvasMeasure.getState();
+    if (state.mode !== 'chain' || state.points.length < 2) {
+      return null;
+    }
+    const created = this.addDimensionAnnotation({
+      kind: 'chain',
+      points: state.points,
+      canvasId: this.canvases.getActiveCanvasId(),
+      groupId: this.stage.getActiveGroupId(),
+      labelOffset: [0, 0.15, 0],
+      showTotal: true,
+    });
+    this.canvasMeasure.reset();
+    this.emitToast(
+      state.totalLabel ? `Added dimension (${state.totalLabel})` : 'Added chain dimension',
+    );
+    this.emitSnapshot();
+    return created;
+  }
+
+  clearCanvasMeasure(): void {
+    this.canvasMeasure.clearPoints();
+    this.emitSnapshot();
+  }
+
+  startVolumePushPull(volumeId: string): boolean {
+    const vol = this.extrudedVolumes.find((v) => v.id === volumeId);
+    if (!vol) return false;
+    this.canvasMeasure.reset();
+    this.assetPlacement.cancel();
+    this.cancelTransientDrawings();
+    this.volumePushPull.start(vol, this.measurementConfig);
+    this.emitSnapshot();
+    return true;
+  }
+
+  updateVolumePushPull(heightMeters: number, wallThicknessMeters?: number): void {
+    if (!this.volumePushPull.getState().active) return;
+    this.volumePushPull.setPreviewHeight(heightMeters);
+    if (wallThicknessMeters !== undefined) {
+      this.volumePushPull.setWallThickness(wallThicknessMeters);
+    }
+    this.emitSnapshot();
+  }
+
+  finishVolumePushPull(): { ok: true } | { ok: false; error: string } {
+    const result = this.volumePushPull.finish();
+    if (!result) {
+      return { ok: false, error: 'No active Push/Pull session.' };
+    }
+    const updated = this.updateVolume(result.volumeId, {
+      heightMeters: result.heightMeters,
+      wallThicknessMeters: result.wallThicknessMeters,
+    });
+    if (updated.ok) {
+      this.emitToast(`Updated volume height (${result.heightMeters.toFixed(2)} m)`);
+    } else {
+      this.emitToast(updated.error);
+    }
+    this.emitSnapshot();
+    return updated;
+  }
+
+  cancelVolumePushPull(): void {
+    this.volumePushPull.cancel();
+    this.emitSnapshot();
+  }
+
+  startAssetPlacement(definitionId: string): boolean {
+    const def = this.assetDefinitions.find((d) => d.id === definitionId);
+    if (!def) return false;
+    this.canvasMeasure.reset();
+    this.volumePushPull.cancel();
+    this.cancelTransientDrawings();
+    this.assetPlacement.start(def, this.measurementConfig);
+    const target = this.cameraRig.getTarget();
+    this.assetPlacement.updatePosition([target.x, 0, target.z]);
+    this.emitSnapshot();
+    return true;
+  }
+
+  rotateAssetPlacementByDeg(deg: number): void {
+    if (!this.assetPlacement.getState().active) return;
+    this.assetPlacement.rotateByDeg(deg);
+    this.emitSnapshot();
+  }
+
+  confirmAssetPlacement(): AssetInstanceData | null {
+    const state = this.assetPlacement.getState();
+    if (!state.active || !state.definitionId) return null;
+    const inst = this.placeRealScaleAsset(
+      state.definitionId,
+      state.position,
+      state.rotationYRad,
+    );
+    this.assetPlacement.cancel();
+    if (inst) {
+      this.emitToast(`Placed ${inst.name}`);
+    }
+    this.emitSnapshot();
+    return inst;
+  }
+
+  cancelAssetPlacement(): void {
+    this.assetPlacement.cancel();
+    this.emitSnapshot();
   }
 
   // --- R1C: Jump to Revision Target ---
@@ -3827,6 +4090,85 @@ export class GuratEngine {
     this.setTool('draw');
     this.emitToast(`Painting non-destructive mask on ${layer.name}`);
     this.emitSnapshot();
+  }
+
+  createCanvasLayerGroup(canvasId: string, name?: string): CanvasLayerGroupData | null {
+    if (!this.canvases.getCanvas(canvasId)) return null;
+    const before = this.canvases.serialize();
+    const created = this.canvases.createLayerGroup(canvasId, name);
+    if (!created) return null;
+    const after = this.canvases.serialize();
+    this.recordCanvasCommand('Create Canvas Layer Group', before, after);
+    return created;
+  }
+
+  renameCanvasLayerGroup(canvasId: string, groupId: string, name: string): void {
+    const canvas = this.canvases.getCanvas(canvasId);
+    const group = canvas?.layerGroups?.find((g) => g.id === groupId);
+    if (!group || !name.trim() || group.name === name.trim()) return;
+    const before = this.canvases.serialize();
+    if (!this.canvases.renameLayerGroup(canvasId, groupId, name)) return;
+    const after = this.canvases.serialize();
+    this.recordCanvasCommand('Rename Canvas Layer Group', before, after);
+  }
+
+  setCanvasLayerGroupVisible(canvasId: string, groupId: string, visible: boolean): void {
+    const canvas = this.canvases.getCanvas(canvasId);
+    const group = canvas?.layerGroups?.find((g) => g.id === groupId);
+    if (!group || group.visible === visible) return;
+    const before = this.canvases.serialize();
+    if (!this.canvases.setLayerGroupVisible(canvasId, groupId, visible)) return;
+    const after = this.canvases.serialize();
+    this.recordCanvasCommand('Toggle Canvas Layer Group Visibility', before, after);
+  }
+
+  setCanvasLayerGroupCollapsed(canvasId: string, groupId: string, collapsed: boolean): void {
+    const canvas = this.canvases.getCanvas(canvasId);
+    const group = canvas?.layerGroups?.find((g) => g.id === groupId);
+    if (!group || group.collapsed === collapsed) return;
+    const before = this.canvases.serialize();
+    if (!this.canvases.setLayerGroupCollapsed(canvasId, groupId, collapsed)) return;
+    const after = this.canvases.serialize();
+    this.recordCanvasCommand(
+      collapsed ? 'Collapse Canvas Layer Group' : 'Expand Canvas Layer Group',
+      before,
+      after,
+    );
+  }
+
+  setCanvasLayerGroupOpacity(canvasId: string, groupId: string, opacity: number): void {
+    const canvas = this.canvases.getCanvas(canvasId);
+    const group = canvas?.layerGroups?.find((g) => g.id === groupId);
+    if (!group || !Number.isFinite(opacity)) return;
+    const clamped = clamp(opacity, 0, 1);
+    if (Math.abs(group.opacity - clamped) < 1e-6) return;
+    const before = this.canvases.serialize();
+    if (!this.canvases.setLayerGroupOpacity(canvasId, groupId, clamped)) return;
+    const after = this.canvases.serialize();
+    this.recordCanvasCommand('Change Canvas Layer Group Opacity', before, after);
+  }
+
+  assignCanvasLayerToGroup(
+    canvasId: string,
+    layerId: string,
+    groupId: string | null,
+  ): void {
+    const canvas = this.canvases.getCanvas(canvasId);
+    const layer = canvas?.layers.find((l) => l.id === layerId);
+    if (!layer || (layer.groupId ?? null) === groupId) return;
+    const before = this.canvases.serialize();
+    if (!this.canvases.assignLayerToGroup(canvasId, layerId, groupId)) return;
+    const after = this.canvases.serialize();
+    this.recordCanvasCommand('Assign Layer to Group', before, after);
+  }
+
+  deleteCanvasLayerGroup(canvasId: string, groupId: string): void {
+    const canvas = this.canvases.getCanvas(canvasId);
+    if (!canvas?.layerGroups?.some((g) => g.id === groupId)) return;
+    const before = this.canvases.serialize();
+    if (!this.canvases.deleteLayerGroup(canvasId, groupId)) return;
+    const after = this.canvases.serialize();
+    this.recordCanvasCommand('Delete Canvas Layer Group', before, after);
   }
 
   reorderCanvasLayer(canvasId: string, layerId: string, targetIndex: number): void {
@@ -6704,6 +7046,7 @@ export class GuratEngine {
     this.performRecordedFrames = 0;
     this.cancelActiveJoystickTransform();
     this.cancelTransientDrawings();
+    this.suppressActiveDrawUntilEnd = false;
     this.finalizeLiquifySession(false);
     if (this.liquifyCursorMesh) {
       this.liquifyCursorMesh.visible = false;
@@ -6727,6 +7070,10 @@ export class GuratEngine {
     this.measurementConfig = project.measurement
       ? { ...project.measurement, referenceOrigin: cloneVec3(project.measurement.referenceOrigin) }
       : createDefaultMeasurementConfig();
+    this.canvasMeasure?.reset();
+    this.canvasMeasure?.setMeasurement(this.measurementConfig);
+    this.volumePushPull?.cancel();
+    this.assetPlacement?.cancel();
     this.dimensionAnnotations = (project.annotations ?? []).map((a) => ({
       ...a,
       points: a.points.map(cloneVec3),
@@ -6862,6 +7209,17 @@ export class GuratEngine {
     if (this.onLiquifyPointerLeave) {
       this.renderer.domElement.removeEventListener('pointerleave', this.onLiquifyPointerLeave);
     }
+    if (this.onOverlayPointerMove) {
+      this.renderer.domElement.removeEventListener('pointermove', this.onOverlayPointerMove);
+    }
+    this.canvasMeasure?.dispose();
+    this.volumePushPull?.dispose();
+    this.assetPlacement?.dispose();
+    if (this.overlaysRoot) {
+      if (this.canvasMeasure?.root) this.overlaysRoot.remove(this.canvasMeasure.root);
+      if (this.volumePushPull?.root) this.overlaysRoot.remove(this.volumePushPull.root);
+      if (this.assetPlacement?.root) this.overlaysRoot.remove(this.assetPlacement.root);
+    }
     this.finalizeLiquifySession(false);
     if (this.liquifyCursorMesh) {
       this.liquifyCursorMesh.visible = false;
@@ -6985,6 +7343,32 @@ export class GuratEngine {
   private handleDrawStart(sample: DrawPointerSample): void {
     if (this.disposed) return;
     this.interruptBookmarksPlayback();
+
+    if (this.assetPlacement?.getState().active) {
+      const pt = this.projectScreenToPlacementPoint(sample.clientX, sample.clientY);
+      if (pt) {
+        this.assetPlacement.updatePosition(pt);
+      }
+      this.confirmAssetPlacement();
+      this.suppressActiveDrawUntilEnd = true;
+      return;
+    }
+
+    if (this.canvasMeasure && this.canvasMeasure.getState().mode !== 'none') {
+      const pt = this.projectScreenToPlacementPoint(sample.clientX, sample.clientY);
+      if (pt) {
+        this.canvasMeasure.pickPoint(pt);
+        this.emitSnapshot();
+      }
+      this.suppressActiveDrawUntilEnd = true;
+      return;
+    }
+
+    if (this.volumePushPull?.getState().active) {
+      this.volumePushPull.beginDrag(sample.clientY);
+      return;
+    }
+
     this.events.emit('strokeStart', undefined);
 
     if (this.isDrawingGuide) {
@@ -7013,6 +7397,29 @@ export class GuratEngine {
 
   private handleDrawMove(sample: DrawPointerSample): void {
     if (this.disposed) return;
+    if (this.suppressActiveDrawUntilEnd) return;
+
+    if (this.assetPlacement?.getState().active) {
+      const pt = this.projectScreenToPlacementPoint(sample.clientX, sample.clientY);
+      if (pt) {
+        this.assetPlacement.updatePosition(pt);
+      }
+      return;
+    }
+
+    if (this.canvasMeasure && this.canvasMeasure.getState().mode !== 'none') {
+      const pt = this.projectScreenToPlacementPoint(sample.clientX, sample.clientY);
+      this.canvasMeasure.setHoverPoint(pt);
+      this.emitSnapshot();
+      return;
+    }
+
+    if (this.volumePushPull?.getState().active) {
+      const camDist = this.cameraRig.getState().distance;
+      this.volumePushPull.updateDrag(sample.clientY, camDist);
+      this.emitSnapshot();
+      return;
+    }
 
     if (this.isDrawingGuide) {
       this.moveGuideDraw(sample);
@@ -7037,6 +7444,24 @@ export class GuratEngine {
 
   private handleDrawEnd(sample: DrawPointerSample): void {
     if (this.disposed) return;
+    if (this.suppressActiveDrawUntilEnd) {
+      this.suppressActiveDrawUntilEnd = false;
+      return;
+    }
+
+    if (this.assetPlacement?.getState().active) {
+      return;
+    }
+
+    if (this.canvasMeasure && this.canvasMeasure.getState().mode !== 'none') {
+      return;
+    }
+
+    if (this.volumePushPull?.getState().active) {
+      this.volumePushPull.endDrag();
+      this.emitSnapshot();
+      return;
+    }
 
     if (this.isDrawingGuide) {
       this.endGuideDraw();
@@ -9363,6 +9788,10 @@ export class GuratEngine {
 
   private handleCanvasPointerCancel(): void {
     if (this.disposed) return;
+    if (this.suppressActiveDrawUntilEnd) {
+      this.suppressActiveDrawUntilEnd = false;
+      return;
+    }
     this.cancelSelectDrag();
     this.finalizeLiquifySession(false);
     if (this.liquifyCursorMesh) {
@@ -11051,6 +11480,52 @@ export class GuratEngine {
       null,
     );
     return fallback ? fallback.position : null;
+  }
+
+  private projectScreenToPlacementPoint(clientX: number, clientY: number): Vec3 | null {
+    const ray = this.sampleToRay(clientX, clientY);
+    if (this.canvases.getActiveCanvasId() !== null) {
+      const canvasHit = this.canvases.raycastActiveCanvas(ray);
+      if (canvasHit) {
+        return canvasHit.worldPos;
+      }
+    }
+    _plane.set(_yAxis, 0);
+    if (
+      ray.intersectPlane(_plane, _planeHit) &&
+      Number.isFinite(_planeHit.x) &&
+      Number.isFinite(_planeHit.y) &&
+      Number.isFinite(_planeHit.z)
+    ) {
+      return [_planeHit.x, _planeHit.y, _planeHit.z];
+    }
+    const fallback = this.guides.raycastSurface(
+      ray,
+      this.cameraRig.camera,
+      this.cameraRig.getTarget(),
+      false,
+      null,
+    );
+    return fallback ? fallback.position : null;
+  }
+
+  private handleOverlayPointerMove(event: PointerEvent): void {
+    if (this.disposed) return;
+    if (this.assetPlacement?.getState().active) {
+      const pt = this.projectScreenToPlacementPoint(event.clientX, event.clientY);
+      if (pt) {
+        this.assetPlacement.updatePosition(pt);
+      }
+      return;
+    }
+    const measureState = this.canvasMeasure?.getState();
+    if (measureState && measureState.mode !== 'none') {
+      const pt = this.projectScreenToPlacementPoint(event.clientX, event.clientY);
+      this.canvasMeasure.setHoverPoint(pt);
+      if (measureState.points.length > 0) {
+        this.emitSnapshot();
+      }
+    }
   }
 
   private handleLiquifyPointerMove(event: PointerEvent): void {

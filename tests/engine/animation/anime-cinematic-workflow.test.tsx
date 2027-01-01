@@ -470,7 +470,7 @@ describe('Anime Cel Timing, Holds, Range, Reorder/Delete, and Cinematic Camera S
       expect(mockEngine.setAnimationLoop).toHaveBeenCalledWith(false);
 
       // ExportModal: enable Include Bookmark Camera Motion and export Animation Sequence
-      expect(screen.getByText(/Exports silent WebM video/i)).toBeTruthy();
+      expect(screen.getByText(/Exports silent WebM( or MP4)? video/i)).toBeTruthy();
       fireEvent.click(screen.getByRole('switch', { name: 'Include bookmark camera motion' }));
       fireEvent.click(screen.getByRole('button', { name: /Animation Sequence \(WebM\)/i }));
       expect(onExportVideo).toHaveBeenCalledWith({

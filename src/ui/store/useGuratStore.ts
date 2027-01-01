@@ -37,12 +37,19 @@ export type StudioHubTab =
   | 'revisions'
   | 'versions';
 
+export interface BeforeInstallPromptEvent {
+  prompt(): Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+  preventDefault(): void;
+}
+
 const PREFS_STORAGE_KEY = 'gurat-ui-prefs-v1';
 const LIGHT_PRESET_IDS = new Set(['paper-white', 'warm-sketch', 'soft-mist', 'studio-neutral']);
 const DARK_PRESET_IDS = new Set(['dark-slate', 'midnight']);
 
 const TOAST_DURATION_MS = 2400;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let deferredPwaInstallEvent: BeforeInstallPromptEvent | null = null;
 
 function clearToastTimer(): void {
   if (toastTimer !== null) {
@@ -126,6 +133,7 @@ export interface GuratStoreState {
   publishInitialBrushId: string | null;
   guideTemplates: GuideTemplate[];
   aiImageTo3DOpen: boolean;
+  pwaInstallAvailable: boolean;
   attachEngine(engine: GuratEngine): () => void;
   setOpenPopover(p: OpenPopover): void;
   togglePopover(p: Exclude<OpenPopover, 'none'>): void;
@@ -167,6 +175,8 @@ export interface GuratStoreState {
   closePublishModal(): void;
   setGuideTemplates(templates: GuideTemplate[]): void;
   setAiImageTo3DOpen(open: boolean): void;
+  setPwaInstallEvent(ev: BeforeInstallPromptEvent | null): void;
+  triggerPwaInstall(): Promise<boolean>;
 }
 
 function applyThemeToDocument(theme: ThemeMode): void {
@@ -240,6 +250,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   publishInitialBrushId: null,
   guideTemplates: [],
   aiImageTo3DOpen: false,
+  pwaInstallAvailable: false,
 
   attachEngine(engine) {
     applyThemeToDocument(get().theme);
@@ -530,5 +541,24 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
         ? { aiImageTo3DOpen: true, openPopover: 'none' }
         : { aiImageTo3DOpen: false },
     );
+  },
+
+  setPwaInstallEvent(ev) {
+    deferredPwaInstallEvent = ev;
+    set({ pwaInstallAvailable: ev !== null });
+  },
+
+  async triggerPwaInstall() {
+    const ev = deferredPwaInstallEvent;
+    if (!ev) return false;
+    deferredPwaInstallEvent = null;
+    set({ pwaInstallAvailable: false });
+    try {
+      await ev.prompt();
+      const choice = await ev.userChoice;
+      return choice?.outcome === 'accepted';
+    } catch {
+      return false;
+    }
   },
 }));

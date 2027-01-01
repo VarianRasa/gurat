@@ -5,12 +5,15 @@ import {
   Box,
   Brush,
   Check,
+  CreditCard,
   Download,
   ExternalLink,
   Eye,
+  Flag,
   FolderOpen,
   Globe,
   Heart,
+  Link2,
   Loader2,
   Lock,
   LogIn,
@@ -28,7 +31,6 @@ import type { CustomBrushDefinition, GuratProject } from '../../engine/core/type
 import { deserializeBrushFile } from '../../storage/BrushSerializer';
 import { deserializeGuratProject } from '../../storage/GuratSerializer';
 import {
-  cancelMembership,
   CommunityApiError,
   createPassCheckout,
   deleteCommunityArtwork,
@@ -44,16 +46,19 @@ import {
   listCommunityBrushes,
   listMyMemberships,
   logoutAccount,
+  manageMembership,
+  reportCommunityContent,
   toggleCommunityLike,
   toggleCreatorFollow,
   updateCommunityArtwork,
   updateCommunityBrush,
-  updateMyProfile,
+  updateCreatorProfile,
   upsertMyCreatorTier,
   type AccessLevel,
   type CommunityArtwork,
   type CommunityBrush,
   type CommunityTab,
+  type ContentReportReason,
   type CreatorProfileResponse,
   type CurrencyCode,
   type MembershipItem,
@@ -91,6 +96,20 @@ const BRUSH_CATEGORY_FILTERS: ReadonlyArray<{ id: string; label: string }> = [
   { id: 'pattern', label: 'Pattern' },
   { id: 'custom', label: 'Custom' },
 ];
+
+const REPORT_REASONS: ReadonlyArray<{ value: ContentReportReason; label: string }> = [
+  { value: 'spam', label: 'Spam' },
+  { value: 'copyright', label: 'Copyright' },
+  { value: 'inappropriate', label: 'Inappropriate' },
+  { value: 'broken', label: 'Broken file' },
+  { value: 'other', label: 'Other' },
+];
+
+function formatProviderLabel(provider: PaymentProvider): string {
+  if (provider === 'stripe') return 'Stripe';
+  if (provider === 'midtrans') return 'Midtrans';
+  return 'Sandbox';
+}
 
 function triggerTextFileDownload(content: string, filename: string): void {
   const blob = new Blob([content], { type: 'application/json; charset=utf-8' });
@@ -305,7 +324,10 @@ export function CommunityHubModal({
   const [dashOffline, setDashOffline] = useState(false);
   const [profileDisplayName, setProfileDisplayName] = useState('');
   const [profileBio, setProfileBio] = useState('');
+  const [profileWebsiteUrl, setProfileWebsiteUrl] = useState('');
   const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileStatus, setProfileStatus] = useState<string | null>(null);
   const [tierTitle, setTierTitle] = useState('');
   const [tierDescription, setTierDescription] = useState('');
   const [tierPriceIdr, setTierPriceIdr] = useState('0');
@@ -316,9 +338,23 @@ export function CommunityHubModal({
   const [myArtworks, setMyArtworks] = useState<CommunityArtwork[]>([]);
   const [myBrushes, setMyBrushes] = useState<CommunityBrush[]>([]);
   const [myMemberships, setMyMemberships] = useState<MembershipItem[]>([]);
+  const [membershipFeedback, setMembershipFeedback] = useState<string | null>(null);
+  const [membershipError, setMembershipError] = useState<string | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [dashSubscriberCount, setDashSubscriberCount] = useState(0);
   const [dashFollowerCount, setDashFollowerCount] = useState(0);
+
+  // Content moderation report state
+  const [reportTarget, setReportTarget] = useState<{
+    targetType: 'artwork' | 'brush';
+    targetId: string;
+    title: string;
+  } | null>(null);
+  const [reportReason, setReportReason] = useState<ContentReportReason>('spam');
+  const [reportDetails, setReportDetails] = useState('');
+  const [reportSubmitting, setReportSubmitting] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [reportedItems, setReportedItems] = useState<Record<string, 'submitted' | 'already'>>({});
 
   const idPrefix = useId();
 
@@ -342,6 +378,12 @@ export function CommunityHubModal({
       setCreatorUsername(initialCreatorUsername);
     }
     setConfirmDeleteKey(null);
+    setReportTarget(null);
+    setReportError(null);
+    setMembershipFeedback(null);
+    setMembershipError(null);
+    setProfileError(null);
+    setProfileStatus(null);
   }, [open, initialTab, initialCreatorUsername]);
 
   // Debounce search query
@@ -352,20 +394,26 @@ export function CommunityHubModal({
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  // Close on Escape when topmost modal
+  // Close on Escape when topmost modal (dismiss inline report form first)
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         const state = useGuratStore.getState();
-        if (state.authModalOpen || state.publishModalOpen) return;
+        if (state.authModalOpen || state.publishModalOpen || previewState !== null) return;
         e.stopPropagation();
+        if (reportTarget !== null) {
+          setReportTarget(null);
+          setReportDetails('');
+          setReportError(null);
+          return;
+        }
         closeCommunity();
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, closeCommunity]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, previewState, reportTarget, closeCommunity]);
 
   const loadArtworks = useCallback(async () => {
     setArtworksLoading(true);
@@ -435,6 +483,7 @@ export function CommunityHubModal({
     setDashOffline(false);
     setProfileDisplayName(currentUser.displayName);
     setProfileBio(currentUser.bio);
+    setProfileWebsiteUrl(currentUser.websiteUrl ?? '');
     try {
       const [profileRes, membershipsRes] = await Promise.all([
         fetchCreatorProfile(currentUser.username),
@@ -445,6 +494,9 @@ export function CommunityHubModal({
       setDashSubscriberCount(profileRes.activeSubscribersCount);
       setDashFollowerCount(profileRes.followersCount);
       setMyMemberships(membershipsRes.memberships);
+      if (profileRes.creator.websiteUrl !== undefined) {
+        setProfileWebsiteUrl(profileRes.creator.websiteUrl ?? '');
+      }
       if (profileRes.tier) {
         setTierTitle(profileRes.tier.title);
         setTierDescription(profileRes.tier.description);
@@ -791,24 +843,128 @@ export function CommunityHubModal({
   );
 
   const handleCancelMembership = useCallback(
-    async (creatorId: string, refreshCreatorName?: string) => {
-      setCreatorBusyAction(`cancel-${creatorId}`);
+    async (membershipId: string, refreshCreatorName?: string) => {
+      setCreatorBusyAction(`cancel-${membershipId}`);
+      setMembershipError(null);
+      setMembershipFeedback(null);
       try {
-        await cancelMembership(creatorId);
-        showToast('Renewal cancelled. Access remains active until the period ends.');
+        const res = await manageMembership({ action: 'cancel', membershipId });
+        if (!res.ok) {
+          const msg = res.error || 'Could not cancel subscription.';
+          setMembershipError(msg);
+          showToast(msg);
+          return;
+        }
+        const periodLabel = res.currentPeriodEnd
+          ? ` Access remains active until ${formatShortDate(res.currentPeriodEnd)}.`
+          : '';
+        const msg = `Subscription cancelled.${periodLabel}`;
+        setMembershipFeedback(msg);
+        showToast(msg);
+        setMyMemberships((prev) =>
+          prev.map((m) =>
+            m.id === membershipId
+              ? {
+                  ...m,
+                  status: res.status ?? 'cancelled',
+                  currentPeriodEnd: res.currentPeriodEnd ?? m.currentPeriodEnd,
+                }
+              : m,
+          ),
+        );
         if (refreshCreatorName) {
           await loadCreator(refreshCreatorName);
         }
-        if (activeTab === 'dashboard') {
-          await loadDashboard();
-        }
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Could not cancel renewal.');
+        const msg = err instanceof Error ? err.message : 'Could not cancel subscription.';
+        setMembershipError(msg);
+        showToast(msg);
       } finally {
         setCreatorBusyAction(null);
       }
     },
-    [activeTab, loadCreator, loadDashboard, showToast],
+    [loadCreator, showToast],
+  );
+
+  const handleOpenBillingPortal = useCallback(
+    async (membershipId: string) => {
+      setCreatorBusyAction(`portal-${membershipId}`);
+      setMembershipError(null);
+      setMembershipFeedback(null);
+      try {
+        const res = await manageMembership({ action: 'portal', membershipId });
+        if (res.ok && res.portalUrl) {
+          setMembershipFeedback('Opened Stripe Billing Portal.');
+          showToast('Opened Stripe Billing Portal.');
+          window.open(res.portalUrl, '_blank', 'noopener,noreferrer');
+          return;
+        }
+        const msg =
+          res.error || 'External billing portal is not available for this membership.';
+        setMembershipError(msg);
+        showToast(msg);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Could not open billing portal.';
+        setMembershipError(msg);
+        showToast(msg);
+      } finally {
+        setCreatorBusyAction(null);
+      }
+    },
+    [showToast],
+  );
+
+  const handleOpenReportForm = useCallback(
+    (targetType: 'artwork' | 'brush', targetId: string, title: string) => {
+      if (!currentUser) {
+        openAuthModal('login');
+        return;
+      }
+      setReportTarget({ targetType, targetId, title });
+      setReportReason('spam');
+      setReportDetails('');
+      setReportError(null);
+    },
+    [currentUser, openAuthModal],
+  );
+
+  const handleSubmitReport = useCallback(
+    async (e: FormEvent) => {
+      e.preventDefault();
+      if (!reportTarget) return;
+      setReportSubmitting(true);
+      setReportError(null);
+      try {
+        const trimmedDetails = reportDetails.trim();
+        const res = await reportCommunityContent({
+          targetType: reportTarget.targetType,
+          targetId: reportTarget.targetId,
+          reason: reportReason,
+          details: trimmedDetails.length > 0 ? trimmedDetails : undefined,
+        });
+        const key = `${reportTarget.targetType}:${reportTarget.targetId}`;
+        setReportedItems((prev) => ({
+          ...prev,
+          [key]: res.alreadyReported ? 'already' : 'submitted',
+        }));
+        showToast(
+          res.alreadyReported
+            ? 'You have already reported this item.'
+            : 'Report submitted for moderation review.',
+        );
+        setReportTarget(null);
+        setReportDetails('');
+      } catch (err) {
+        if (err instanceof CommunityApiError && err.status === 401) {
+          openAuthModal('login');
+          return;
+        }
+        setReportError(err instanceof Error ? err.message : 'Could not submit report.');
+      } finally {
+        setReportSubmitting(false);
+      }
+    },
+    [openAuthModal, reportDetails, reportReason, reportTarget, showToast],
   );
 
   const handleSignOut = useCallback(async () => {
@@ -826,21 +982,47 @@ export function CommunityHubModal({
 
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
+    setProfileError(null);
+    setProfileStatus(null);
     const trimmedName = profileDisplayName.trim();
-    if (!trimmedName) {
-      showToast('Display name cannot be empty.');
+    if (trimmedName.length < 2 || trimmedName.length > 50) {
+      setProfileError('Display name must be between 2 and 50 characters.');
       return;
     }
+    const trimmedBio = profileBio.trim();
+    if (trimmedBio.length > 280) {
+      setProfileError('Bio must be 280 characters or fewer.');
+      return;
+    }
+    const trimmedWebsite = profileWebsiteUrl.trim();
+    if (trimmedWebsite.length > 0) {
+      try {
+        const parsed = new URL(trimmedWebsite);
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+          setProfileError('Website URL must start with http:// or https://.');
+          return;
+        }
+      } catch {
+        setProfileError('Enter a valid Website URL starting with http:// or https://.');
+        return;
+      }
+    }
+
     setProfileSaving(true);
     try {
-      const res = await updateMyProfile({
+      const res = await updateCreatorProfile({
         displayName: trimmedName,
-        bio: profileBio.trim(),
+        bio: trimmedBio,
+        websiteUrl: trimmedWebsite.length > 0 ? trimmedWebsite : null,
       });
       setCurrentUser(res.user);
-      showToast('Profile saved');
+      setProfileWebsiteUrl(res.user.websiteUrl ?? '');
+      setProfileStatus('Creator profile updated.');
+      showToast('Creator profile updated');
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Could not save profile.');
+      const msg = err instanceof Error ? err.message : 'Could not save profile.';
+      setProfileError(msg);
+      showToast(msg);
     } finally {
       setProfileSaving(false);
     }
@@ -919,6 +1101,127 @@ export function CommunityHubModal({
   );
 
   if (!open) return null;
+
+  const renderInlineReportPanel = (
+    targetType: 'artwork' | 'brush',
+    targetId: string,
+    title: string,
+  ) => {
+    const key = `${targetType}:${targetId}`;
+    const reportedStatus = reportedItems[key];
+    const isReporting =
+      reportTarget?.targetType === targetType && reportTarget.targetId === targetId;
+
+    if (isReporting) {
+      return (
+        <form
+          onSubmit={(e) => void handleSubmitReport(e)}
+          aria-label={`Report form for ${title}`}
+          className="mt-1 flex flex-col gap-2 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] p-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12px] font-semibold text-[var(--studio-fg)]">
+              Report {targetType === 'artwork' ? 'Artwork' : 'Brush'}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setReportTarget(null);
+                setReportError(null);
+              }}
+              aria-label="Cancel report"
+              className="studio-btn h-8 w-8"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={1.85} />
+            </button>
+          </div>
+
+          {reportError ? (
+            <div
+              role="alert"
+              className="flex items-start gap-1.5 rounded-lg border border-[var(--studio-danger)]/35 bg-[var(--studio-danger-bg)] px-2.5 py-1.5 text-[11.5px] text-[var(--studio-danger)]"
+            >
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
+              <span>{reportError}</span>
+            </div>
+          ) : null}
+
+          <label className="flex flex-col gap-1 text-[11.5px] font-medium text-[var(--studio-fg)]">
+            <span>Reason</span>
+            <select
+              aria-label="Report reason"
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value as ContentReportReason)}
+              className="h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2.5 text-[12.5px] text-[var(--studio-fg)] focus:border-[var(--studio-accent)] focus:outline-none"
+            >
+              {REPORT_REASONS.map((r) => (
+                <option key={r.value} value={r.value}>
+                  {r.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-[11.5px] font-medium text-[var(--studio-fg)]">
+            <span>Details (optional)</span>
+            <textarea
+              aria-label="Report details"
+              rows={2}
+              maxLength={400}
+              value={reportDetails}
+              onChange={(e) => setReportDetails(e.target.value)}
+              placeholder="Share context for moderators..."
+              className="w-full resize-none rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2.5 py-2 text-[12px] text-[var(--studio-fg)] placeholder:text-[var(--studio-fg-muted)] focus:border-[var(--studio-accent)] focus:outline-none"
+            />
+          </label>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              disabled={reportSubmitting}
+              className="studio-chip studio-chip-active min-h-10 flex-1 justify-center gap-1.5 px-3 text-[12px] font-semibold"
+            >
+              {reportSubmitting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+              ) : (
+                <Flag className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
+              )}
+              <span>{reportSubmitting ? 'Submitting...' : 'Submit Report'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={reportSubmitting}
+              onClick={() => {
+                setReportTarget(null);
+                setReportError(null);
+              }}
+              className="studio-chip min-h-10 border border-[var(--studio-border)] px-3 text-[12px]"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      );
+    }
+
+    if (reportedStatus) {
+      return (
+        <div
+          role="status"
+          className="mt-1 flex items-center gap-1.5 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2.5 py-2 text-[11.5px] text-[var(--studio-fg-muted)]"
+        >
+          <Check className="h-3.5 w-3.5 shrink-0 text-[var(--studio-accent)]" strokeWidth={2} />
+          <span>
+            {reportedStatus === 'already'
+              ? 'Already reported. Moderators have this item in queue.'
+              : 'Report submitted. Thank you for helping keep Gurat safe.'}
+          </span>
+        </div>
+      );
+    }
+
+    return null;
+  };
 
   const renderArtworkCard = (item: CommunityArtwork) => {
     const isPreviewing = busyItemId === `preview-${item.id}`;
@@ -1002,11 +1305,26 @@ export function CommunityHubModal({
               <span>{item.likesCount}</span>
             </button>
 
-            <span className="inline-flex items-center gap-1 text-[11.5px] tabular-nums text-[var(--studio-fg-muted)]">
-              <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-              <span>{item.downloadsCount}</span>
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[11.5px] tabular-nums text-[var(--studio-fg-muted)]">
+                <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span>{item.downloadsCount}</span>
+              </span>
+              {currentUser ? (
+                <button
+                  type="button"
+                  onClick={() => handleOpenReportForm('artwork', item.id, item.title)}
+                  aria-label={`Report ${item.title}`}
+                  title={`Report ${item.title}`}
+                  className="studio-btn min-h-10 min-w-10 text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]"
+                >
+                  <Flag className="h-3.5 w-3.5" strokeWidth={1.8} />
+                </button>
+              ) : null}
+            </div>
           </div>
+
+          {renderInlineReportPanel('artwork', item.id, item.title)}
 
           {item.isUnlocked ? (
             <div className="flex flex-col gap-1.5">
@@ -1153,11 +1471,26 @@ export function CommunityHubModal({
               <span>{item.likesCount}</span>
             </button>
 
-            <span className="inline-flex items-center gap-1 text-[11.5px] tabular-nums text-[var(--studio-fg-muted)]">
-              <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
-              <span>{item.downloadsCount}</span>
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[11.5px] tabular-nums text-[var(--studio-fg-muted)]">
+                <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span>{item.downloadsCount}</span>
+              </span>
+              {currentUser ? (
+                <button
+                  type="button"
+                  onClick={() => handleOpenReportForm('brush', item.id, item.name)}
+                  aria-label={`Report ${item.name}`}
+                  title={`Report ${item.name}`}
+                  className="studio-btn min-h-10 min-w-10 text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]"
+                >
+                  <Flag className="h-3.5 w-3.5" strokeWidth={1.8} />
+                </button>
+              ) : null}
+            </div>
           </div>
+
+          {renderInlineReportPanel('brush', item.id, item.name)}
 
           {item.isUnlocked ? (
             <button
@@ -1245,6 +1578,18 @@ export function CommunityHubModal({
                 <p className="mt-2 max-w-[65ch] text-[13px] leading-relaxed text-[var(--studio-fg)]">
                   {creator.bio}
                 </p>
+              ) : null}
+              {creator.websiteUrl && /^https?:\/\//i.test(creator.websiteUrl) ? (
+                <a
+                  href={creator.websiteUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1.5 inline-flex min-h-8 items-center gap-1.5 text-[12.5px] font-medium text-[var(--studio-accent)] hover:underline"
+                >
+                  <Link2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
+                  <span className="truncate max-w-[300px]">{creator.websiteUrl}</span>
+                  <ExternalLink className="h-3 w-3 shrink-0" strokeWidth={1.85} />
+                </a>
               ) : null}
               <div className="mt-3 flex flex-wrap items-center gap-4 text-[12px] text-[var(--studio-fg-muted)]">
                 <span className="inline-flex items-center gap-1.5 tabular-nums">
@@ -1360,8 +1705,8 @@ export function CommunityHubModal({
                 {membership.status === 'active' ? (
                   <button
                     type="button"
-                    disabled={creatorBusyAction === `cancel-${creator.id}`}
-                    onClick={() => void handleCancelMembership(creator.id, creator.username)}
+                    disabled={creatorBusyAction === `cancel-${membership.id}`}
+                    onClick={() => void handleCancelMembership(membership.id, creator.username)}
                     className="studio-chip studio-btn-danger min-h-10 border border-[var(--studio-border)] px-3.5"
                   >
                     Cancel Renewal
@@ -1549,6 +1894,26 @@ export function CommunityHubModal({
               Creator Profile
             </h4>
 
+            {profileError ? (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-[var(--studio-danger)]/35 bg-[var(--studio-danger-bg)] px-3 py-2 text-[12px] text-[var(--studio-danger)]"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+                <span>{profileError}</span>
+              </div>
+            ) : null}
+
+            {profileStatus ? (
+              <div
+                role="status"
+                className="flex items-center gap-2 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 py-2 text-[12px] text-[var(--studio-fg)]"
+              >
+                <Check className="h-4 w-4 shrink-0 text-[var(--studio-accent)]" strokeWidth={2} />
+                <span>{profileStatus}</span>
+              </div>
+            ) : null}
+
             <div className="flex flex-col gap-1.5">
               <label
                 htmlFor={`${idPrefix}-dash-name`}
@@ -1559,9 +1924,13 @@ export function CommunityHubModal({
               <input
                 id={`${idPrefix}-dash-name`}
                 type="text"
-                maxLength={60}
+                maxLength={50}
                 value={profileDisplayName}
-                onChange={(e) => setProfileDisplayName(e.target.value)}
+                onChange={(e) => {
+                  setProfileDisplayName(e.target.value);
+                  setProfileError(null);
+                  setProfileStatus(null);
+                }}
                 className="min-h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 text-[13px] text-[var(--studio-fg)] focus:border-[var(--studio-accent)] focus:outline-none"
               />
             </div>
@@ -1575,12 +1944,38 @@ export function CommunityHubModal({
               </label>
               <textarea
                 id={`${idPrefix}-dash-bio`}
-                rows={4}
-                maxLength={500}
+                rows={3}
+                maxLength={280}
                 value={profileBio}
-                onChange={(e) => setProfileBio(e.target.value)}
+                onChange={(e) => {
+                  setProfileBio(e.target.value);
+                  setProfileError(null);
+                  setProfileStatus(null);
+                }}
                 placeholder="Tell visitors what you create in 3D."
                 className="w-full resize-none rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 py-2.5 text-[13px] text-[var(--studio-fg)] placeholder:text-[var(--studio-fg-muted)] focus:border-[var(--studio-accent)] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label
+                htmlFor={`${idPrefix}-dash-website`}
+                className="text-[12px] font-medium text-[var(--studio-fg)]"
+              >
+                Website URL
+              </label>
+              <input
+                id={`${idPrefix}-dash-website`}
+                type="url"
+                maxLength={512}
+                value={profileWebsiteUrl}
+                onChange={(e) => {
+                  setProfileWebsiteUrl(e.target.value);
+                  setProfileError(null);
+                  setProfileStatus(null);
+                }}
+                placeholder="https://your-portfolio.com"
+                className="min-h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 text-[13px] text-[var(--studio-fg)] placeholder:text-[var(--studio-fg-muted)] focus:border-[var(--studio-accent)] focus:outline-none"
               />
             </div>
 
@@ -1871,58 +2266,130 @@ export function CommunityHubModal({
           )}
         </section>
 
-        {/* Active Memberships */}
-        <section className="flex flex-col gap-3">
-          <h4 className="text-[14px] font-semibold tracking-tight text-[var(--studio-fg)]">
-            Active Memberships ({myMemberships.length})
-          </h4>
+        {/* Active Memberships & Payment Gateway Status */}
+        <section
+          aria-label="Memberships and Payment Status"
+          className="flex flex-col gap-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h4 className="text-[14px] font-semibold tracking-tight text-[var(--studio-fg)]">
+              My Memberships ({myMemberships.length})
+            </h4>
+            <div
+              aria-label="Payment gateway readiness"
+              className="flex flex-wrap items-center gap-1.5 text-[11px]"
+            >
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2.5 py-1 font-medium text-[var(--studio-fg)]">
+                <CreditCard className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+                <span>
+                  Stripe: {authProviders?.payments.stripe ? 'Ready' : 'Setup pending'}
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2.5 py-1 font-medium text-[var(--studio-fg)]">
+                <CreditCard className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+                <span>
+                  Midtrans: {authProviders?.payments.midtrans ? 'Ready' : 'Setup pending'}
+                </span>
+              </span>
+              {authProviders?.payments.sandbox ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2.5 py-1 font-medium text-[var(--studio-fg-muted)]">
+                  <span>Sandbox: Enabled</span>
+                </span>
+              ) : null}
+            </div>
+          </div>
+
+          {membershipError ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-[var(--studio-danger)]/35 bg-[var(--studio-danger-bg)] px-3 py-2 text-[12px] text-[var(--studio-danger)]"
+            >
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+              <span>{membershipError}</span>
+            </div>
+          ) : null}
+
+          {membershipFeedback ? (
+            <div
+              role="status"
+              className="flex items-center gap-2 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 py-2 text-[12px] text-[var(--studio-fg)]"
+            >
+              <Check className="h-4 w-4 shrink-0 text-[var(--studio-accent)]" strokeWidth={2} />
+              <span>{membershipFeedback}</span>
+            </div>
+          ) : null}
+
           {myMemberships.length === 0 ? (
             <p className="rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-4 py-6 text-center text-[12.5px] text-[var(--studio-fg-muted)]">
               You have no active Creator Pass memberships yet.
             </p>
           ) : (
             <div className="flex flex-col gap-2">
-              {myMemberships.map((m) => (
-                <div
-                  key={m.id}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3.5 py-2.5"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <AvatarBadge
-                      name={m.creator.displayName}
-                      avatarUrl={m.creator.avatarUrl}
-                    />
-                    <div className="min-w-0">
+              {myMemberships.map((m) => {
+                const isCancelling = creatorBusyAction === `cancel-${m.id}`;
+                const isOpeningPortal = creatorBusyAction === `portal-${m.id}`;
+                return (
+                  <div
+                    key={m.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3.5 py-3"
+                  >
+                    <div className="flex min-w-0 items-center gap-3">
+                      <AvatarBadge
+                        name={m.creator.displayName}
+                        avatarUrl={m.creator.avatarUrl}
+                      />
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => navigateToCreator(m.creator.username)}
+                            className="truncate text-[13px] font-medium text-[var(--studio-fg)] hover:underline"
+                          >
+                            {m.tier.title} by @{m.creator.username}
+                          </button>
+                          <span className="inline-flex items-center rounded-full border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--studio-fg)]">
+                            {formatProviderLabel(m.provider)}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[11.5px] text-[var(--studio-fg-muted)]">
+                          {m.isSandboxRevoked
+                            ? 'Sandbox paused'
+                            : m.status === 'cancelled'
+                              ? `Cancelled, access until ${formatShortDate(m.currentPeriodEnd)}`
+                              : `Renews / active until ${formatShortDate(m.currentPeriodEnd)}`}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => navigateToCreator(m.creator.username)}
-                        className="truncate text-[13px] font-medium text-[var(--studio-fg)] hover:underline"
+                        disabled={isOpeningPortal || isCancelling}
+                        onClick={() => void handleOpenBillingPortal(m.id)}
+                        className="studio-chip min-h-10 gap-1.5 border border-[var(--studio-border)] px-3.5 text-[12px]"
                       >
-                        {m.tier.title} by @{m.creator.username}
+                        {isOpeningPortal ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} />
+                        ) : (
+                          <ExternalLink className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+                        )}
+                        <span>Billing Portal</span>
                       </button>
-                      <p className="text-[11.5px] text-[var(--studio-fg-muted)]">
-                        {m.isSandboxRevoked
-                          ? 'Sandbox paused'
-                          : m.status === 'cancelled'
-                            ? `Cancelled, access until ${formatShortDate(m.currentPeriodEnd)}`
-                            : `Active until ${formatShortDate(m.currentPeriodEnd)}`}{' '}
-                        · {m.provider === 'sandbox' ? 'Sandbox' : m.provider === 'midtrans' ? 'Midtrans' : 'Stripe'}
-                      </p>
+
+                      {m.status === 'active' && m.isActiveAccess ? (
+                        <button
+                          type="button"
+                          disabled={isCancelling || isOpeningPortal}
+                          onClick={() => void handleCancelMembership(m.id)}
+                          className="studio-chip studio-btn-danger min-h-10 border border-[var(--studio-border)] px-3.5 text-[12px]"
+                        >
+                          {isCancelling ? 'Cancelling...' : 'Cancel Subscription'}
+                        </button>
+                      ) : null}
                     </div>
                   </div>
-
-                  {m.status === 'active' && m.isActiveAccess ? (
-                    <button
-                      type="button"
-                      disabled={creatorBusyAction === `cancel-${m.creatorId}`}
-                      onClick={() => void handleCancelMembership(m.creatorId)}
-                      className="studio-chip studio-btn-danger min-h-10 border border-[var(--studio-border)] px-3.5"
-                    >
-                      Cancel Renewal
-                    </button>
-                  ) : null}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

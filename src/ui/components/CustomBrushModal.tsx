@@ -38,9 +38,11 @@ import {
   type TubeProfile,
 } from '../../engine/core/types';
 import {
-  exportBrushToFormat,
+  downloadExternalBrushFile,
+  getExternalBrushExportWarnings,
   type ExternalBrushExportFormat,
-} from '../../storage/BrushExporter';
+} from '../../engine/brushes/ExternalBrushExporter';
+import { exportBrushToFormat } from '../../storage/BrushExporter';
 import {
   deserializeBrushFile,
   isValidCustomTipDataUrl,
@@ -245,6 +247,8 @@ const ALLOWED_TIP_MIME = new Set(['image/png', 'image/webp']);
 const ALLOWED_TIP_EXT = /\.(png|webp)$/i;
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const DEFAULT_GRADIENT_END_COLOR = '#3b82f6';
+
+type ModalBrushExportFormat = ExternalBrushExportFormat | 'krita-kpp' | 'png-tip';
 
 interface PadSample {
   x: number;
@@ -1609,7 +1613,7 @@ export function CustomBrushModal({
   const [formError, setFormError] = useState<string | null>(null);
   const [tipError, setTipError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [exportFormat, setExportFormat] = useState<ExternalBrushExportFormat>('guratbrush');
+  const [exportFormat, setExportFormat] = useState<ModalBrushExportFormat>('guratbrush');
 
   const profileId = useMemo(() => resolveProfileId(draft), [draft]);
   const isScatter = draft.builder === 'scatter';
@@ -1636,6 +1640,14 @@ export function CustomBrushModal({
         grain.toLowerCase().includes(q) || GRAIN_LABELS[grain].toLowerCase().includes(q),
     );
   }, [grainFilter]);
+
+  const exportCompatibilityNotes = useMemo(() => {
+    if (exportFormat === 'guratbrush') return [];
+    if (exportFormat === 'gbr' || exportFormat === 'myb' || exportFormat === 'kpp-json') {
+      return getExternalBrushExportWarnings(draft, exportFormat);
+    }
+    return exportBrushToFormat(draft, exportFormat).warnings;
+  }, [draft, exportFormat]);
 
   useEffect(() => {
     if (!open) return;
@@ -1908,6 +1920,12 @@ export function CustomBrushModal({
       if (exportFormat === 'guratbrush') {
         downloadBrushFile(validated);
         showToast(`Exported ${sanitizeBrushSlug(validated.name)}.guratbrush`);
+        return;
+      }
+      if (exportFormat === 'gbr' || exportFormat === 'myb' || exportFormat === 'kpp-json') {
+        const exported = downloadExternalBrushFile(validated, exportFormat);
+        const warnNote = exported.warnings.length > 0 ? ` (${exported.warnings[0]})` : '';
+        showToast(`Exported ${exported.fileName}${warnNote}`);
         return;
       }
       const exported = exportBrushToFormat(validated, exportFormat);
@@ -3095,6 +3113,27 @@ export function CustomBrushModal({
           </div>
         </div>
 
+        {/* Inline External Export Compatibility Note */}
+        {exportFormat !== 'guratbrush' && exportCompatibilityNotes.length > 0 ? (
+          <div
+            role="status"
+            aria-label="Export compatibility notes"
+            className="flex items-start gap-2 border-t border-[var(--studio-divider)] bg-[var(--studio-surface-subtle)] px-4 py-2 text-[11.5px] leading-snug text-[var(--studio-fg-muted)] sm:px-5"
+          >
+            <AlertCircle
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--studio-accent)]"
+              strokeWidth={1.8}
+              aria-hidden="true"
+            />
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <span className="font-semibold text-[var(--studio-fg)]">
+                External 2D export note:{' '}
+              </span>
+              <span>{exportCompatibilityNotes.join(' ')}</span>
+            </div>
+          </div>
+        ) : null}
+
         {/* Footer Actions */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--studio-divider)] px-4 py-3 sm:px-5">
           <div className="flex flex-wrap items-center gap-2">
@@ -3111,7 +3150,7 @@ export function CustomBrushModal({
             <button
               type="button"
               onClick={() => importInputRef.current?.click()}
-              className="studio-chip gap-1.5 px-3"
+              className="studio-chip min-h-10 gap-1.5 px-3"
             >
               <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
               <span>Import .guratbrush</span>
@@ -3121,31 +3160,34 @@ export function CustomBrushModal({
               <select
                 aria-label="Brush export format"
                 value={exportFormat}
-                onChange={(e) => setExportFormat(e.target.value as ExternalBrushExportFormat)}
-                className="min-h-10 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2 text-[11.5px] font-medium text-[var(--studio-fg)]"
+                onChange={(e) => setExportFormat(e.target.value as ModalBrushExportFormat)}
+                className="min-h-10 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--studio-fg)]"
               >
-                <option value="guratbrush">Gurat (.guratbrush)</option>
-                <option value="krita-kpp">Krita (.kpp, 2D lossy)</option>
-                <option value="mypaint-myb">MyPaint (.myb, 2D lossy)</option>
-                <option value="gimp-gbr">GIMP / Krita Tip (.gbr)</option>
+                <option value="guratbrush">.guratbrush (Full 3D)</option>
+                <option value="gbr">.gbr (Krita / GIMP)</option>
+                <option value="myb">.myb (MyPaint)</option>
+                <option value="kpp-json">.kpp.json (Krita Meta)</option>
+                <option value="krita-kpp">.kpp (Krita Preset)</option>
                 <option value="png-tip">PNG Tip (CSP / Procreate)</option>
               </select>
               <button
                 type="button"
                 onClick={handleExport}
-                className="studio-chip gap-1.5 px-3"
+                className="studio-chip min-h-10 gap-1.5 px-3"
               >
                 <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
                 <span>
                   {exportFormat === 'guratbrush'
                     ? 'Export .guratbrush'
-                    : exportFormat === 'krita-kpp'
-                      ? 'Export .kpp'
-                      : exportFormat === 'mypaint-myb'
+                    : exportFormat === 'gbr'
+                      ? 'Export .gbr'
+                      : exportFormat === 'myb'
                         ? 'Export .myb'
-                        : exportFormat === 'gimp-gbr'
-                          ? 'Export .gbr'
-                          : 'Export PNG Tip'}
+                        : exportFormat === 'kpp-json'
+                          ? 'Export .kpp.json'
+                          : exportFormat === 'krita-kpp'
+                            ? 'Export .kpp'
+                            : 'Export PNG Tip'}
                 </span>
               </button>
             </div>

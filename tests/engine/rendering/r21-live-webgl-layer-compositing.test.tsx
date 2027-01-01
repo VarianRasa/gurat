@@ -224,17 +224,21 @@ describe('R2.1 Live WebGL Per-Layer Compositing (Blend Modes, Clipping, Alpha Lo
 
     render(<CanvasesRail />);
 
+    // Open three-dots overflow menu for Shadow (layer-2)
+    fireEvent.click(screen.getByRole('button', { name: 'Options for Shadow' }));
     fireEvent.change(screen.getByLabelText('Blend mode for Shadow'), { target: { value: 'multiply' } });
     expect(setCanvasLayerBlendMode).toHaveBeenCalledWith('canvas-1', 'layer-2', 'multiply');
-
-    fireEvent.click(screen.getByRole('button', { name: 'Alpha Lock Base Ink' }));
-    expect(setCanvasLayerAlphaLock).toHaveBeenCalledWith('canvas-1', 'layer-1', true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Clip Shadow to below' }));
     expect(setCanvasLayerClipToBelow).toHaveBeenCalledWith('canvas-1', 'layer-2', true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Paint Mask on Shadow' }));
     expect(setCanvasLayerMaskPaintMode).toHaveBeenCalledWith('canvas-1', 'layer-2', true);
+
+    // Open three-dots overflow menu for Base Ink (layer-1)
+    fireEvent.click(screen.getByRole('button', { name: 'Options for Base Ink' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Alpha Lock Base Ink' }));
+    expect(setCanvasLayerAlphaLock).toHaveBeenCalledWith('canvas-1', 'layer-1', true);
 
     fireEvent.click(screen.getByRole('button', { name: 'Create A/B copy of Base Ink' }));
     expect(duplicateCanvasLayerWithArtwork).toHaveBeenCalledWith('canvas-1', 'layer-1', true);

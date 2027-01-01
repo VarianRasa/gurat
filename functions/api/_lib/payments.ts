@@ -205,7 +205,7 @@ export async function activateOrExtendCreatorPass(
       .prepare(
         `UPDATE memberships
          SET tier_id = ?, status = 'active', provider = ?, provider_subscription_id = ?,
-             current_period_end = ?, updated_at = ?
+             current_period_end = ?, cancel_at_period_end = 0, canceled_at = NULL, updated_at = ?
          WHERE subscriber_id = ? AND creator_id = ?`,
       )
       .bind(
@@ -465,4 +465,136 @@ export async function createMidtransSnapTransaction(
     throw new Error('Midtrans Snap response missing redirect URL.');
   }
   return { token: data.token, redirectUrl: data.redirect_url };
+}
+
+const SAFE_STRIPE_ID_RE = /^[a-zA-Z0-9_]{3,128}$/;
+
+export async function cancelStripeSubscription(
+  env: PagesEnv,
+  subscriptionId: string,
+): Promise<{ id: string; status: string; cancelAtPeriodEnd: boolean }> {
+  if (!env.STRIPE_SECRET_KEY) {
+    throw new Error('Stripe is not configured.');
+  }
+  const cleanId = subscriptionId.trim();
+  if (!SAFE_STRIPE_ID_RE.test(cleanId)) {
+    throw new Error('Invalid Stripe subscription identifier.');
+  }
+
+  const body = new URLSearchParams({
+    cancel_at_period_end: 'true',
+  });
+
+  const resp = await fetch(
+    `https://api.stripe.com/v1/subscriptions/${encodeURIComponent(cleanId)}`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: body.toString(),
+      signal: AbortSignal.timeout(15_000),
+    },
+  );
+
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(`Stripe subscription cancel error (${resp.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const data = (await resp.json()) as {
+    id?: string;
+    status?: string;
+    cancel_at_period_end?: boolean;
+  };
+  return {
+    id: data.id ?? cleanId,
+    status: data.status ?? 'active',
+    cancelAtPeriodEnd: Boolean(data.cancel_at_period_end ?? true),
+  };
+}
+
+export async function fetchStripeSubscriptionCustomerId(
+  env: PagesEnv,
+  subscriptionId: string,
+): Promise<string | null> {
+  if (!env.STRIPE_SECRET_KEY) {
+    throw new Error('Stripe is not configured.');
+  }
+  const cleanId = subscriptionId.trim();
+  if (!SAFE_STRIPE_ID_RE.test(cleanId)) {
+    return null;
+  }
+
+  const resp = await fetch(
+    `https://api.stripe.com/v1/subscriptions/${encodeURIComponent(cleanId)}`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`,
+      },
+      signal: AbortSignal.timeout(15_000),
+    },
+  );
+
+  if (!resp.ok) {
+    return null;
+  }
+
+  const data = (await resp.json()) as {
+    customer?: string | { id?: string } | null;
+  };
+  if (typeof data.customer === 'string' && SAFE_STRIPE_ID_RE.test(data.customer)) {
+    return data.customer;
+  }
+  if (
+    data.customer &&
+    typeof data.customer === 'object' &&
+    typeof data.customer.id === 'string' &&
+    SAFE_STRIPE_ID_RE.test(data.customer.id)
+  ) {
+    return data.customer.id;
+  }
+  return null;
+}
+
+export async function createStripeBillingPortalSession(
+  env: PagesEnv,
+  customerId: string,
+  returnUrl: string,
+): Promise<{ id: string; url: string }> {
+  if (!env.STRIPE_SECRET_KEY) {
+    throw new Error('Stripe is not configured.');
+  }
+  const cleanCustomerId = customerId.trim();
+  if (!SAFE_STRIPE_ID_RE.test(cleanCustomerId)) {
+    throw new Error('Invalid Stripe customer identifier.');
+  }
+
+  const body = new URLSearchParams({
+    customer: cleanCustomerId,
+    return_url: returnUrl,
+  });
+
+  const resp = await fetch('https://api.stripe.com/v1/billing_portal/sessions', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: body.toString(),
+    signal: AbortSignal.timeout(15_000),
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(`Stripe billing portal error (${resp.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const data = (await resp.json()) as { id?: string; url?: string };
+  if (!data.url) {
+    throw new Error('Stripe billing portal response missing URL.');
+  }
+  return { id: data.id ?? '', url: data.url };
 }

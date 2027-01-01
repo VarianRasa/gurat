@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import type { CanvasLayerData, CanvasPlaneData, HingeConfig, Vec3 } from '../core/types';
+import type {
+  CanvasLayerData,
+  CanvasLayerGroupData,
+  CanvasPlaneData,
+  HingeConfig,
+  Vec3,
+} from '../core/types';
 import type { StageManager } from '../stage/StageManager';
 
 export interface CanvasHit {
@@ -82,6 +88,7 @@ const MIN_DET = 1e-12;
 const MIN_VEC_LEN_SQ = 1e-10;
 const CANVAS_ID_PATTERN = /^canvas-(\d+)$/;
 const LAYER_ID_PATTERN = /^layer-(\d+)$/;
+const LAYER_GROUP_ID_PATTERN = /^lgroup-(\d+)$/;
 
 // Scratch objects reused across raycast and coordinate-conversion calls.
 const _camQuat = new THREE.Quaternion();
@@ -176,6 +183,16 @@ function createHingeConfigForEdge(
   }
 }
 
+function cloneLayerGroupData(group: CanvasLayerGroupData): CanvasLayerGroupData {
+  return {
+    id: group.id,
+    name: group.name,
+    visible: Boolean(group.visible),
+    collapsed: Boolean(group.collapsed),
+    opacity: clampOpacity(group.opacity, 1),
+  };
+}
+
 function cloneLayerData(layer: CanvasLayerData): CanvasLayerData {
   return { ...layer };
 }
@@ -188,6 +205,9 @@ function cloneCanvasData(data: CanvasPlaneData): CanvasPlaneData {
     scale: [...data.scale] as Vec3,
     ...(data.hinge ? { hinge: cloneHingeConfig(data.hinge) } : {}),
     layers: data.layers.map(cloneLayerData),
+    ...(Array.isArray(data.layerGroups)
+      ? { layerGroups: data.layerGroups.map(cloneLayerGroupData) }
+      : {}),
   };
 }
 
@@ -265,6 +285,7 @@ export class CanvasPlaneManager {
   private activeCanvasId: string | null = null;
   private nextCanvasSeq = 1;
   private nextLayerSeq = 1;
+  private nextLayerGroupSeq = 1;
 
   constructor() {
     this.root = new THREE.Group();
@@ -685,6 +706,108 @@ export class CanvasPlaneManager {
     }
   }
 
+  createLayerGroup(canvasId: string, name?: string): CanvasLayerGroupData | null {
+    const entry = this.entries.get(canvasId);
+    if (!entry) return null;
+    if (!entry.data.layerGroups) {
+      entry.data.layerGroups = [];
+    }
+    const trimmed = name?.trim();
+    const group: CanvasLayerGroupData = {
+      id: this.allocateLayerGroupId(),
+      name:
+        trimmed && trimmed.length > 0
+          ? trimmed
+          : `Group ${entry.data.layerGroups.length + 1}`,
+      visible: true,
+      collapsed: false,
+      opacity: 1,
+    };
+    entry.data.layerGroups.push(group);
+    return cloneLayerGroupData(group);
+  }
+
+  renameLayerGroup(canvasId: string, groupId: string, name: string): boolean {
+    const group = this.findLayerGroup(canvasId, groupId);
+    const trimmed = name.trim();
+    if (!group || trimmed.length === 0) return false;
+    group.name = trimmed;
+    return true;
+  }
+
+  setLayerGroupVisible(canvasId: string, groupId: string, visible: boolean): boolean {
+    const group = this.findLayerGroup(canvasId, groupId);
+    if (!group) return false;
+    group.visible = Boolean(visible);
+    return true;
+  }
+
+  setLayerGroupCollapsed(canvasId: string, groupId: string, collapsed: boolean): boolean {
+    const group = this.findLayerGroup(canvasId, groupId);
+    if (!group) return false;
+    group.collapsed = Boolean(collapsed);
+    return true;
+  }
+
+  setLayerGroupOpacity(canvasId: string, groupId: string, opacity: number): boolean {
+    const group = this.findLayerGroup(canvasId, groupId);
+    if (!group || !Number.isFinite(opacity)) return false;
+    group.opacity = clampOpacity(opacity, group.opacity);
+    return true;
+  }
+
+  assignLayerToGroup(canvasId: string, layerId: string, groupId: string | null): boolean {
+    const entry = this.entries.get(canvasId);
+    if (!entry) return false;
+    const layer = entry.data.layers.find((l) => l.id === layerId);
+    if (!layer) return false;
+    if (groupId !== null) {
+      const exists = Boolean(entry.data.layerGroups?.some((g) => g.id === groupId));
+      if (!exists) return false;
+    }
+    layer.groupId = groupId;
+    return true;
+  }
+
+  deleteLayerGroup(canvasId: string, groupId: string): boolean {
+    const entry = this.entries.get(canvasId);
+    if (!entry || !entry.data.layerGroups) return false;
+    const idx = entry.data.layerGroups.findIndex((g) => g.id === groupId);
+    if (idx < 0) return false;
+    entry.data.layerGroups.splice(idx, 1);
+    for (const layer of entry.data.layers) {
+      if (layer.groupId === groupId) {
+        layer.groupId = null;
+      }
+    }
+    return true;
+  }
+
+  isLayerVisible(canvasId: string, layerId: string): boolean {
+    const entry = this.entries.get(canvasId);
+    if (!entry) return false;
+    const layer = entry.data.layers.find((l) => l.id === layerId);
+    if (!layer) return false;
+    const layerGroup =
+      layer.groupId && entry.data.layerGroups
+        ? entry.data.layerGroups.find((g) => g.id === layer.groupId)
+        : undefined;
+    return entry.data.visible && (layerGroup ? layerGroup.visible : true) && layer.visible;
+  }
+
+  getLayerEffectiveOpacity(canvasId: string, layerId: string): number {
+    const entry = this.entries.get(canvasId);
+    if (!entry) return 0;
+    const layer = entry.data.layers.find((l) => l.id === layerId);
+    if (!layer) return 0;
+    const layerGroup =
+      layer.groupId && entry.data.layerGroups
+        ? entry.data.layerGroups.find((g) => g.id === layer.groupId)
+        : undefined;
+    const groupOpacity = layerGroup ? clampOpacity(layerGroup.opacity, 1) : 1;
+    return groupOpacity * clampOpacity(layer.opacity, 1);
+  }
+
   /**
    * Resolves live WebGL blend mode and hardware stencil clipping/alpha-lock/mask metadata for a canvas layer.
    */
@@ -717,7 +840,7 @@ export class CanvasPlaneManager {
     if (!clipToBelow) {
       for (let i = layerIndex + 1; i < layers.length; i++) {
         if (layers[i].clipToBelow) {
-          if (layers[i].visible) hasClippedChildAbove = true;
+          if (this.isLayerVisible(canvasId, layers[i].id)) hasClippedChildAbove = true;
         } else {
           break;
         }
@@ -946,9 +1069,15 @@ export class CanvasPlaneManager {
             layerVisible = false;
             layerLocked = true;
           } else {
-            layerVisible = layer.visible;
+            const layerGroup =
+              layer.groupId && entry.data.layerGroups
+                ? entry.data.layerGroups.find((g) => g.id === layer.groupId)
+                : undefined;
+            const layerGroupVisible = layerGroup ? layerGroup.visible : true;
+            const layerGroupOpacity = layerGroup ? clampOpacity(layerGroup.opacity, 1) : 1;
+            layerVisible = layer.visible && layerGroupVisible;
             layerLocked = layer.locked;
-            layerOpacity = clampOpacity(layer.opacity, 1);
+            layerOpacity = clampOpacity(layer.opacity, 1) * layerGroupOpacity;
             layerIsRef = layer.isReference;
           }
         }
@@ -994,6 +1123,7 @@ export class CanvasPlaneManager {
     this.clearEntries();
     let maxCanvasSeq = 0;
     let maxLayerSeq = 0;
+    let maxLayerGroupSeq = 0;
 
     for (const rawCanvas of data.canvases) {
       const canvasMatch = CANVAS_ID_PATTERN.exec(rawCanvas.id);
@@ -1013,10 +1143,23 @@ export class CanvasPlaneManager {
           }
         }
       }
+
+      if (Array.isArray(rawCanvas.layerGroups)) {
+        for (const rawGroup of rawCanvas.layerGroups) {
+          const groupMatch = LAYER_GROUP_ID_PATTERN.exec(rawGroup.id);
+          if (groupMatch) {
+            const parsed = Number.parseInt(groupMatch[1], 10);
+            if (Number.isFinite(parsed) && parsed > maxLayerGroupSeq) {
+              maxLayerGroupSeq = parsed;
+            }
+          }
+        }
+      }
     }
 
     this.nextCanvasSeq = maxCanvasSeq + 1;
     this.nextLayerSeq = maxLayerSeq + 1;
+    this.nextLayerGroupSeq = maxLayerGroupSeq + 1;
 
     for (const rawCanvas of data.canvases) {
       const layers =
@@ -1030,6 +1173,9 @@ export class CanvasPlaneManager {
       const activeLayerId = layers.some((layer) => layer.id === rawCanvas.activeLayerId)
         ? rawCanvas.activeLayerId
         : layers[0].id;
+      const layerGroups = Array.isArray(rawCanvas.layerGroups)
+        ? rawCanvas.layerGroups.map(cloneLayerGroupData)
+        : undefined;
 
       const sanitized: CanvasPlaneData = {
         ...rawCanvas,
@@ -1041,6 +1187,7 @@ export class CanvasPlaneManager {
         clipToBounds: Boolean(rawCanvas.clipToBounds),
         ...(rawCanvas.hinge ? { hinge: cloneHingeConfig(rawCanvas.hinge) } : {}),
         layers,
+        ...(layerGroups !== undefined ? { layerGroups } : {}),
         activeLayerId,
       };
       this.registerEntry(sanitized);
@@ -1094,6 +1241,29 @@ export class CanvasPlaneManager {
       opacity: 1,
       isReference: false,
     };
+  }
+
+  private allocateLayerGroupId(): string {
+    let candidate = this.nextLayerGroupSeq;
+    while (this.hasLayerGroupId(`lgroup-${candidate}`)) {
+      candidate++;
+    }
+    this.nextLayerGroupSeq = candidate + 1;
+    return `lgroup-${candidate}`;
+  }
+
+  private hasLayerGroupId(id: string): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.data.layerGroups?.some((group) => group.id === id)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private findLayerGroup(canvasId: string, groupId: string): CanvasLayerGroupData | undefined {
+    const entry = this.entries.get(canvasId);
+    return entry?.data.layerGroups?.find((group) => group.id === groupId);
   }
 
   private findLayer(canvasId: string, layerId: string): CanvasLayerData | undefined {

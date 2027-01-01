@@ -8,6 +8,7 @@ import {
   type CameraBookmark,
   type CameraState,
   type CanvasLayerData,
+  type CanvasLayerGroupData,
   type CanvasPlaneData,
   type CustomBrushDefinition,
   type DefaultPlaneMode,
@@ -171,6 +172,16 @@ function roundHinge(h: HingeConfig): HingeConfig {
   };
 }
 
+function roundCanvasLayerGroup(g: CanvasLayerGroupData): CanvasLayerGroupData {
+  return {
+    id: g.id,
+    name: g.name,
+    visible: Boolean(g.visible),
+    collapsed: Boolean(g.collapsed),
+    opacity: roundOpacity4(g.opacity, 1),
+  };
+}
+
 function roundCanvasLayer(l: CanvasLayerData): CanvasLayerData {
   const out: CanvasLayerData = {
     id: l.id,
@@ -186,6 +197,11 @@ function roundCanvasLayer(l: CanvasLayerData): CanvasLayerData {
   if (l.alphaLock !== undefined) out.alphaLock = Boolean(l.alphaLock);
   if (l.clipToBelow !== undefined) out.clipToBelow = Boolean(l.clipToBelow);
   if (l.maskEnabled !== undefined) out.maskEnabled = Boolean(l.maskEnabled);
+  if (typeof l.groupId === 'string' && l.groupId.length > 0) {
+    out.groupId = l.groupId;
+  } else if (l.groupId === null) {
+    out.groupId = null;
+  }
   if (l.layerGroupId !== undefined) out.layerGroupId = l.layerGroupId;
   if (l.abPairId !== undefined) out.abPairId = l.abPairId;
   if (l.abSlot === 'A' || l.abSlot === 'B' || l.abSlot === null) out.abSlot = l.abSlot;
@@ -207,6 +223,9 @@ function roundCanvasPlane(c: CanvasPlaneData): CanvasPlaneData {
     layers: c.layers.map(roundCanvasLayer),
     activeLayerId: c.activeLayerId,
   };
+  if (Array.isArray(c.layerGroups) && c.layerGroups.length > 0) {
+    out.layerGroups = c.layerGroups.map(roundCanvasLayerGroup);
+  }
   if (c.isPortalFrame !== undefined) {
     out.isPortalFrame = Boolean(c.isPortalFrame);
   }
@@ -484,7 +503,13 @@ function hasV4StudioFields(project: GuratProject): boolean {
       (project.assetDefinitions && project.assetDefinitions.length > 0) ||
       (project.assetInstances && project.assetInstances.length > 0) ||
       (project.storyboardShots && project.storyboardShots.length > 0) ||
-      (project.audioMarkers && project.audioMarkers.length > 0),
+      (project.audioMarkers && project.audioMarkers.length > 0) ||
+      (project.canvases &&
+        project.canvases.some(
+          (c) =>
+            (c.layerGroups && c.layerGroups.length > 0) ||
+            c.layers.some((l) => typeof l.groupId === 'string' && l.groupId.length > 0),
+        )),
   );
 }
 
@@ -1022,6 +1047,11 @@ function parseCanvasLayer(
   if (typeof raw.alphaLock === 'boolean') layer.alphaLock = raw.alphaLock;
   if (typeof raw.clipToBelow === 'boolean') layer.clipToBelow = raw.clipToBelow;
   if (typeof raw.maskEnabled === 'boolean') layer.maskEnabled = raw.maskEnabled;
+  if (typeof raw.groupId === 'string' && raw.groupId.length > 0) {
+    layer.groupId = raw.groupId;
+  } else if (raw.groupId === null) {
+    layer.groupId = null;
+  }
   if (typeof raw.layerGroupId === 'string' || raw.layerGroupId === null) {
     layer.layerGroupId = raw.layerGroupId;
   }
@@ -1068,6 +1098,29 @@ function parseCanvas(raw: unknown, index: number): CanvasPlaneData | string {
     layers,
     activeLayerId,
   };
+
+  if (Array.isArray(raw.layerGroups)) {
+    const layerGroups: CanvasLayerGroupData[] = [];
+    const seenGroupIds = new Set<string>();
+    for (const rawGroup of raw.layerGroups) {
+      if (!isPlainObject(rawGroup) || !isNonEmptyString(rawGroup.id)) continue;
+      if (seenGroupIds.has(rawGroup.id)) continue;
+      seenGroupIds.add(rawGroup.id);
+      layerGroups.push({
+        id: rawGroup.id,
+        name:
+          typeof rawGroup.name === 'string' && rawGroup.name.trim().length > 0
+            ? rawGroup.name
+            : 'Group',
+        visible: typeof rawGroup.visible === 'boolean' ? rawGroup.visible : true,
+        collapsed: typeof rawGroup.collapsed === 'boolean' ? rawGroup.collapsed : false,
+        opacity: isFiniteNumber(rawGroup.opacity) ? clamp01(rawGroup.opacity, 1) : 1,
+      });
+    }
+    if (layerGroups.length > 0) {
+      canvas.layerGroups = layerGroups;
+    }
+  }
 
   if (typeof raw.isPortalFrame === 'boolean') {
     canvas.isPortalFrame = raw.isPortalFrame;

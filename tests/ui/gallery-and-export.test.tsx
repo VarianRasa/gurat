@@ -739,7 +739,7 @@ describe('App assembly, persistence & shortcuts', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /app menu/i }));
     fireEvent.click(screen.getByRole('menuitem', { name: /projects & templates/i }));
-    fireEvent.click(screen.getByRole('button', { name: /import \.gurat/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import \.gurat/i }));
 
     await waitFor(() => {
       expect(screen.getByRole('alert').textContent).toContain(
@@ -829,7 +829,7 @@ describe('App assembly, persistence & shortcuts', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /app menu/i }));
     fireEvent.click(screen.getByRole('menuitem', { name: /projects & templates/i }));
-    fireEvent.click(screen.getByRole('button', { name: /import \.gurat/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /import \.gurat/i }));
 
     await waitFor(() => {
       expect(screen.getByText('Imported Copy')).toBeTruthy();

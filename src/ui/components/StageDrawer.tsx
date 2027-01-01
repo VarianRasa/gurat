@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   ArrowDown,
@@ -1170,7 +1171,7 @@ export function StageDrawer({
             const menuFxOpen = expandedFxGroupId === menuGroup.id;
             const closeMenu = () => setOpenMenuState(null);
 
-            return (
+            const menuElement = (
               <div
                 ref={menuContainerRef}
                 role="menu"
@@ -1345,6 +1346,10 @@ export function StageDrawer({
                 </button>
               </div>
             );
+
+            return typeof document !== 'undefined'
+              ? createPortal(menuElement, document.body)
+              : menuElement;
           })()}
         </div>
       ) : stageTab === 'resources' ? (

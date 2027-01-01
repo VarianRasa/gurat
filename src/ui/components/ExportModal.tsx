@@ -1,18 +1,20 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   Box,
   Clapperboard,
   Download,
   FileCode2,
+  FileText,
   Film,
   Image,
+  Images,
   RotateCw,
   Save,
   Video,
   X,
 } from 'lucide-react';
-import type { VideoExportMode } from '../../engine/export/VideoExporter';
+import type { VideoExportFormat, VideoExportMode } from '../../engine/export/VideoExporter';
 
 export interface ExportModalProps {
   open: boolean;
@@ -24,6 +26,7 @@ export interface ExportModalProps {
   animationFps?: number;
   animationDurationSec?: number;
   audioTrackCount?: number;
+  storyboardShotCount?: number;
   isRecordingVideo?: boolean;
   videoProgress?: number | null;
   exportError?: string | null;
@@ -39,13 +42,21 @@ export interface ExportModalProps {
   onExportVideo?(opts: {
     mode: VideoExportMode;
     durationSec: 3 | 5 | 8;
+    preferredFormat?: VideoExportFormat;
     includeCameraMotion?: boolean;
   }): void;
+  onExportPngSequence?(): void;
+  onExportStoryboardPdf?(): void;
   onCancelVideo?(): void;
 }
 
 const SCALES: Array<1 | 2 | 4> = [1, 2, 4];
 const DURATIONS: Array<3 | 5 | 8> = [3, 5, 8];
+const VIDEO_FORMATS: Array<{ id: VideoExportFormat; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'mp4', label: 'MP4 (Safari/iOS)' },
+  { id: 'webm', label: 'WebM' },
+];
 
 export function ExportModal({
   open,
@@ -57,6 +68,7 @@ export function ExportModal({
   animationFps = 12,
   animationDurationSec,
   audioTrackCount = 0,
+  storyboardShotCount = 0,
   isRecordingVideo = false,
   videoProgress = null,
   exportError = null,
@@ -66,13 +78,29 @@ export function ExportModal({
   onExportOBJ,
   onSaveGurat,
   onExportVideo,
+  onExportPngSequence,
+  onExportStoryboardPdf,
   onCancelVideo,
 }: ExportModalProps) {
   const [format, setFormat] = useState<'png' | 'jpeg'>('png');
   const [scale, setScale] = useState<1 | 2 | 4>(1);
   const [transparentBackground, setTransparentBackground] = useState(false);
   const [durationSec, setDurationSec] = useState<3 | 5 | 8>(5);
+  const [videoFormat, setVideoFormat] = useState<VideoExportFormat>('auto');
   const [includeCameraMotion, setIncludeCameraMotion] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isRecordingVideo) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, isRecordingVideo, onClose]);
 
   if (!open) return null;
 
@@ -88,6 +116,8 @@ export function ExportModal({
       ? ` · ${animationDurationSec.toFixed(1)}s`
       : '';
   const pct = Math.max(0, Math.min(100, Math.round((videoProgress ?? 0) * 100)));
+  const formatPatch = videoFormat !== 'auto' ? { preferredFormat: videoFormat } : {};
+  const hasFramesOrStoryboard = Boolean(onExportPngSequence || onExportStoryboardPdf);
 
   return (
     <div
@@ -152,7 +182,7 @@ export function ExportModal({
                   onClick={() => setFormat('png')}
                   aria-pressed={isPng}
                   disabled={isRecordingVideo}
-                  className={`studio-chip ${isPng ? 'studio-chip-active' : ''}`}
+                  className={`studio-chip min-h-10 ${isPng ? 'studio-chip-active' : ''}`}
                 >
                   PNG
                 </button>
@@ -161,7 +191,7 @@ export function ExportModal({
                   onClick={() => setFormat('jpeg')}
                   aria-pressed={!isPng}
                   disabled={isRecordingVideo}
-                  className={`studio-chip ${!isPng ? 'studio-chip-active' : ''}`}
+                  className={`studio-chip min-h-10 ${!isPng ? 'studio-chip-active' : ''}`}
                 >
                   JPG
                 </button>
@@ -179,7 +209,7 @@ export function ExportModal({
                     onClick={() => setScale(value)}
                     aria-pressed={scale === value}
                     disabled={isRecordingVideo}
-                    className={`studio-chip tabular-nums ${
+                    className={`studio-chip min-h-10 tabular-nums ${
                       scale === value ? 'studio-chip-active' : ''
                     }`}
                   >
@@ -235,7 +265,7 @@ export function ExportModal({
                   transparentBackground: isPng && transparentBackground,
                 })
               }
-              className="studio-chip studio-chip-active w-full gap-2 rounded-2xl py-3 text-[13px] font-semibold"
+              className="studio-chip studio-chip-active min-h-10 w-full gap-2 rounded-2xl py-3 text-[13px] font-semibold"
             >
               <Download className="h-4 w-4" strokeWidth={1.8} />
               <span>Export {formatLabel}</span>
@@ -244,11 +274,32 @@ export function ExportModal({
 
           <div className="studio-divider-x" aria-hidden="true" />
 
-          {/* Video Showcase (WebM) Section */}
+          {/* Video Showcase (MP4 / WebM) Section */}
           <section className="flex flex-col gap-3" aria-label="Video showcase options">
             <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
               <Video className="h-3.5 w-3.5" strokeWidth={1.75} />
-              <span>Video Showcase (WebM)</span>
+              <span>Video Showcase (MP4 / WebM)</span>
+            </div>
+
+            {/* Video Container Format */}
+            <div className="flex flex-col gap-1.5">
+              <span className="text-[12px] font-medium">Format</span>
+              <div role="group" aria-label="Video format" className="grid grid-cols-3 gap-1.5">
+                {VIDEO_FORMATS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={isRecordingVideo}
+                    aria-pressed={videoFormat === opt.id}
+                    onClick={() => setVideoFormat(opt.id)}
+                    className={`studio-chip min-h-10 px-2 text-[11.5px] ${
+                      videoFormat === opt.id ? 'studio-chip-active' : ''
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="flex flex-col gap-1.5">
@@ -261,7 +312,7 @@ export function ExportModal({
                     disabled={isRecordingVideo}
                     aria-pressed={durationSec === sec}
                     onClick={() => setDurationSec(sec)}
-                    className={`studio-chip tabular-nums ${
+                    className={`studio-chip min-h-10 tabular-nums ${
                       durationSec === sec ? 'studio-chip-active' : ''
                     }`}
                   >
@@ -275,8 +326,8 @@ export function ExportModal({
               <button
                 type="button"
                 disabled={isRecordingVideo}
-                onClick={() => onExportVideo?.({ mode: 'turntable', durationSec })}
-                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+                onClick={() => onExportVideo?.({ mode: 'turntable', durationSec, ...formatPatch })}
+                className="studio-chip min-h-10 flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
               >
                 <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                   <RotateCw className="h-4 w-4" strokeWidth={1.75} />
@@ -290,8 +341,8 @@ export function ExportModal({
               <button
                 type="button"
                 disabled={!canFlythrough}
-                onClick={() => onExportVideo?.({ mode: 'sequence', durationSec })}
-                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+                onClick={() => onExportVideo?.({ mode: 'sequence', durationSec, ...formatPatch })}
+                className="studio-chip min-h-10 flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
               >
                 <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                   <Clapperboard className="h-4 w-4" strokeWidth={1.75} />
@@ -307,8 +358,8 @@ export function ExportModal({
               <button
                 type="button"
                 disabled={!canTimelapse}
-                onClick={() => onExportVideo?.({ mode: 'timelapse', durationSec })}
-                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+                onClick={() => onExportVideo?.({ mode: 'timelapse', durationSec, ...formatPatch })}
+                className="studio-chip min-h-10 flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
               >
                 <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                   <Film className="h-4 w-4" strokeWidth={1.75} />
@@ -328,16 +379,17 @@ export function ExportModal({
                   onExportVideo?.({
                     mode: 'animation',
                     durationSec,
+                    ...formatPatch,
                     ...(canSyncCameraWithAnimation && includeCameraMotion
                       ? { includeCameraMotion: true }
                       : {}),
                   })
                 }
-                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+                className="studio-chip min-h-10 flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
               >
                 <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                   <Video className="h-4 w-4" strokeWidth={1.75} />
-                  Animation Sequence (WebM)
+                  Animation Sequence ({videoFormat === 'mp4' ? 'MP4' : 'WebM'})
                 </span>
                 <span className="text-[10.5px] font-normal text-[var(--studio-fg-muted)]">
                   {populatedFrameCount > 0
@@ -384,8 +436,8 @@ export function ExportModal({
 
             <p className="text-[10.5px] leading-snug text-[var(--studio-fg-muted)]">
               {audioTrackCount > 0
-                ? `Exports WebM video with ${audioTrackCount} synchronized audio ${audioTrackCount === 1 ? 'track' : 'tracks'} (falls back to silent WebM if the browser rejects audio+video muxing). Multi-scene sequencer and MP4/H.264 are not yet supported.`
-                : 'Exports silent WebM video when no audio track is added (add MP3/WAV via Timeline > Tracks). Multi-scene sequencer and MP4/H.264 are not yet supported.'}
+                ? `Exports MP4 or WebM video with ${audioTrackCount} synchronized audio ${audioTrackCount === 1 ? 'track' : 'tracks'} (Auto chooses the best format supported by your browser and falls back to silent video if audio muxing is unsupported).`
+                : 'Exports silent WebM or MP4 video (Auto chooses the best format supported by your browser). Add MP3/WAV audio tracks via Timeline > Tracks.'}
             </p>
 
             {populatedFrameCount === 0 ? (
@@ -409,7 +461,10 @@ export function ExportModal({
             {isRecordingVideo ? (
               <div className="flex flex-col gap-2 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3">
                 <div className="flex items-center justify-between gap-2 text-[12px] font-medium">
-                  <span>Recording WebM...</span>
+                  <span>
+                    Recording{' '}
+                    {videoFormat === 'mp4' ? 'MP4' : videoFormat === 'webm' ? 'WebM' : 'video'}...
+                  </span>
                   <span className="tabular-nums text-[var(--studio-fg-muted)]">{pct}%</span>
                 </div>
                 <div
@@ -429,7 +484,7 @@ export function ExportModal({
                   <button
                     type="button"
                     onClick={onCancelVideo}
-                    className="studio-chip studio-btn-danger px-3 text-[12px]"
+                    className="studio-chip studio-btn-danger min-h-10 px-3 text-[12px]"
                   >
                     Cancel
                   </button>
@@ -437,6 +492,59 @@ export function ExportModal({
               </div>
             ) : null}
           </section>
+
+          {hasFramesOrStoryboard ? (
+            <>
+              <div className="studio-divider-x" aria-hidden="true" />
+
+              {/* Animation Frames & Storyboard */}
+              <section
+                className="flex flex-col gap-2.5"
+                aria-label="Animation frames and storyboard exports"
+              >
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                  Animation Frames &amp; Storyboard
+                </span>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {onExportPngSequence ? (
+                    <button
+                      type="button"
+                      disabled={isRecordingVideo}
+                      onClick={() => onExportPngSequence()}
+                      className="studio-chip min-h-10 flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+                    >
+                      <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+                        <Images className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                        PNG Sequence
+                      </span>
+                      <span className="text-[10.5px] font-normal text-[var(--studio-fg-muted)]">
+                        Export numbered transparent PNG frames
+                      </span>
+                    </button>
+                  ) : null}
+
+                  {onExportStoryboardPdf ? (
+                    <button
+                      type="button"
+                      disabled={isRecordingVideo}
+                      onClick={() => onExportStoryboardPdf()}
+                      className="studio-chip min-h-10 flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+                    >
+                      <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
+                        <FileText className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                        Storyboard PDF
+                      </span>
+                      <span className="text-[10.5px] font-normal text-[var(--studio-fg-muted)]">
+                        {storyboardShotCount > 0
+                          ? `Export shot sheet PDF (${storyboardShotCount} ${storyboardShotCount === 1 ? 'shot' : 'shots'})`
+                          : 'Export shot sheet PDF'}
+                      </span>
+                    </button>
+                  ) : null}
+                </div>
+              </section>
+            </>
+          ) : null}
 
           <div className="studio-divider-x" aria-hidden="true" />
 
@@ -450,7 +558,7 @@ export function ExportModal({
                 type="button"
                 disabled={isRecordingVideo}
                 onClick={onExportGLB}
-                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+                className="studio-chip min-h-10 flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
               >
                 <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                   <Box className="h-4 w-4" strokeWidth={1.7} />
@@ -465,7 +573,7 @@ export function ExportModal({
                 type="button"
                 disabled={isRecordingVideo || !onExportOBJ}
                 onClick={() => onExportOBJ?.()}
-                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
+                className="studio-chip min-h-10 flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left"
               >
                 <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                   <FileCode2 className="h-4 w-4" strokeWidth={1.7} />
@@ -484,7 +592,7 @@ export function ExportModal({
                 type="button"
                 disabled={isRecordingVideo}
                 onClick={onSaveGurat}
-                className="studio-chip flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left sm:col-span-2"
+                className="studio-chip min-h-10 flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] px-3.5 py-3 text-left sm:col-span-2"
               >
                 <span className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                   <Save className="h-4 w-4" strokeWidth={1.7} />

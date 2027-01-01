@@ -33,6 +33,7 @@ export function toPublicUser(row: UserRow): PublicUser {
     displayName: row.display_name,
     avatarUrl: row.avatar_url,
     bio: row.bio,
+    websiteUrl: row.website_url ?? null,
     role: row.role,
     createdAt: toIsoFromUnixSec(row.created_at),
   };
@@ -86,7 +87,7 @@ export async function getSessionUser(
   const current = nowSec();
   const row = await env.DB.prepare(
     `SELECT u.id, u.username, u.display_name, u.email, u.email_verified,
-            u.password_hash, u.password_salt, u.avatar_url, u.bio, u.role,
+            u.password_hash, u.password_salt, u.avatar_url, u.bio, u.website_url, u.role,
             u.created_at, u.updated_at
      FROM sessions s
      INNER JOIN users u ON u.id = s.user_id
@@ -151,7 +152,7 @@ export async function resolveOrCreateOAuthUser(input: {
   const linked = await db
     .prepare(
       `SELECT u.id, u.username, u.display_name, u.email, u.email_verified,
-              u.password_hash, u.password_salt, u.avatar_url, u.bio, u.role,
+              u.password_hash, u.password_salt, u.avatar_url, u.bio, u.website_url, u.role,
               u.created_at, u.updated_at
        FROM oauth_accounts oa
        INNER JOIN users u ON u.id = oa.user_id
@@ -167,11 +168,11 @@ export async function resolveOrCreateOAuthUser(input: {
     return { ok: false, reason: 'unverified_provider_email' };
   }
 
-  // 2. Check existing user by email — NEVER auto-link to an unverified password account!
+  // 2. Check existing user by email - NEVER auto-link to an unverified password account!
   const existingByEmail = await db
     .prepare(
       `SELECT id, username, display_name, email, email_verified,
-              password_hash, password_salt, avatar_url, bio, role,
+              password_hash, password_salt, avatar_url, bio, website_url, role,
               created_at, updated_at
        FROM users
        WHERE LOWER(email) = LOWER(?)`,
@@ -218,7 +219,7 @@ export async function resolveOrCreateOAuthUser(input: {
   const createdUser = await db
     .prepare(
       `SELECT id, username, display_name, email, email_verified,
-              password_hash, password_salt, avatar_url, bio, role,
+              password_hash, password_salt, avatar_url, bio, website_url, role,
               created_at, updated_at
        FROM users WHERE id = ?`,
     )
@@ -237,6 +238,7 @@ export async function resolveOrCreateOAuthUser(input: {
       password_salt: null,
       avatar_url: avatarUrl,
       bio: '',
+      website_url: null,
       role: 'user',
       created_at: current,
       updated_at: current,

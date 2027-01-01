@@ -1,12 +1,15 @@
 export type VideoExportMode = 'turntable' | 'sequence' | 'timelapse' | 'animation';
+export type VideoExportFormat = 'auto' | 'mp4' | 'webm';
 
 export interface VideoExportOptions {
   mode: VideoExportMode;
   fps?: number;
   durationSec?: number;
+  /** Preferred container format: 'auto' chooses WebM when supported or MP4 on Safari/iOS. */
+  preferredFormat?: VideoExportFormat;
   /** When mode === 'animation' and >= 2 bookmarks exist, animate camera smoothly across bookmarks. */
   includeCameraMotion?: boolean;
-  /** Optional live audio MediaStream (from AudioTrackManager) to mux into the recorded WebM. */
+  /** Optional live audio MediaStream (from AudioTrackManager) to mux into the recorded video. */
   audioStream?: MediaStream | null;
   signal?: AbortSignal;
   onProgress?: (progress: number) => void;
@@ -20,16 +23,28 @@ export interface VideoExportDriver {
   getBookmarkCount(): number;
 }
 
-const MIME_CANDIDATES = [
+const WEBM_MIME_CANDIDATES = [
   'video/webm;codecs=vp9',
   'video/webm;codecs=vp8',
   'video/webm',
 ] as const;
 
-const MIME_CANDIDATES_WITH_AUDIO = [
+const WEBM_MIME_CANDIDATES_WITH_AUDIO = [
   'video/webm;codecs=vp9,opus',
   'video/webm;codecs=vp8,opus',
   'video/webm',
+] as const;
+
+const MP4_MIME_CANDIDATES = [
+  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+  'video/mp4;codecs=avc1',
+  'video/mp4',
+] as const;
+
+const MP4_MIME_CANDIDATES_WITH_AUDIO = [
+  'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+  'video/mp4;codecs=avc1',
+  'video/mp4',
 ] as const;
 
 const DEFAULT_FPS = 30;
@@ -74,19 +89,81 @@ export function isHeaderOnlyWebmBytes(bytes: Uint8Array): boolean {
 }
 
 export const MIN_VALID_VIDEO_BYTES = 512;
+export const MIN_VALID_MP4_BYTES = 128;
 
-export async function validateExportedVideoBlob(
-  blob: Blob | null | undefined,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  if (!blob || blob.size < MIN_VALID_VIDEO_BYTES) {
+const FTYP_ATOM = [0x66, 0x74, 0x79, 0x70] as const;
+const MDAT_ATOM = [0x6d, 0x64, 0x61, 0x74] as const;
+
+function hasMp4FtypHeader(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 8 &&
+    bytes[4] === FTYP_ATOM[0] &&
+    bytes[5] === FTYP_ATOM[1] &&
+    bytes[6] === FTYP_ATOM[2] &&
+    bytes[7] === FTYP_ATOM[3]
+  );
+}
+
+function hasNonTrivialMp4Mdat(bytes: Uint8Array): boolean {
+  const mdatIdx = indexOfBytes(bytes, MDAT_ATOM);
+  if (mdatIdx < 8) {
+    return false;
+  }
+  const payloadBytesAfterTag = bytes.length - (mdatIdx + 4);
+  if (payloadBytesAfterTag < 16) {
+    return false;
+  }
+  // Check the 4-byte ISO BMFF box size preceding "mdat" when populated.
+  // Size 0 means "extends to EOF" and size 1 means 64-bit largesize; both are valid.
+  const boxSize =
+    ((bytes[mdatIdx - 4] << 24) |
+      (bytes[mdatIdx - 3] << 16) |
+      (bytes[mdatIdx - 2] << 8) |
+      bytes[mdatIdx - 1]) >>>
+    0;
+  if (boxSize > 1 && boxSize <= 8) {
+    return false;
+  }
+  return true;
+}
+
+export function validateRecordedVideoBytes(
+  bytes: Uint8Array,
+  mimeType = '',
+): { ok: true } | { ok: false; error: string } {
+  const mime = (mimeType || '').toLowerCase();
+  const isMp4 = mime.includes('mp4') || (!mime.includes('webm') && hasMp4FtypHeader(bytes));
+
+  if (isMp4) {
+    if (bytes.length <= MIN_VALID_MP4_BYTES) {
+      return {
+        ok: false,
+        error: `Recorded MP4 is incomplete or truncated (${bytes.length} bytes). No playable file was saved.`,
+      };
+    }
+    if (!hasMp4FtypHeader(bytes)) {
+      return {
+        ok: false,
+        error: 'Recorded MP4 stream is missing a valid ftyp container header. No file was saved.',
+      };
+    }
+    if (!hasNonTrivialMp4Mdat(bytes)) {
+      return {
+        ok: false,
+        error: `Recorded MP4 contains no valid media payload (${bytes.length} bytes). No playable file was saved.`,
+      };
+    }
+    return { ok: true };
+  }
+
+  if (bytes.length < MIN_VALID_VIDEO_BYTES) {
     return {
       ok: false,
-      error: `Recorded video is incomplete or empty (${blob?.size ?? 0} bytes). No playable file was saved.`,
+      error: `Recorded video is incomplete or empty (${bytes.length} bytes). No playable file was saved.`,
     };
   }
-  const mime = (blob.type || '').toLowerCase();
+
   if (mime.includes('webm')) {
-    const bytes = new Uint8Array(await blob.arrayBuffer());
     const hasEbmlHeader =
       bytes.length >= 4 &&
       bytes[0] === 0x1a &&
@@ -106,8 +183,35 @@ export async function validateExportedVideoBlob(
       };
     }
   }
+
   return { ok: true };
 }
+
+export async function validateExportedVideoBlob(
+  blob: Blob | null | undefined,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!blob) {
+    return {
+      ok: false,
+      error: 'Recorded video is incomplete or empty (0 bytes). No playable file was saved.',
+    };
+  }
+  const mime = (blob.type || '').toLowerCase();
+  const minBytes = mime.includes('mp4') ? MIN_VALID_MP4_BYTES + 1 : MIN_VALID_VIDEO_BYTES;
+  if (blob.size < minBytes) {
+    return {
+      ok: false,
+      error: `Recorded video is incomplete or empty (${blob.size} bytes). No playable file was saved.`,
+    };
+  }
+  if (mime.includes('webm') || mime.includes('mp4')) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    return validateRecordedVideoBytes(bytes, mime);
+  }
+  return { ok: true };
+}
+
+export const validateRecordedVideoBlob = validateExportedVideoBlob;
 
 function createAbortError(): Error {
   if (typeof DOMException === 'function') {
@@ -139,20 +243,34 @@ function normalizeDurationSec(value: number | undefined): number {
   return Math.max(MIN_DURATION_SEC, value);
 }
 
-function negotiateMimeType(hasAudio = false): string | undefined {
+export function selectSupportedVideoMimeType(
+  hasAudio: boolean,
+  preferredFormat: VideoExportFormat = 'auto',
+): string | null {
   if (typeof MediaRecorder === 'undefined') {
-    return undefined;
+    return null;
   }
   if (typeof MediaRecorder.isTypeSupported !== 'function') {
-    return undefined;
+    return null;
   }
-  const list = hasAudio ? MIME_CANDIDATES_WITH_AUDIO : MIME_CANDIDATES;
-  for (const candidate of list) {
+  const webmCandidates = hasAudio ? WEBM_MIME_CANDIDATES_WITH_AUDIO : WEBM_MIME_CANDIDATES;
+  const mp4Candidates = hasAudio ? MP4_MIME_CANDIDATES_WITH_AUDIO : MP4_MIME_CANDIDATES;
+
+  const orderedCandidates =
+    preferredFormat === 'mp4'
+      ? [...mp4Candidates, ...webmCandidates]
+      : [...webmCandidates, ...mp4Candidates];
+
+  for (const candidate of orderedCandidates) {
     if (MediaRecorder.isTypeSupported(candidate)) {
       return candidate;
     }
   }
-  return undefined;
+  return null;
+}
+
+export function getVideoFileExtension(mimeType: string): 'mp4' | 'webm' {
+  return (mimeType || '').toLowerCase().includes('mp4') ? 'mp4' : 'webm';
 }
 
 function stopStreamTracks(stream: MediaStream | null): void {
@@ -222,8 +340,8 @@ export function recordCanvasVideo(
         typeof opts.audioStream.getAudioTracks === 'function' &&
         opts.audioStream.getAudioTracks().length > 0,
     );
-    const preferredMime = negotiateMimeType(hasAudioStream);
-    let resolvedMime = preferredMime ?? 'video/webm';
+    const preferredMime = selectSupportedVideoMimeType(hasAudioStream, opts.preferredFormat) ?? undefined;
+    let resolvedMime = preferredMime ?? (opts.preferredFormat === 'mp4' ? 'video/mp4' : 'video/webm');
 
     let hasReceivedData = false;
     const clearFrameTimer = () => {
@@ -280,13 +398,21 @@ export function recordCanvasVideo(
         blob
           .arrayBuffer()
           .then((buf) => {
-            if (isHeaderOnlyWebmBytes(new Uint8Array(buf))) {
+            const bytes = new Uint8Array(buf);
+            if (isHeaderOnlyWebmBytes(bytes)) {
               reject(
                 new Error(
                   'Video export produced an incomplete WebM file with no video frames.',
                 ),
               );
               return;
+            }
+            if (resolvedMime.toLowerCase().includes('mp4')) {
+              const mp4Check = validateRecordedVideoBytes(bytes, resolvedMime);
+              if (!mp4Check.ok) {
+                reject(new Error(mp4Check.error));
+                return;
+              }
             }
             resolve(blob);
           })
@@ -343,12 +469,15 @@ export function recordCanvasVideo(
       } catch {
         // Fallback to video-only MediaRecorder if browser rejects audio+video muxing.
         stream = canvasStream;
-        const videoOnlyMime = negotiateMimeType(false);
+        const videoOnlyMime = selectSupportedVideoMimeType(false, opts.preferredFormat) ?? undefined;
         recorder = videoOnlyMime
           ? new MediaRecorder(stream, { mimeType: videoOnlyMime })
           : new MediaRecorder(stream);
       }
-      resolvedMime = recorder.mimeType || preferredMime || 'video/webm';
+      resolvedMime =
+        recorder.mimeType ||
+        preferredMime ||
+        (opts.preferredFormat === 'mp4' ? 'video/mp4' : 'video/webm');
 
       recorder.ondataavailable = (event: BlobEvent) => {
         if (event.data && event.data.size > 0) {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import type { GuratEngine } from './engine/core/GuratEngine';
 import { brushRegistry } from './engine/brushes/BrushRegistry';
 import {
@@ -13,8 +13,11 @@ import {
   type GuratProject,
 } from './engine/core/types';
 import { computeAnimationDurationSec } from './engine/animation/TimelineManager';
+import { exportStoryboardPdfSheet } from './engine/animation/StoryboardManager';
 import {
+  getVideoFileExtension,
   validateExportedVideoBlob,
+  type VideoExportFormat,
   type VideoExportMode,
 } from './engine/export/VideoExporter';
 import {
@@ -32,7 +35,7 @@ import {
   looksLikeGuideTemplateText,
   type GuideTemplate,
 } from './storage/GuideTemplateSerializer';
-import { AiImageTo3DModal } from './ui/components/AiImageTo3DModal';
+import { serializeBrushFile } from './storage/BrushSerializer';
 import {
   fetchAuthProviders,
   fetchMe,
@@ -43,32 +46,74 @@ import {
   type ExternalImportResult,
 } from './storage/ExternalBrushImporter';
 import { ProjectStore, type ProjectSummary } from './storage/ProjectStore';
-import { useGuratStore } from './ui/store/useGuratStore';
+import {
+  useGuratStore,
+  type BeforeInstallPromptEvent,
+} from './ui/store/useGuratStore';
 import { ViewportCanvas } from './ui/components/ViewportCanvas';
 import { TopBar } from './ui/components/TopBar';
 import { BrushSidebar } from './ui/components/BrushSidebar';
 import { BrushLibraryPopover, type ImportBrushResult } from './ui/components/BrushLibraryPopover';
 import { ColorMaterialPopover } from './ui/components/ColorMaterialPopover';
 import { CanvasesRail } from './ui/components/CanvasesRail';
+import { CanvasMeasureHud } from './ui/components/CanvasMeasureHud';
 import { BottomContextDock } from './ui/components/BottomContextDock';
 import { BookmarksBar } from './ui/components/BookmarksBar';
 import { TimelineBar } from './ui/components/TimelineBar';
 import { ReferenceBoardTray } from './ui/components/ReferenceBoardTray';
-import { StudioWorkspaceModal } from './ui/components/StudioWorkspaceModal';
 import { StageDrawer } from './ui/components/StageDrawer';
 import { CameraCubeWidget } from './ui/components/CameraCubeWidget';
-import { ProjectGalleryModal } from './ui/components/ProjectGalleryModal';
-import { ExportModal } from './ui/components/ExportModal';
-import { SettingsModal } from './ui/components/SettingsModal';
-import {
-  CustomBrushModal,
-  createCustomBrushId,
-  downloadBrushFile,
-} from './ui/components/CustomBrushModal';
-import { ExternalBrushImportModal } from './ui/components/ExternalBrushImportModal';
-import { AuthModal } from './ui/components/AuthModal';
-import { CommunityHubModal } from './ui/components/CommunityHubModal';
-import { PublishCommunityModal } from './ui/components/PublishCommunityModal';
+
+const StudioWorkspaceModal = lazy(() =>
+  import('./ui/components/StudioWorkspaceModal').then((m) => ({
+    default: m.StudioWorkspaceModal,
+  })),
+);
+const CommunityHubModal = lazy(() =>
+  import('./ui/components/CommunityHubModal').then((m) => ({
+    default: m.CommunityHubModal,
+  })),
+);
+const PublishCommunityModal = lazy(() =>
+  import('./ui/components/PublishCommunityModal').then((m) => ({
+    default: m.PublishCommunityModal,
+  })),
+);
+const CustomBrushModal = lazy(() =>
+  import('./ui/components/CustomBrushModal').then((m) => ({
+    default: m.CustomBrushModal,
+  })),
+);
+const ExternalBrushImportModal = lazy(() =>
+  import('./ui/components/ExternalBrushImportModal').then((m) => ({
+    default: m.ExternalBrushImportModal,
+  })),
+);
+const AiImageTo3DModal = lazy(() =>
+  import('./ui/components/AiImageTo3DModal').then((m) => ({
+    default: m.AiImageTo3DModal,
+  })),
+);
+const SettingsModal = lazy(() =>
+  import('./ui/components/SettingsModal').then((m) => ({
+    default: m.SettingsModal,
+  })),
+);
+const AuthModal = lazy(() =>
+  import('./ui/components/AuthModal').then((m) => ({
+    default: m.AuthModal,
+  })),
+);
+const ExportModal = lazy(() =>
+  import('./ui/components/ExportModal').then((m) => ({
+    default: m.ExportModal,
+  })),
+);
+const ProjectGalleryModal = lazy(() =>
+  import('./ui/components/ProjectGalleryModal').then((m) => ({
+    default: m.ProjectGalleryModal,
+  })),
+);
 
 const AUTOSAVE_DEBOUNCE_MS = 1500;
 const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
@@ -83,7 +128,7 @@ function createProjectId(): string {
 function sanitizeDownloadName(name: string, ext: string): string {
   const cleaned = name
     .trim()
-    .replace(/\.(gurat|png|jpg|jpeg|glb|obj|webm)$/i, '')
+    .replace(/\.(gurat|png|jpg|jpeg|glb|obj|webm|mp4|pdf)$/i, '')
     .replace(/[<>:"/\\|?*\x00-\x1f]/g, '-')
     .replace(/\s+/g, ' ')
     .replace(/^[.\s]+|[.\s]+$/g, '');
@@ -136,6 +181,32 @@ function triggerBlobDownload(blob: Blob, filename: string): void {
   }
 }
 
+function sanitizeBrushSlug(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return slug.length > 0 ? slug : 'custom-brush';
+}
+
+function createCustomBrushId(name: string): string {
+  const slug = sanitizeBrushSlug(name);
+  const rand =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10);
+  return `custom-${slug}-${rand}`;
+}
+
+function downloadBrushFile(brush: CustomBrushDefinition): void {
+  const json = serializeBrushFile(brush);
+  const filename = `${sanitizeBrushSlug(brush.name)}.guratbrush`;
+  const blob = new Blob([json], { type: 'application/json' });
+  triggerBlobDownload(blob, filename);
+}
+
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -147,6 +218,7 @@ function isEditableTarget(target: EventTarget | null): boolean {
 export default function App() {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
+  const studioHubOpen = useGuratStore((s) => s.studioHubOpen);
   const settingsOpen = useGuratStore((s) => s.settingsOpen);
   const customBrushModalOpen = useGuratStore((s) => s.customBrushModalOpen);
   const authModalOpen = useGuratStore((s) => s.authModalOpen);
@@ -155,6 +227,7 @@ export default function App() {
   const aiImageTo3DOpen = useGuratStore((s) => s.aiImageTo3DOpen);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const setLayersCanvasId = useGuratStore((s) => s.setLayersCanvasId);
+  const setStudioHubOpen = useGuratStore((s) => s.setStudioHubOpen);
   const setSettingsOpen = useGuratStore((s) => s.setSettingsOpen);
   const closeCustomBrushStudio = useGuratStore((s) => s.closeCustomBrushStudio);
   const setExternalImportOpen = useGuratStore((s) => s.setExternalImportOpen);
@@ -206,6 +279,27 @@ export default function App() {
     return () => {
       videoAbortRef.current?.abort();
       videoAbortRef.current = null;
+    };
+  }, []);
+
+  // Capture PWA beforeinstallprompt and appinstalled lifecycle events.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      useGuratStore
+        .getState()
+        .setPwaInstallEvent(e as unknown as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      useGuratStore.getState().setPwaInstallEvent(null);
+      useGuratStore.getState().showToast('Gurat installed for offline use');
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', onAppInstalled);
     };
   }, []);
 
@@ -953,9 +1047,11 @@ export default function App() {
 
   const handleExportVideo = useCallback(
     async (opts: {
-      mode: VideoExportMode;
-      durationSec: 3 | 5 | 8;
+      mode: VideoExportMode | 'flythrough';
+      durationSec: number;
       includeCameraMotion?: boolean;
+      includeAudio?: boolean;
+      preferredFormat?: VideoExportFormat;
     }) => {
       if (!engine || videoAbortRef.current) return;
       const controller = new AbortController();
@@ -964,10 +1060,13 @@ export default function App() {
       setIsRecordingVideo(true);
       setVideoProgress(0);
       try {
+        const engineMode: VideoExportMode =
+          opts.mode === 'flythrough' ? 'sequence' : opts.mode;
         const blob = await engine.recordVideo({
-          mode: opts.mode,
+          mode: engineMode,
           durationSec: opts.durationSec,
           includeCameraMotion: opts.includeCameraMotion,
+          preferredFormat: opts.preferredFormat,
           fps: 30,
           signal: controller.signal,
           onProgress: (progress) => {
@@ -981,10 +1080,11 @@ export default function App() {
           if (!check.ok) {
             throw new Error(check.error);
           }
-          const name = sanitizeDownloadName(engine.getSnapshot().projectName, 'webm');
+          const ext = getVideoFileExtension(blob.type);
+          const name = sanitizeDownloadName(engine.getSnapshot().projectName, ext);
           triggerBlobDownload(blob, name);
           const kb = (blob.size / 1024).toFixed(1);
-          useGuratStore.getState().showToast(`Video saved (${kb} KB)`);
+          useGuratStore.getState().showToast(`Video saved as .${ext} (${kb} KB)`);
         }
       } catch (err) {
         const isAbort =
@@ -1006,6 +1106,90 @@ export default function App() {
     },
     [engine],
   );
+
+  const handleExportPngSequence = useCallback(() => {
+    if (!engine) return;
+    setExportError(null);
+    const snap = engine.getSnapshot();
+    const frames =
+      snap.populatedFrames.length > 0
+        ? [...snap.populatedFrames].sort((a, b) => a - b)
+        : [snap.animation.currentFrame];
+    const originalFrame = snap.animation.currentFrame;
+    const baseName = sanitizeDownloadName(snap.projectName, 'png').replace(/\.png$/i, '');
+    const exportsList: Array<{ blob: Blob; filename: string }> = [];
+    try {
+      for (let i = 0; i < frames.length; i++) {
+        engine.setCurrentFrame(frames[i]);
+        const dataUrl = engine.exportImage({
+          format: 'png',
+          scale: 2,
+          transparentBackground: true,
+        });
+        const blob = dataUrlToBlob(dataUrl);
+        const num = String(i + 1).padStart(4, '0');
+        exportsList.push({ blob, filename: `${baseName}_${num}.png` });
+      }
+    } catch (err) {
+      setSaveStatus('Export failed');
+      setExportError(
+        err instanceof Error ? err.message : 'Failed to export PNG sequence.',
+      );
+      return;
+    } finally {
+      engine.setCurrentFrame(originalFrame);
+    }
+
+    exportsList.forEach((item, idx) => {
+      if (idx === 0) {
+        triggerBlobDownload(item.blob, item.filename);
+      } else {
+        window.setTimeout(() => {
+          triggerBlobDownload(item.blob, item.filename);
+        }, idx * 120);
+      }
+    });
+    const count = exportsList.length;
+    useGuratStore
+      .getState()
+      .showToast(
+        `Exported ${count} PNG ${count === 1 ? 'frame' : 'frames'} (2x transparent)`,
+      );
+    setExportOpen(false);
+  }, [engine]);
+
+  const handleExportStoryboardPdf = useCallback(() => {
+    if (!engine) return;
+    setExportError(null);
+    try {
+      const snap = engine.getSnapshot();
+      const shots =
+        snap.storyboardShots.length > 0
+          ? snap.storyboardShots
+          : [
+              {
+                id: 'shot-1',
+                name: 'Main Sequence',
+                bookmarkId: null,
+                startFrame: 0,
+                endFrame: Math.max(0, snap.animation.frameCount - 1),
+                transition: 'cut' as const,
+                notes: 'Full animation timeline',
+              },
+            ];
+      const pdf = exportStoryboardPdfSheet(snap.projectName, shots, snap.animation);
+      const blob = new Blob([new Uint8Array(pdf.bytes)], { type: 'application/pdf' });
+      const baseName = sanitizeDownloadName(snap.projectName, 'pdf').replace(/\.pdf$/i, '');
+      triggerBlobDownload(blob, `${baseName}_storyboard.pdf`);
+      useGuratStore.getState().showToast('Exported Storyboard PDF');
+      setExportOpen(false);
+    } catch (err) {
+      setSaveStatus('Export failed');
+      setExportError(
+        err instanceof Error ? err.message : 'Failed to export Storyboard PDF.',
+      );
+    }
+  }, [engine]);
 
   const handleSaveGurat = useCallback(async () => {
     if (!engine) return;
@@ -1525,6 +1709,10 @@ export default function App() {
           handleCloseExport();
           return;
         }
+        if (studioHubOpen) {
+          setStudioHubOpen(false);
+          return;
+        }
         if (settingsOpen) {
           setSettingsOpen(false);
           return;
@@ -1533,9 +1721,28 @@ export default function App() {
           setGalleryOpen(false);
           return;
         }
+        const activeSnap = engine.getSnapshot();
+        if (activeSnap.assetPlacementState?.active) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          engine.cancelAssetPlacement?.();
+          return;
+        }
+        if (activeSnap.pushPullState?.active) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          engine.cancelVolumePushPull?.();
+          return;
+        }
+        if (activeSnap.measureState && activeSnap.measureState.mode !== 'none') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          engine.setCanvasMeasureMode?.('none');
+          return;
+        }
         setOpenPopover('none');
         setLayersCanvasId(null);
-        if (engine.getSnapshot().isDrawingGuide) {
+        if (activeSnap.isDrawingGuide) {
           engine.startDrawGuideMode(false);
         }
         engine.clearSelection();
@@ -1629,6 +1836,20 @@ export default function App() {
         return;
       }
 
+      if (snap.assetPlacementState?.active) {
+        if (key === 'r') {
+          e.preventDefault();
+          engine.rotateAssetPlacementByDeg?.(45);
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          engine.confirmAssetPlacement?.();
+          return;
+        }
+      }
+
       if (e.key === ',' || e.key === '.') {
         if (useGuratStore.getState().timelineOpen || snap.animation.enabled) {
           e.preventDefault();
@@ -1691,6 +1912,7 @@ export default function App() {
     customBrushModalOpen,
     exportOpen,
     galleryOpen,
+    studioHubOpen,
     settingsOpen,
     handleCloseExternalImport,
     closeAuthModal,
@@ -1702,6 +1924,7 @@ export default function App() {
     handleQuickSave,
     setLayersCanvasId,
     setOpenPopover,
+    setStudioHubOpen,
     setSettingsOpen,
   ]);
 
@@ -1776,6 +1999,48 @@ export default function App() {
       />
       <ColorMaterialPopover />
       <CanvasesRail />
+      <CanvasMeasureHud
+        measureState={snapshot.measureState}
+        pushPullState={snapshot.pushPullState}
+        assetPlacementState={snapshot.assetPlacementState}
+        measurementConfig={snapshot.measurement}
+        onApplyCalibration={(realMeters, displayUnit) => {
+          engine?.commitCanvasCalibration(realMeters, displayUnit);
+        }}
+        onFinishChain={() => {
+          engine?.finishChainDimension();
+        }}
+        onClearMeasure={() => {
+          engine?.clearCanvasMeasure();
+        }}
+        onCancelMeasure={() => {
+          engine?.setCanvasMeasureMode('none');
+        }}
+        onChangePushPullHeight={(heightMeters) => {
+          engine?.updateVolumePushPull(heightMeters);
+        }}
+        onChangePushPullThickness={(thicknessMeters) => {
+          const currentHeight =
+            engine?.getSnapshot().pushPullState.previewHeightMeters ??
+            snapshot.pushPullState.previewHeightMeters;
+          engine?.updateVolumePushPull(currentHeight, thicknessMeters);
+        }}
+        onFinishPushPull={() => {
+          engine?.finishVolumePushPull();
+        }}
+        onCancelPushPull={() => {
+          engine?.cancelVolumePushPull();
+        }}
+        onRotateAssetByDeg={(deg) => {
+          engine?.rotateAssetPlacementByDeg(deg);
+        }}
+        onConfirmAssetPlacement={() => {
+          engine?.confirmAssetPlacement();
+        }}
+        onCancelAssetPlacement={() => {
+          engine?.cancelAssetPlacement();
+        }}
+      />
       <BottomContextDock />
       <BookmarksBar />
       <TimelineBar
@@ -1785,12 +2050,6 @@ export default function App() {
         }}
       />
       <ReferenceBoardTray />
-      <StudioWorkspaceModal
-        projectStore={projectStoreRef.current}
-        onProjectRestored={(projectId) => {
-          void handleOpenProject(projectId);
-        }}
-      />
       <StageDrawer
         onSaveGuideTemplate={handleSaveGuideTemplate}
         onExportGuideTemplate={handleExportGuideTemplate}
@@ -1798,117 +2057,147 @@ export default function App() {
       />
       <CameraCubeWidget />
 
-      <ProjectGalleryModal
-        open={galleryOpen}
-        projects={projects}
-        activeProjectId={snapshot.projectId}
-        importError={importError}
-        revisionCountByProject={revisionCountByProject}
-        searchableTextByProject={searchableTextByProject}
-        onClose={() => setGalleryOpen(false)}
-        onNewSketch={() => {
-          void handleNewSketch();
-        }}
-        onTraceImage={handleTraceImageFromGallery}
-        onCreateFromTemplate={(templateId) => {
-          void handleCreateFromTemplate(templateId);
-        }}
-        onOpenProject={(id) => {
-          void handleOpenProject(id);
-        }}
-        onOpenProjectRevisions={(id) => {
-          void handleOpenProject(id).then(() => {
-            useGuratStore.getState().openStudioHub('revisions');
-          });
-        }}
-        onRenameProject={(id, name) => {
-          void handleRenameProject(id, name);
-        }}
-        onDuplicateProject={(id, includeNotes) => {
-          void handleDuplicateProject(id, includeNotes);
-        }}
-        onDeleteProject={(id) => {
-          void handleDeleteProject(id);
-        }}
-        onImportFile={() => {
-          void handleImportFile();
-        }}
-      />
+      <Suspense fallback={null}>
+        {studioHubOpen ? (
+          <StudioWorkspaceModal
+            projectStore={projectStoreRef.current}
+            onProjectRestored={(projectId) => {
+              void handleOpenProject(projectId);
+            }}
+          />
+        ) : null}
 
-      <ExportModal
-        open={exportOpen}
-        projectName={snapshot.projectName}
-        bookmarkCount={snapshot.bookmarks.length}
-        strokeCount={snapshot.strokeCount}
-        fillCount={snapshot.fillCount}
-        populatedFrameCount={snapshot.populatedFrames.length}
-        animationFps={snapshot.animation.fps}
-        audioTrackCount={(snapshot.animation.audioTracks ?? []).filter((t) => !t.muted).length}
-        animationDurationSec={computeAnimationDurationSec(
-          snapshot.animation,
-          snapshot.populatedFrames,
-          snapshot.animation.playbackEnd === undefined && snapshot.populatedFrames.length > 0,
-        )}
-        isRecordingVideo={isRecordingVideo}
-        videoProgress={videoProgress}
-        exportError={exportError}
-        onClose={handleCloseExport}
-        onExportImage={handleExportImage}
-        onExportGLB={() => {
-          void handleExportGLB();
-        }}
-        onExportOBJ={handleExportOBJ}
-        onExportVideo={(opts) => {
-          void handleExportVideo(opts);
-        }}
-        onCancelVideo={handleCancelVideo}
-        onSaveGurat={() => {
-          void handleSaveGurat();
-        }}
-      />
+        {galleryOpen ? (
+          <ProjectGalleryModal
+            open={galleryOpen}
+            projects={projects}
+            activeProjectId={snapshot.projectId}
+            importError={importError}
+            revisionCountByProject={revisionCountByProject}
+            searchableTextByProject={searchableTextByProject}
+            onClose={() => setGalleryOpen(false)}
+            onNewSketch={() => {
+              void handleNewSketch();
+            }}
+            onTraceImage={handleTraceImageFromGallery}
+            onCreateFromTemplate={(templateId) => {
+              void handleCreateFromTemplate(templateId);
+            }}
+            onOpenProject={(id) => {
+              void handleOpenProject(id);
+            }}
+            onOpenProjectRevisions={(id) => {
+              void handleOpenProject(id).then(() => {
+                useGuratStore.getState().openStudioHub('revisions');
+              });
+            }}
+            onRenameProject={(id, name) => {
+              void handleRenameProject(id, name);
+            }}
+            onDuplicateProject={(id, includeNotes) => {
+              void handleDuplicateProject(id, includeNotes);
+            }}
+            onDeleteProject={(id) => {
+              void handleDeleteProject(id);
+            }}
+            onImportFile={() => {
+              void handleImportFile();
+            }}
+          />
+        ) : null}
 
-      <SettingsModal
-        onCreateFromTemplate={(templateId) => handleCreateFromTemplate(templateId)}
-      />
+        {exportOpen ? (
+          <ExportModal
+            open={exportOpen}
+            projectName={snapshot.projectName}
+            bookmarkCount={snapshot.bookmarks.length}
+            strokeCount={snapshot.strokeCount}
+            fillCount={snapshot.fillCount}
+            populatedFrameCount={snapshot.populatedFrames.length}
+            animationFps={snapshot.animation.fps}
+            audioTrackCount={(snapshot.animation.audioTracks ?? []).filter((t) => !t.muted).length}
+            animationDurationSec={computeAnimationDurationSec(
+              snapshot.animation,
+              snapshot.populatedFrames,
+              snapshot.animation.playbackEnd === undefined && snapshot.populatedFrames.length > 0,
+            )}
+            storyboardShotCount={snapshot.storyboardShots.length}
+            isRecordingVideo={isRecordingVideo}
+            videoProgress={videoProgress}
+            exportError={exportError}
+            onClose={handleCloseExport}
+            onExportImage={handleExportImage}
+            onExportGLB={() => {
+              void handleExportGLB();
+            }}
+            onExportOBJ={handleExportOBJ}
+            onExportVideo={(opts) => {
+              void handleExportVideo(opts);
+            }}
+            onExportPngSequence={handleExportPngSequence}
+            onExportStoryboardPdf={handleExportStoryboardPdf}
+            onCancelVideo={handleCancelVideo}
+            onSaveGurat={() => {
+              void handleSaveGurat();
+            }}
+          />
+        ) : null}
 
-      <CustomBrushModal
-        onSaveBrush={async (brush) => {
-          await handleSaveCustomBrush(brush);
-        }}
-        onDeleteBrush={handleDeleteCustomBrush}
-        onPublishBrush={handlePublishBrushFromStudio}
-      />
+        {settingsOpen ? (
+          <SettingsModal
+            onCreateFromTemplate={(templateId) => handleCreateFromTemplate(templateId)}
+          />
+        ) : null}
 
-      <ExternalBrushImportModal
-        open={pendingExternalImport !== null}
-        fileName={pendingExternalImport?.fileName ?? ''}
-        format={pendingExternalImport?.result.format ?? 'guratbrush'}
-        candidates={pendingExternalImport?.result.candidates ?? []}
-        warnings={pendingExternalImport?.result.warnings ?? []}
-        truncatedCount={pendingExternalImport?.result.truncatedCount ?? 0}
-        isSaving={isSavingExternalImport}
-        error={externalImportError}
-        onClose={handleCloseExternalImport}
-        onConfirmImport={handleConfirmExternalImport}
-      />
+        {customBrushModalOpen ? (
+          <CustomBrushModal
+            onSaveBrush={async (brush) => {
+              await handleSaveCustomBrush(brush);
+            }}
+            onDeleteBrush={handleDeleteCustomBrush}
+            onPublishBrush={handlePublishBrushFromStudio}
+          />
+        ) : null}
 
-      <CommunityHubModal
-        refreshSignal={communityRefreshSignal}
-        onOpenArtworkInStudio={handleOpenCommunityArtwork}
-        onInstallCommunityBrush={handleInstallCommunityBrush}
-      />
+        {pendingExternalImport !== null ? (
+          <ExternalBrushImportModal
+            open={pendingExternalImport !== null}
+            fileName={pendingExternalImport.fileName}
+            format={pendingExternalImport.result.format}
+            candidates={pendingExternalImport.result.candidates}
+            warnings={pendingExternalImport.result.warnings}
+            truncatedCount={pendingExternalImport.result.truncatedCount}
+            isSaving={isSavingExternalImport}
+            error={externalImportError}
+            onClose={handleCloseExternalImport}
+            onConfirmImport={handleConfirmExternalImport}
+          />
+        ) : null}
 
-      <PublishCommunityModal
-        onPublished={() => setCommunityRefreshSignal((v) => v + 1)}
-      />
+        {communityOpen ? (
+          <CommunityHubModal
+            refreshSignal={communityRefreshSignal}
+            onOpenArtworkInStudio={handleOpenCommunityArtwork}
+            onInstallCommunityBrush={handleInstallCommunityBrush}
+          />
+        ) : null}
 
-      <AiImageTo3DModal
-        open={aiImageTo3DOpen}
-        onClose={() => setAiImageTo3DOpen(false)}
-        onApplyGuide={handleApplyAiGuide}
-      />
+        {publishModalOpen ? (
+          <PublishCommunityModal
+            onPublished={() => setCommunityRefreshSignal((v) => v + 1)}
+          />
+        ) : null}
 
-      <AuthModal />
+        {aiImageTo3DOpen ? (
+          <AiImageTo3DModal
+            open={aiImageTo3DOpen}
+            onClose={() => setAiImageTo3DOpen(false)}
+            onApplyGuide={handleApplyAiGuide}
+          />
+        ) : null}
+
+        {authModalOpen ? <AuthModal /> : null}
+      </Suspense>
     </main>
   );
 }

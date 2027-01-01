@@ -46,7 +46,7 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
 
   const user = await env.DB.prepare(
     `SELECT id, username, display_name, email, email_verified,
-            password_hash, password_salt, avatar_url, bio, role,
+            password_hash, password_salt, avatar_url, bio, website_url, role,
             created_at, updated_at
      FROM users
      WHERE LOWER(email) = LOWER(?) OR LOWER(username) = LOWER(?)`,

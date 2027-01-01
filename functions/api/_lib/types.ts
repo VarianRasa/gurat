@@ -68,6 +68,9 @@ export interface PagesEnv {
   MIDTRANS_CLIENT_KEY?: string;
   MIDTRANS_IS_PRODUCTION?: string;
   ENABLE_SANDBOX_PAYMENTS?: string;
+  MESHY_API_KEY?: string;
+  TRIPO_API_KEY?: string;
+  AI_3D_PROXY_ENDPOINT?: string;
 }
 
 export type PagesParams = Record<string, string | string[]>;
@@ -87,6 +90,10 @@ export type PaymentProvider = 'sandbox' | 'stripe' | 'midtrans';
 export type CurrencyCode = 'IDR' | 'USD';
 export type MembershipStatus = 'active' | 'cancelled' | 'expired' | 'pending';
 export type TransactionStatus = 'pending' | 'paid' | 'failed' | 'refunded';
+export type ContentReportTargetType = 'artwork' | 'brush';
+export type ContentReportReason = 'spam' | 'copyright' | 'inappropriate' | 'broken' | 'other';
+export type ContentReportStatus = 'open' | 'reviewed' | 'resolved' | 'dismissed';
+export type Ai3DProvider = 'meshy' | 'tripo';
 
 export interface UserRow {
   id: string;
@@ -98,6 +105,7 @@ export interface UserRow {
   password_salt: string | null;
   avatar_url: string | null;
   bio: string;
+  website_url?: string | null;
   role: UserRole;
   created_at: number;
   updated_at: number;
@@ -109,6 +117,7 @@ export interface PublicUser {
   displayName: string;
   avatarUrl: string | null;
   bio: string;
+  websiteUrl?: string | null;
   role: UserRole;
   createdAt: string;
 }
@@ -149,8 +158,21 @@ export interface MembershipRow {
   provider: PaymentProvider;
   provider_subscription_id: string | null;
   current_period_end: number;
+  cancel_at_period_end?: number;
+  canceled_at?: string | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface ContentReportRow {
+  id: string;
+  reporter_id: string;
+  target_type: ContentReportTargetType;
+  target_id: string;
+  reason: ContentReportReason;
+  details: string | null;
+  status: ContentReportStatus;
+  created_at: string;
 }
 
 export interface PaymentTransactionRow {

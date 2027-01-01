@@ -2,11 +2,14 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertCircle,
   Archive,
+  ArrowUpDown,
   Box,
   Calendar,
   CheckCircle2,
   ClipboardList,
+  Crosshair,
   Download,
+  Eye,
   FileText,
   Film,
   Grid,
@@ -585,6 +588,31 @@ export function StudioWorkspaceModal({
                     </button>
                   </div>
                 </div>
+
+                <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--studio-divider)] pt-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      engine?.setCanvasMeasureMode('calibrate');
+                      setOpen(false);
+                    }}
+                    className="studio-chip min-h-10 gap-1.5 border border-[var(--studio-border)] px-3.5 text-[12px] font-medium"
+                  >
+                    <Crosshair className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
+                    <span>Pick 2 Points on Canvas</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      engine?.setCanvasMeasureMode('chain');
+                      setOpen(false);
+                    }}
+                    className="studio-chip min-h-10 gap-1.5 border border-[var(--studio-border)] px-3.5 text-[12px] font-medium"
+                  >
+                    <Ruler className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
+                    <span>Chain Dimension on Canvas</span>
+                  </button>
+                </div>
               </div>
 
               {snapshot.activeEditFillAreaLabel ? (
@@ -841,23 +869,36 @@ export function StudioWorkspaceModal({
                           <strong>{v.name}</strong> ({v.heightMeters}m H, {v.wallThicknessMeters}m thick,{' '}
                           {v.openings.length} opening(s))
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const res = engine?.addVolumeOpening(v.id, {
-                              faceIndex: 0,
-                              offsetAlongFace: 0.5,
-                              sillHeightMeters: 0,
-                              widthMeters: 0.9,
-                              heightMeters: 2.1,
-                            });
-                            if (res && !res.ok) setErrorMessage(res.error);
-                            else setStatusMessage(`Added 90x210 cm door opening to ${v.name}.`);
-                          }}
-                          className="studio-chip min-h-8 px-2 text-[10.5px]"
-                        >
-                          + Door 90x210cm
-                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              engine?.startVolumePushPull(v.id);
+                              setOpen(false);
+                            }}
+                            className="studio-chip studio-chip-active min-h-10 gap-1.5 px-3 text-[11.5px] font-medium"
+                          >
+                            <ArrowUpDown className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
+                            <span>Interactive Push/Pull</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const res = engine?.addVolumeOpening(v.id, {
+                                faceIndex: 0,
+                                offsetAlongFace: 0.5,
+                                sillHeightMeters: 0,
+                                widthMeters: 0.9,
+                                heightMeters: 2.1,
+                              });
+                              if (res && !res.ok) setErrorMessage(res.error);
+                              else setStatusMessage(`Added 90x210 cm door opening to ${v.name}.`);
+                            }}
+                            className="studio-chip min-h-10 px-2.5 text-[11px]"
+                          >
+                            + Door 90x210cm
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -909,22 +950,35 @@ export function StudioWorkspaceModal({
                             <p className="text-[10px] text-amber-600">{fit.warning}</p>
                           ) : null}
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const inst = engine?.placeRealScaleAsset(def.id, [0, 0, 0], 0);
-                            if (inst) {
-                              setStatusMessage(
-                                `Placed linked "${def.name}" at true scale.${
-                                  fit.warning ? ` ${fit.warning}` : ''
-                                }`,
-                              );
-                            }
-                          }}
-                          className="studio-chip min-h-9 shrink-0 px-2.5 text-[11px]"
-                        >
-                          + Place
-                        </button>
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              engine?.startAssetPlacement(def.id);
+                              setOpen(false);
+                            }}
+                            className="studio-chip studio-chip-active min-h-10 shrink-0 gap-1.5 px-2.5 text-[11px] font-medium"
+                          >
+                            <Eye className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} />
+                            <span>Place in 3D (Ghost Preview)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const inst = engine?.placeRealScaleAsset(def.id, [0, 0, 0], 0);
+                              if (inst) {
+                                setStatusMessage(
+                                  `Placed linked "${def.name}" at true scale.${
+                                    fit.warning ? ` ${fit.warning}` : ''
+                                  }`,
+                                );
+                              }
+                            }}
+                            className="studio-chip min-h-10 shrink-0 px-2.5 text-[11px]"
+                          >
+                            + Place
+                          </button>
+                        </div>
                       </div>
                     );
                   })}

@@ -18,6 +18,7 @@ export interface PublicUser {
   displayName: string;
   avatarUrl: string | null;
   bio: string;
+  websiteUrl?: string | null;
   role: UserRole;
   createdAt: string;
 }
@@ -691,6 +692,118 @@ export function cancelMembership(creatorId: string): Promise<{
   return apiFetch('/api/payments/memberships', {
     method: 'POST',
     body: JSON.stringify({ creatorId }),
+  });
+}
+
+export type ContentReportReason =
+  | 'spam'
+  | 'copyright'
+  | 'inappropriate'
+  | 'broken'
+  | 'other';
+
+export type Ai3DProvider = 'meshy' | 'tripo';
+
+export interface ManageMembershipRequest {
+  action: 'cancel' | 'portal';
+  membershipId: string;
+}
+
+export interface ManageMembershipResponse {
+  ok: boolean;
+  action: 'cancel' | 'portal';
+  provider: PaymentProvider;
+  membershipId?: string;
+  creatorId?: string;
+  status?: MembershipStatus;
+  cancelAtPeriodEnd?: boolean;
+  canceledAt?: string | null;
+  currentPeriodEnd?: string;
+  portalUrl?: string;
+  error?: string;
+}
+
+export interface UpdateCreatorProfileInput {
+  displayName?: string;
+  bio?: string;
+  websiteUrl?: string | null;
+}
+
+export interface ReportCommunityContentInput {
+  targetType: 'artwork' | 'brush';
+  targetId: string;
+  reason: ContentReportReason;
+  details?: string;
+}
+
+export interface ReportCommunityContentResponse {
+  ok: true;
+  alreadyReported: boolean;
+  reportId?: string;
+  status?: string;
+  report?: {
+    id: string;
+    targetType: 'artwork' | 'brush';
+    targetId: string;
+    reason: ContentReportReason;
+    details: string | null;
+    status: string;
+    createdAt: string;
+  };
+}
+
+export interface Ai3DProxyStatus {
+  configured: boolean;
+  providers: Array<{ id: Ai3DProvider; configured: boolean }>;
+  maxImageBytes: number;
+}
+
+export interface Ai3DProxyJobResponse {
+  ok: true;
+  provider: Ai3DProvider;
+  taskId: string;
+  glbUrl?: string;
+  status: string;
+}
+
+export function manageMembership(
+  payload: ManageMembershipRequest,
+): Promise<ManageMembershipResponse> {
+  return apiFetch<ManageMembershipResponse>('/api/payments/manage', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateCreatorProfile(
+  input: UpdateCreatorProfileInput,
+): Promise<{ user: AuthUser }> {
+  return apiFetch<{ user: AuthUser }>('/api/creators/profile', {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+}
+
+export function reportCommunityContent(
+  payload: ReportCommunityContentInput,
+): Promise<ReportCommunityContentResponse> {
+  return apiFetch<ReportCommunityContentResponse>('/api/community/reports', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchAi3DProxyStatus(): Promise<Ai3DProxyStatus> {
+  return apiFetch<Ai3DProxyStatus>('/api/ai/image-to-3d');
+}
+
+export function submitAi3DProxyJob(payload: {
+  provider: Ai3DProvider;
+  imageDataUrl: string;
+}): Promise<Ai3DProxyJobResponse> {
+  return apiFetch<Ai3DProxyJobResponse>('/api/ai/image-to-3d', {
+    method: 'POST',
+    body: JSON.stringify(payload),
   });
 }
 

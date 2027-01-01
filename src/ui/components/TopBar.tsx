@@ -25,9 +25,11 @@ import {
   PenTool,
   Pipette,
   Redo2,
+  Ruler,
   Save,
   Settings,
   Shapes,
+  Smartphone,
   Sparkles,
   Square,
   Sun,
@@ -95,6 +97,8 @@ export function TopBar({
   const openCommunity = useGuratStore((s) => s.openCommunity);
   const openPublishModal = useGuratStore((s) => s.openPublishModal);
   const openAuthModal = useGuratStore((s) => s.openAuthModal);
+  const pwaInstallAvailable = useGuratStore((s) => s.pwaInstallAvailable);
+  const triggerPwaInstall = useGuratStore((s) => s.triggerPwaInstall);
 
   const isLeftHanded = handedness === 'left';
   const idPrefix = useId();
@@ -129,9 +133,16 @@ export function TopBar({
         setOpenPopover('none');
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenPopover('none');
+      }
+    };
     document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
     };
   }, [isTopBarMenuOpen, setOpenPopover]);
 
@@ -310,6 +321,20 @@ export function TopBar({
                     Ctrl+,
                   </kbd>
                 </button>
+                {pwaInstallAvailable ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenPopover('none');
+                      void triggerPwaInstall();
+                    }}
+                    className="studio-chip studio-chip-active min-h-10 w-full justify-start gap-2.5 px-3"
+                  >
+                    <Smartphone className="h-4 w-4 shrink-0" strokeWidth={1.7} aria-hidden="true" />
+                    <span>Install App (Offline PWA)</span>
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </div>
@@ -839,6 +864,27 @@ export function TopBar({
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    engine?.setCanvasMeasureMode('calibrate');
+                    setOpenPopover('none');
+                  }}
+                  aria-label="Interactive Measure (2-Point)"
+                  aria-pressed={
+                    snapshot.measureState?.mode === 'calibrate' ||
+                    snapshot.measureState?.mode === 'chain'
+                  }
+                  className={`studio-chip min-h-10 w-full justify-start gap-2 px-3 ${
+                    snapshot.measureState?.mode === 'calibrate' ||
+                    snapshot.measureState?.mode === 'chain'
+                      ? 'studio-chip-active'
+                      : ''
+                  }`}
+                >
+                  <Ruler className="h-4 w-4 shrink-0" strokeWidth={1.7} aria-hidden="true" />
+                  <span>Interactive Measure (2-Point)</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => openStudioHub('measure')}
                   aria-label="Daily Studio Hub"
                   className="studio-chip w-full justify-start gap-2 px-3"
@@ -1000,6 +1046,21 @@ export function TopBar({
                   Ctrl+,
                 </kbd>
               </button>
+
+              {pwaInstallAvailable ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenPopover('none');
+                    void triggerPwaInstall();
+                  }}
+                  aria-label="Install App (Offline PWA)"
+                  className="studio-chip studio-chip-active min-h-10 w-full justify-start gap-2 px-3"
+                >
+                  <Smartphone className="h-4 w-4 shrink-0" strokeWidth={1.7} aria-hidden="true" />
+                  <span>Install App (Offline PWA)</span>
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>

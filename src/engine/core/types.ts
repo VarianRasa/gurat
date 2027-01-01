@@ -287,6 +287,14 @@ export interface HingeConfig {
   angle: number;
 }
 
+export interface CanvasLayerGroupData {
+  id: string;
+  name: string;
+  visible: boolean;
+  collapsed: boolean;
+  opacity: number;
+}
+
 export interface CanvasLayerData {
   id: string;
   name: string;
@@ -298,6 +306,7 @@ export interface CanvasLayerData {
   alphaLock?: boolean;
   clipToBelow?: boolean;
   maskEnabled?: boolean;
+  groupId?: string | null;
   layerGroupId?: string | null;
   abPairId?: string | null;
   abSlot?: 'A' | 'B' | null;
@@ -317,6 +326,7 @@ export interface CanvasPlaneData {
   isPortalFrame?: boolean;
   hinge?: HingeConfig;
   layers: CanvasLayerData[];
+  layerGroups?: CanvasLayerGroupData[];
   activeLayerId: string;
 }
 

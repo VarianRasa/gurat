@@ -18,10 +18,15 @@ export interface InputCallbacks {
   onOrbit(dx: number, dy: number): void;
   onPan(dx: number, dy: number): void;
   onZoom(delta: number): void;
-  onUndoGesture(): void;
-  onRedoGesture(): void;
+  onUndoGesture?(): void;
+  onRedoGesture?(): void;
+  onQuickUndo?: () => void;
+  onQuickRedo?: () => void;
+  onTouchEyedropper?: (clientX: number, clientY: number) => void;
   onStylusDetected?(detected: boolean): void;
 }
+
+export type UniversalInputCallbacks = InputCallbacks;
 
 type PointerKind = 'mouse' | 'pen' | 'touch';
 type ActivePointerMode = 'draw' | 'orbit' | 'pan';
@@ -40,6 +45,7 @@ interface TouchPoint {
   startY: number;
   x: number;
   y: number;
+  totalTravel: number;
   startTime: number;
   sample: DrawPointerSample;
 }
@@ -52,9 +58,12 @@ interface PendingTouchDraw {
 const PALM_REJECTION_COOLDOWN_MS = 250;
 const MULTITOUCH_GRACE_MS = 90;
 const DRAW_SLOP_PX = 6;
-const TAP_MAX_MOVE_PX = 10;
-const PINCH_TAP_SLOP_PX = 10;
-const TAP_MAX_DURATION_MS = 300;
+const TAP_MAX_DOWN_WINDOW_MS = 260;
+const TAP_MAX_MOVE_PX = 14;
+const PINCH_TAP_SLOP_PX = 14;
+const TAP_MAX_DURATION_MS = 280;
+const EYEDROPPER_HOLD_MS = 480;
+const EYEDROPPER_MAX_MOVE_PX = 8;
 
 function clamp01(value: number): number {
   if (value < 0) return 0;
@@ -133,6 +142,8 @@ export class UniversalInputManager {
   private pendingTouchDraw: PendingTouchDraw | null = null;
   private pendingTouchTimer: ReturnType<typeof setTimeout> | null = null;
   private activeTouchDrawPointerId: number | null = null;
+  private touchEyedropperTimer: ReturnType<typeof setTimeout> | null = null;
+  private touchEyedropperPointerId: number | null = null;
 
   private gestureMultiTouchActive = false;
   private gestureMaxPointers = 0;
@@ -237,8 +248,10 @@ export class UniversalInputManager {
 
   detach(): void {
     this.clearPendingTouchTimer();
+    this.clearTouchEyedropperTimer();
     this.pendingTouchDraw = null;
     this.activeTouchDrawPointerId = null;
+    this.touchEyedropperPointerId = null;
     this.activeTouches.clear();
     this.resetGestureState();
     this.activeMouseAction = null;
@@ -263,6 +276,10 @@ export class UniversalInputManager {
       window.removeEventListener('keyup', this.onKeyUpBound);
       window.removeEventListener('blur', this.onWindowBlurBound);
     }
+  }
+
+  dispose(): void {
+    this.detach();
   }
 
   handlePointerDown(e: PointerEvent): void {
@@ -307,7 +324,7 @@ export class UniversalInputManager {
       return;
     }
 
-    // Touch input — apply Review Focus #3 palm rejection + 250ms cooldown
+    // Touch input - apply Review Focus #3 palm rejection + 250ms cooldown
     if (this.isPalmRejected(timestamp)) {
       return;
     }
@@ -320,25 +337,38 @@ export class UniversalInputManager {
       startY: e.clientY,
       x: e.clientX,
       y: e.clientY,
+      totalTravel: 0,
       startTime: timestamp,
       sample,
     });
 
     if (this.activeTouches.size === 1) {
       this.resetGestureState();
+      this.touchEyedropperPointerId = null;
       this.gestureMaxPointers = 1;
       this.gestureStartTime = timestamp;
       this.prevCentroid = { x: e.clientX, y: e.clientY };
 
+      const hasTouchEyedropper = typeof this.callbacks.onTouchEyedropper === 'function';
       if (!this.stylusMode && !this.touchOrbitMode) {
-        this.startPendingTouchDraw(e.pointerId, sample);
+        if (hasTouchEyedropper) {
+          this.clearPendingTouchTimer();
+          this.pendingTouchDraw = { pointerId: e.pointerId, sample };
+          this.startTouchEyedropperTimer(e.pointerId);
+        } else {
+          this.startPendingTouchDraw(e.pointerId, sample);
+        }
+      } else if (hasTouchEyedropper) {
+        this.startTouchEyedropperTimer(e.pointerId);
       }
       return;
     }
 
-    // Second or subsequent finger landed: cancel pending draw to prevent stray dots
+    // Second or subsequent finger landed: cancel pending draw and eyedropper hold
     this.clearPendingTouchTimer();
+    this.clearTouchEyedropperTimer();
     this.pendingTouchDraw = null;
+    this.touchEyedropperPointerId = null;
 
     if (this.activeTouchDrawPointerId !== null) {
       const activeTouch = this.activeTouches.get(this.activeTouchDrawPointerId);
@@ -347,6 +377,10 @@ export class UniversalInputManager {
       if (activeTouch) {
         this.callbacks.onDrawEnd(activeTouch.sample);
       }
+    }
+
+    if (timestamp - this.gestureStartTime > TAP_MAX_DOWN_WINDOW_MS) {
+      this.gestureCancelled = true;
     }
 
     this.gestureMultiTouchActive = true;
@@ -398,20 +432,32 @@ export class UniversalInputManager {
     const touch = this.activeTouches.get(e.pointerId);
     if (!touch) return;
 
+    const stepDist = Math.hypot(e.clientX - touch.x, e.clientY - touch.y);
+    touch.totalTravel += stepDist;
     touch.x = e.clientX;
     touch.y = e.clientY;
     touch.sample = toDrawSample(e, 'touch');
 
-    const travel = Math.hypot(touch.x - touch.startX, touch.y - touch.startY);
+    const displacement = Math.hypot(touch.x - touch.startX, touch.y - touch.startY);
+    const travel = Math.max(displacement, touch.totalTravel);
+
+    if (this.touchEyedropperPointerId === e.pointerId) {
+      return;
+    }
+
+    if (travel >= EYEDROPPER_MAX_MOVE_PX) {
+      this.clearTouchEyedropperTimer();
+    }
 
     if (
       this.pendingTouchDraw !== null &&
       this.pendingTouchDraw.pointerId === e.pointerId &&
       this.activeTouches.size === 1
     ) {
-      if (travel > DRAW_SLOP_PX) {
+      if (displacement > DRAW_SLOP_PX) {
         const pending = this.pendingTouchDraw;
         this.clearPendingTouchTimer();
+        this.clearTouchEyedropperTimer();
         this.pendingTouchDraw = null;
         this.activeTouchDrawPointerId = pending.pointerId;
         this.callbacks.onDrawStart(pending.sample);
@@ -440,7 +486,7 @@ export class UniversalInputManager {
         }
         this.prevCentroid = { x: touch.x, y: touch.y };
         this.maxPointerTravel = Math.max(this.maxPointerTravel, travel);
-        if (this.maxPointerTravel > TAP_MAX_MOVE_PX) {
+        if (this.maxPointerTravel >= TAP_MAX_MOVE_PX) {
           this.gestureDragged = true;
         }
       }
@@ -476,7 +522,7 @@ export class UniversalInputManager {
       if (dist !== null && this.initialPinchDist !== null) {
         this.maxPinchChange = Math.max(this.maxPinchChange, Math.abs(dist - this.initialPinchDist));
       }
-      if (this.maxPointerTravel > TAP_MAX_MOVE_PX || this.maxPinchChange > PINCH_TAP_SLOP_PX) {
+      if (this.maxPointerTravel >= TAP_MAX_MOVE_PX || this.maxPinchChange >= PINCH_TAP_SLOP_PX) {
         this.gestureDragged = true;
       }
       return;
@@ -494,7 +540,7 @@ export class UniversalInputManager {
       this.prevCentroid = centroid;
       this.prevPinchDist = null;
       this.maxPointerTravel = Math.max(this.maxPointerTravel, travel);
-      if (this.maxPointerTravel > TAP_MAX_MOVE_PX) {
+      if (this.maxPointerTravel >= TAP_MAX_MOVE_PX) {
         this.gestureDragged = true;
       }
     }
@@ -530,8 +576,31 @@ export class UniversalInputManager {
     }
 
     // Touch up
-    if (!this.activeTouches.has(e.pointerId)) {
+    const releasedTouch = this.activeTouches.get(e.pointerId);
+    if (!releasedTouch) {
       return;
+    }
+
+    this.clearTouchEyedropperTimer();
+
+    if (this.touchEyedropperPointerId === e.pointerId) {
+      this.touchEyedropperPointerId = null;
+      this.activeTouches.delete(e.pointerId);
+      if (this.activeTouches.size === 0) {
+        this.resetGestureState();
+      }
+      return;
+    }
+
+    const upStep = Math.hypot(e.clientX - releasedTouch.x, e.clientY - releasedTouch.y);
+    releasedTouch.totalTravel += upStep;
+    const upTravel = Math.max(
+      Math.hypot(e.clientX - releasedTouch.startX, e.clientY - releasedTouch.startY),
+      releasedTouch.totalTravel,
+    );
+    this.maxPointerTravel = Math.max(this.maxPointerTravel, upTravel);
+    if (this.maxPointerTravel >= TAP_MAX_MOVE_PX) {
+      this.gestureDragged = true;
     }
 
     // Quick single-finger tap before grace timer fired -> emit dot cleanly
@@ -562,7 +631,7 @@ export class UniversalInputManager {
       return;
     }
 
-    // Final finger lifted — recognize 2-finger Undo / 3-finger Redo tap
+    // Final finger lifted - recognize 2-finger Undo / 3-finger Redo tap
     const duration = timestamp - this.gestureStartTime;
     const isTap =
       this.gestureMultiTouchActive &&
@@ -574,9 +643,11 @@ export class UniversalInputManager {
 
     if (isTap) {
       if (maxPointers === 2) {
-        this.callbacks.onUndoGesture();
+        this.callbacks.onUndoGesture?.();
+        this.callbacks.onQuickUndo?.();
       } else if (maxPointers === 3) {
-        this.callbacks.onRedoGesture();
+        this.callbacks.onRedoGesture?.();
+        this.callbacks.onQuickRedo?.();
       }
     }
   }
@@ -611,6 +682,11 @@ export class UniversalInputManager {
     }
 
     // Touch cancel
+    this.clearTouchEyedropperTimer();
+    if (this.touchEyedropperPointerId === e.pointerId) {
+      this.touchEyedropperPointerId = null;
+    }
+
     if (this.pendingTouchDraw !== null && this.pendingTouchDraw.pointerId === e.pointerId) {
       this.clearPendingTouchTimer();
       this.pendingTouchDraw = null;
@@ -736,9 +812,50 @@ export class UniversalInputManager {
     }
   }
 
+  private startTouchEyedropperTimer(pointerId: number): void {
+    if (typeof this.callbacks.onTouchEyedropper !== 'function') return;
+    this.clearTouchEyedropperTimer();
+    this.touchEyedropperTimer = setTimeout(() => {
+      this.touchEyedropperTimer = null;
+      if (
+        this.activeTouches.size !== 1 ||
+        this.gestureMultiTouchActive ||
+        this.penInContact ||
+        this.externalDragActive
+      ) {
+        return;
+      }
+      const touch = this.activeTouches.get(pointerId);
+      if (!touch) return;
+      const travel = Math.max(
+        Math.hypot(touch.x - touch.startX, touch.y - touch.startY),
+        touch.totalTravel,
+      );
+      if (travel >= EYEDROPPER_MAX_MOVE_PX) {
+        return;
+      }
+      this.clearPendingTouchTimer();
+      this.pendingTouchDraw = null;
+      if (this.activeTouchDrawPointerId === pointerId) {
+        this.activeTouchDrawPointerId = null;
+      }
+      this.touchEyedropperPointerId = pointerId;
+      this.callbacks.onTouchEyedropper?.(touch.x, touch.y);
+    }, EYEDROPPER_HOLD_MS);
+  }
+
+  private clearTouchEyedropperTimer(): void {
+    if (this.touchEyedropperTimer !== null) {
+      clearTimeout(this.touchEyedropperTimer);
+      this.touchEyedropperTimer = null;
+    }
+  }
+
   private cancelTouchState(finalizeActiveDraw: boolean): void {
     this.clearPendingTouchTimer();
+    this.clearTouchEyedropperTimer();
     this.pendingTouchDraw = null;
+    this.touchEyedropperPointerId = null;
 
     if (this.activeTouchDrawPointerId !== null) {
       const touch = this.activeTouches.get(this.activeTouchDrawPointerId);
