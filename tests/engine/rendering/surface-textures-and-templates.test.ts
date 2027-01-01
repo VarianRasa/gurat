@@ -233,9 +233,10 @@ describe('StarterTemplates', () => {
     'isometric-room',
     'shadow-box-stage',
     'cafe-4x6',
+    'gurat-mascot-3d',
   ];
 
-  it('lists all 5 templates with clean copy (no em dashes)', () => {
+  it('lists all 6 templates with clean copy (no em dashes)', () => {
     expect(STARTER_TEMPLATES.map((t) => t.id)).toEqual(EXPECTED_IDS);
     for (const tpl of STARTER_TEMPLATES) {
       expect(tpl.name.length).toBeGreaterThan(0);

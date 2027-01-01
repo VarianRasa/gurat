@@ -5,13 +5,15 @@ import {
   type Vec3,
 } from './types';
 import { createPortalFrameArtwork } from '../fills/FillGeometryBuilder';
+import { applyGuratMascotArtwork } from './GuratMascotArtwork';
 
 export type StarterTemplateId =
   | 'blank-3d'
   | 'sketchbook-studio'
   | 'isometric-room'
   | 'shadow-box-stage'
-  | 'cafe-4x6';
+  | 'cafe-4x6'
+  | 'gurat-mascot-3d';
 
 export interface StarterTemplateSpec {
   id: StarterTemplateId;
@@ -56,6 +58,13 @@ export const STARTER_TEMPLATES: readonly StarterTemplateSpec[] = Object.freeze([
     subtitle: 'Calibrated 4 x 6 m floorplan sheet for architecture, interior & tour',
     accentColor: '#0ea5e9',
     previewKind: 'cafe-4x6',
+  }),
+  Object.freeze({
+    id: 'gurat-mascot-3d',
+    name: 'Gurat Mascot 3D',
+    subtitle: 'Layered editable 3D portrait built from native strokes & fills for logo export',
+    accentColor: '#1f45a4',
+    previewKind: 'gurat-mascot-3d',
   }),
 ]);
 
@@ -270,5 +279,8 @@ export function createProjectFromTemplate(
       };
       return project;
     }
+
+    case 'gurat-mascot-3d':
+      return applyGuratMascotArtwork(project);
   }
 }
