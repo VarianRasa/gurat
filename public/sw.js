@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gurat-shell-v2';
+const CACHE_NAME = 'gurat-shell-v3';
 const PRECACHE_URLS = [
   '/',
   '/index.html',
@@ -39,6 +39,12 @@ function isCacheableResponse(response) {
   return Boolean(response && response.status === 200 && response.type === 'basic');
 }
 
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') {
@@ -49,7 +55,11 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) {
     return;
   }
-  if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') {
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/sw.js' ||
+    url.pathname === '/release-manifest.json'
+  ) {
     return;
   }
 

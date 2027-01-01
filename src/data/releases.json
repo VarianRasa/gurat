@@ -1,0 +1,73 @@
+{
+  "releases": [
+    {
+      "version": "2.5.0",
+      "releasedAt": "2027-01-01",
+      "title": "Live Update Alerts, Floating Collab Panel & 60Hz Sync",
+      "summary": "Stay informed whenever Gurat ships new features, move and lock the collaboration drawer anywhere on canvas, and sketch together at ultra-low latency.",
+      "highlights": [
+        {
+          "category": "new",
+          "title": "Automatic Release & Live Update Pop-ups",
+          "description": "See what changed when you return to Gurat, and receive live update alerts while drawing with automatic local sketch saving before reload."
+        },
+        {
+          "category": "new",
+          "title": "Draggable & Lockable Collaboration Panel",
+          "description": "Move the active collaboration panel freely around your workspace, double-click its top handle to lock or unlock position, and manage People, Voice, and grouped bubble Chat in one drawer."
+        },
+        {
+          "category": "improved",
+          "title": "Ultra-Low-Latency 60Hz Live Sync",
+          "description": "Incremental live stroke streaming, real-time shape previews, zero-re-render 3D cursors, and instant session exit notices when a host ends the room."
+        }
+      ]
+    },
+    {
+      "version": "2.4.0",
+      "releasedAt": "2027-01-01",
+      "title": "Smart 3D Snap, Depth Lock & All-Platform Identity",
+      "summary": "Connect 3D strokes cleanly from any camera angle or zoom level, backed by a refreshed Gurat mascot identity across desktop, mobile, and tablet.",
+      "highlights": [
+        {
+          "category": "new",
+          "title": "Smart 3D Snap & Depth Lock (J / K)",
+          "description": "Camera-angle and zoom-invariant 3D line snapping tailored for Touch, Stylus, and Mouse so new strokes meet existing 3D lines accurately."
+        },
+        {
+          "category": "new",
+          "title": "All-Platform Gurat Mascot Branding",
+          "description": "Adaptive favicons, PWA maskable app icons, and selectable logo background styles (Royal Blue, No Background, or Theme Surface) in Appearance settings."
+        },
+        {
+          "category": "improved",
+          "title": "Production Voice & Live Room Reliability",
+          "description": "Hardened WebSocket sync and WebRTC microphone permissions so multi-user rooms and voice chat connect smoothly across browsers."
+        }
+      ]
+    },
+    {
+      "version": "2.3.0",
+      "releasedAt": "2026-12-31",
+      "title": "Appearance Controls, Touch/Stylus Guide & .gurat Export",
+      "summary": "Personalize the studio chrome, view complete Touch and Stylus gestures, and export portable .gurat projects anytime.",
+      "highlights": [
+        {
+          "category": "new",
+          "title": "Studio Appearance Customization",
+          "description": "Tune accent colors, corner geometry (Sharp to Pill), frosted or solid surfaces, border weights, font family, and UI density."
+        },
+        {
+          "category": "new",
+          "title": "Touch & Stylus Shortcut Reference",
+          "description": "Dedicated Touch and Stylus gesture reference right inside Settings alongside keyboard shortcuts."
+        },
+        {
+          "category": "improved",
+          "title": "Portable .gurat Export & Cross-App Interop",
+          "description": "Export and re-import .gurat files directly from the Export modal alongside Krita, Clip Studio, Procreate, PSD, ORA, and SVG support."
+        }
+      ]
+    }
+  ]
+}

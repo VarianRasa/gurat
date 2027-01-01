@@ -31,6 +31,7 @@ import {
   type AppearancePreset,
   type AppearanceSettings,
 } from '../appearance/AppearanceSettings';
+import type { ReleaseManifest } from '../../data/releases';
 
 export type OpenPopover =
   | 'none'
@@ -48,6 +49,7 @@ export type OpenPopover =
 
 export type StageTab = 'groups' | 'resources' | 'environment';
 export type CollabDrawerTab = 'people' | 'voice' | 'chat';
+export type ReleaseModalMode = 'whats-new' | 'live-update';
 export type TransformPadMode = 'joystick' | 'dpad' | 'dial';
 export type Handedness = 'right' | 'left';
 export type SettingsTab = 'workspace' | 'drawing' | 'canvas' | 'shortcuts';
@@ -170,6 +172,10 @@ export interface GuratStoreState {
   collabState: CollabStateSnapshot;
   collabBadges: CollabProjectedBadge[];
   collabVoiceState: CollabVoiceStateSnapshot;
+  releaseModalOpen: boolean;
+  releaseModalMode: ReleaseModalMode;
+  availableUpdateManifest: ReleaseManifest | null;
+  dismissedUpdateBuildId: string | null;
   attachEngine(engine: GuratEngine): () => void;
   setOpenPopover(p: OpenPopover): void;
   togglePopover(p: Exclude<OpenPopover, 'none'>): void;
@@ -225,6 +231,12 @@ export interface GuratStoreState {
   setCollabState(state: CollabStateSnapshot): void;
   setCollabBadges(badges: CollabProjectedBadge[]): void;
   setCollabVoiceState(state: CollabVoiceStateSnapshot): void;
+  openReleaseModal(mode?: ReleaseModalMode): void;
+  closeReleaseModal(options?: { dismissLiveUpdate?: boolean }): void;
+  setAvailableUpdate(
+    manifest: ReleaseManifest | null,
+    options?: { openModal?: boolean },
+  ): void;
 }
 
 function applyThemeToDocument(theme: ThemeMode): void {
@@ -310,6 +322,10 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   collabState: createDefaultCollabState(),
   collabBadges: [],
   collabVoiceState: createDefaultVoiceState(),
+  releaseModalOpen: false,
+  releaseModalMode: 'whats-new',
+  availableUpdateManifest: null,
+  dismissedUpdateBuildId: null,
 
   attachEngine(engine) {
     applyThemeToDocument(get().theme);
@@ -773,5 +789,49 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
 
   setCollabVoiceState(collabVoiceState) {
     set({ collabVoiceState });
+  },
+
+  openReleaseModal(mode) {
+    set((state) => ({
+      releaseModalOpen: true,
+      releaseModalMode:
+        mode ?? (state.availableUpdateManifest ? 'live-update' : 'whats-new'),
+      openPopover: 'none',
+    }));
+  },
+
+  closeReleaseModal(options) {
+    set((state) => ({
+      releaseModalOpen: false,
+      ...(options?.dismissLiveUpdate && state.availableUpdateManifest
+        ? {
+            dismissedUpdateBuildId: `${state.availableUpdateManifest.latestVersion}::${state.availableUpdateManifest.buildId}`,
+          }
+        : {}),
+    }));
+  },
+
+  setAvailableUpdate(manifest, options) {
+    set((state) => {
+      if (!manifest) {
+        return {
+          availableUpdateManifest: null,
+          dismissedUpdateBuildId: null,
+        };
+      }
+      const key = `${manifest.latestVersion}::${manifest.buildId}`;
+      const shouldOpen =
+        options?.openModal === true && state.dismissedUpdateBuildId !== key;
+      return {
+        availableUpdateManifest: manifest,
+        ...(shouldOpen
+          ? {
+              releaseModalOpen: true,
+              releaseModalMode: 'live-update' as const,
+              openPopover: 'none' as const,
+            }
+          : {}),
+      };
+    });
   },
 }));

@@ -79,6 +79,16 @@ import {
   useGuratStore,
   type BeforeInstallPromptEvent,
 } from './ui/store/useGuratStore';
+import { CURRENT_VERSION, type ReleaseManifest } from './data/releases';
+import {
+  activateUpdateAndReload,
+  consumeJustUpdatedNotice,
+  fetchLatestReleaseManifest,
+  markReleaseVersionSeen,
+  shouldShowWhatsNewOnOpen,
+  startReleaseUpdateWatcher,
+  type ReleaseUpdateWatcherHandle,
+} from './services/releaseUpdates';
 import { ViewportCanvas } from './ui/components/ViewportCanvas';
 import { TopBar } from './ui/components/TopBar';
 import { BrushSidebar } from './ui/components/BrushSidebar';
@@ -154,6 +164,11 @@ const ExportModal = lazy(() =>
 const ProjectGalleryModal = lazy(() =>
   import('./ui/components/ProjectGalleryModal').then((m) => ({
     default: m.ProjectGalleryModal,
+  })),
+);
+const ReleaseNotesModal = lazy(() =>
+  import('./ui/components/ReleaseNotesModal').then((m) => ({
+    default: m.ReleaseNotesModal,
   })),
 );
 
@@ -297,6 +312,9 @@ export default function App() {
   const collabState = useGuratStore((s) => s.collabState);
   const collabBadges = useGuratStore((s) => s.collabBadges);
   const collabVoiceState = useGuratStore((s) => s.collabVoiceState);
+  const releaseModalOpen = useGuratStore((s) => s.releaseModalOpen);
+  const releaseModalMode = useGuratStore((s) => s.releaseModalMode);
+  const availableUpdateManifest = useGuratStore((s) => s.availableUpdateManifest);
   const setOpenPopover = useGuratStore((s) => s.setOpenPopover);
   const setLayersCanvasId = useGuratStore((s) => s.setLayersCanvasId);
   const setStudioHubOpen = useGuratStore((s) => s.setStudioHubOpen);
@@ -316,6 +334,9 @@ export default function App() {
   const setCollabDrawerOpen = useGuratStore((s) => s.setCollabDrawerOpen);
   const setCollabDrawerTab = useGuratStore((s) => s.setCollabDrawerTab);
   const setCollabBadges = useGuratStore((s) => s.setCollabBadges);
+  const openReleaseModal = useGuratStore((s) => s.openReleaseModal);
+  const closeReleaseModal = useGuratStore((s) => s.closeReleaseModal);
+  const setAvailableUpdate = useGuratStore((s) => s.setAvailableUpdate);
 
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -367,6 +388,74 @@ export default function App() {
   const collabVoiceRef = useRef<CollabVoiceManager | null>(null);
   const autoJoinedUrlRef = useRef(false);
   const autoUpgradedRoomRef = useRef<string | null>(null);
+  const releaseWatcherRef = useRef<ReleaseUpdateWatcherHandle | null>(null);
+  const activePointersRef = useRef<Set<number>>(new Set());
+  const pendingLivePopupRef = useRef<ReleaseManifest | null>(null);
+
+  // Show What's New pop-up on returning/new release visits, and watch for live deployed updates.
+  useEffect(() => {
+    const justUpdatedVersion = consumeJustUpdatedNotice(CURRENT_VERSION);
+    let whatsNewTimer: ReturnType<typeof setTimeout> | null = null;
+
+    if (justUpdatedVersion) {
+      markReleaseVersionSeen(CURRENT_VERSION);
+      useGuratStore.getState().showToast(`Updated to Gurat v${CURRENT_VERSION}`);
+    } else {
+      const hasCollabInvite =
+        typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).has('collab');
+      if (!hasCollabInvite && shouldShowWhatsNewOnOpen(CURRENT_VERSION)) {
+        whatsNewTimer = setTimeout(() => {
+          whatsNewTimer = null;
+          openReleaseModal('whats-new');
+        }, 350);
+      }
+    }
+
+    const onPointerDown = (event: PointerEvent) => {
+      activePointersRef.current.add(event.pointerId);
+    };
+    const onPointerEnd = (event: PointerEvent) => {
+      activePointersRef.current.delete(event.pointerId);
+      if (activePointersRef.current.size === 0 && pendingLivePopupRef.current) {
+        const nextManifest = pendingLivePopupRef.current;
+        pendingLivePopupRef.current = null;
+        setAvailableUpdate(nextManifest, { openModal: true });
+      }
+    };
+
+    window.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('pointerup', onPointerEnd, true);
+    window.addEventListener('pointercancel', onPointerEnd, true);
+
+    const watcher = startReleaseUpdateWatcher({
+      onLiveUpdateAvailable(manifest) {
+        if (activePointersRef.current.size > 0) {
+          pendingLivePopupRef.current = manifest;
+          setAvailableUpdate(manifest, { openModal: false });
+        } else {
+          pendingLivePopupRef.current = null;
+          setAvailableUpdate(manifest, { openModal: true });
+        }
+      },
+    });
+    releaseWatcherRef.current = watcher;
+
+    return () => {
+      if (whatsNewTimer !== null) {
+        clearTimeout(whatsNewTimer);
+      }
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('pointerup', onPointerEnd, true);
+      window.removeEventListener('pointercancel', onPointerEnd, true);
+      pendingLivePopupRef.current = null;
+      activePointersRef.current.clear();
+      watcher.stop();
+      if (releaseWatcherRef.current === watcher) {
+        releaseWatcherRef.current = null;
+      }
+    };
+  }, [openReleaseModal, setAvailableUpdate]);
 
   useEffect(() => {
     return () => {
@@ -3512,6 +3601,37 @@ export default function App() {
         ) : null}
 
         {authModalOpen ? <AuthModal /> : null}
+
+        {releaseModalOpen ? (
+          <ReleaseNotesModal
+            open={releaseModalOpen}
+            mode={releaseModalMode}
+            currentVersion={CURRENT_VERSION}
+            availableManifest={availableUpdateManifest}
+            onClose={() => {
+              if (releaseModalMode === 'whats-new') {
+                markReleaseVersionSeen(CURRENT_VERSION);
+                closeReleaseModal();
+              } else {
+                closeReleaseModal({ dismissLiveUpdate: true });
+              }
+            }}
+            onUpdateNow={async (targetVersion) => {
+              await activateUpdateAndReload({
+                targetVersion,
+                onBeforeReload: () => flushAutoSaveNow(),
+              });
+            }}
+            onCheckForUpdates={async () => {
+              if (releaseWatcherRef.current) {
+                return releaseWatcherRef.current.checkNow({ force: true });
+              }
+              const manifest = await fetchLatestReleaseManifest();
+              if (!manifest) return { status: 'error', manifest: null };
+              return { status: 'up-to-date', manifest };
+            }}
+          />
+        ) : null}
       </Suspense>
     </main>
   );

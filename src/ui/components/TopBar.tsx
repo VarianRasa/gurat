@@ -50,6 +50,7 @@ import {
 import type { MirrorPlaneConfig, ShapeKind } from '../../engine/core/types';
 import { useGuratStore } from '../store/useGuratStore';
 import { studios, type StudioId } from '../../engine/core/StudioController';
+import { CURRENT_VERSION } from '../../data/releases';
 import { GuratLogo } from './GuratLogo';
 
 export interface TopBarProps {
@@ -128,6 +129,8 @@ export function TopBar({
   const collabDrawerOpen = useGuratStore((s) => s.collabDrawerOpen);
   const setCollabModalOpen = useGuratStore((s) => s.setCollabModalOpen);
   const toggleCollabDrawer = useGuratStore((s) => s.toggleCollabDrawer);
+  const availableUpdateManifest = useGuratStore((s) => s.availableUpdateManifest);
+  const openReleaseModal = useGuratStore((s) => s.openReleaseModal);
 
   const isLeftHanded = handedness === 'left';
   const idPrefix = useId();
@@ -236,12 +239,23 @@ export function TopBar({
                 aria-label="App Menu"
                 aria-expanded={openPopover === 'app-menu'}
                 aria-haspopup="menu"
-                title="Menu (Projects, Save, Export, Settings)"
-                className={`studio-btn shrink-0 ${
+                title={
+                  availableUpdateManifest
+                    ? `Menu (Update v${availableUpdateManifest.latestVersion} available)`
+                    : 'Menu (Projects, Save, Export, Settings)'
+                }
+                className={`studio-btn relative shrink-0 ${
                   openPopover === 'app-menu' ? 'studio-btn-active' : ''
                 }`}
               >
                 <Menu className="h-4 w-4 shrink-0" strokeWidth={1.8} />
+                {availableUpdateManifest ? (
+                  <span
+                    aria-hidden="true"
+                    data-testid="app-menu-update-dot"
+                    className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[var(--studio-accent)] ring-2 ring-[var(--studio-surface-elevated)]"
+                  />
+                ) : null}
               </button>
 
               <span className="studio-divider-y hidden sm:block" aria-hidden="true" />
@@ -387,6 +401,31 @@ export function TopBar({
                   <kbd className="font-mono text-[10px] text-[var(--studio-fg-muted)]">
                     Ctrl+,
                   </kbd>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenPopover('none');
+                    openReleaseModal(availableUpdateManifest ? 'live-update' : 'whats-new');
+                  }}
+                  className={`studio-chip w-full justify-between gap-2 px-3 ${
+                    availableUpdateManifest ? 'studio-chip-active' : ''
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Sparkles className="h-4 w-4 shrink-0" strokeWidth={1.7} aria-hidden="true" />
+                    <span>{availableUpdateManifest ? 'Update Available' : "What's New"}</span>
+                  </span>
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      availableUpdateManifest
+                        ? 'text-[var(--studio-active-fg)]/80'
+                        : 'text-[var(--studio-fg-muted)]'
+                    }`}
+                  >
+                    v{availableUpdateManifest ? availableUpdateManifest.latestVersion : CURRENT_VERSION}
+                  </span>
                 </button>
                 {pwaInstallAvailable ? (
                   <button
