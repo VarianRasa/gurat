@@ -1,0 +1,11 @@
+{
+  "name": "gurat-hub",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "deploy": "wrangler pages deploy --branch main"
+  }
+}
