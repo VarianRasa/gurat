@@ -49,6 +49,7 @@ import { useGuratStore } from '../store/useGuratStore';
 import { studios, type StudioId } from '../../engine/core/StudioController';
 
 export interface TopBarProps {
+  onOpenComic?: () => void;
   onOpenGallery(): void;
   onOpenExport(): void;
   onQuickSave(): void;
@@ -77,6 +78,7 @@ const RADIAL_COUNTS = [3, 4, 6, 8, 12] as const;
 const LENS_PRESETS = [24, 35, 50, 85, 120] as const;
 
 export function TopBar({
+  onOpenComic,
   onOpenGallery,
   onOpenExport,
   onQuickSave,
@@ -87,6 +89,7 @@ export function TopBar({
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
   const studio = snapshot.activeStudio ?? 'draw';
+  const pixel = snapshot.pixelTool ?? 'smudge';
   const openPopover = useGuratStore((s) => s.openPopover);
   const stageOpen = useGuratStore((s) => s.stageOpen);
   const theme = useGuratStore((s) => s.theme);
@@ -437,7 +440,59 @@ export function TopBar({
                   <button type="button" className="studio-chip min-h-10 px-2"
                     onClick={() => engine?.cancelPenPath()} title="Cancel path (Esc)">Cancel</button>
                 </>
+              ) : studio === 'pixel' ? (
+                <>
+                  <select aria-label="Pixel tool" className="studio-chip min-h-10 max-w-32"
+                    value={snapshot.activeTool === 'retouch' ? pixel : snapshot.activeTool}
+                    onChange={e => {
+                      const value = e.target.value;
+                      if (value === 'select' || value === 'draw' || value === 'eyedropper' ||
+                        value === 'fill' || value === 'liquify' || value === 'erase') engine?.setTool(value);
+                      else engine?.configurePixels(value as typeof pixel);
+                    }}>
+                    <optgroup label="Surface">
+                      <option value="smudge">Smudge</option>
+                      <option value="blur">Blur</option>
+                      <option value="mixer">Paint mixer</option>
+                      <option value="healing">Healing</option>
+                      <option value="clone">Clone</option>
+                      <option value="eraser">Pixel eraser</option>
+                      <option value="replace">Replace color</option>
+                      <option value="dodge">Dodge</option>
+                      <option value="burn">Burn</option>
+                      <option value="sharpen">Sharpen</option>
+                      <option value="sponge">Sponge</option>
+                    </optgroup>
+                    <optgroup label="Stroke">
+                      <option value="draw">Draw</option>
+                      <option value="select">Select</option>
+                      <option value="eyedropper">Eyedropper</option>
+                      <option value="liquify">Liquify</option>
+                      <option value="fill">Fill</option>
+                      <option value="erase">Erase stroke</option>
+                    </optgroup>
+                  </select>
+                  {snapshot.activeTool === 'retouch' && <>
+                    {(pixel === 'clone' || pixel === 'healing') &&
+                      <button type="button" className="studio-chip min-h-10" aria-pressed={!!snapshot.pickingPixelSource}
+                        onClick={() => engine?.configurePixels(pixel, {source: !snapshot.pickingPixelSource})}>
+                        {snapshot.pickingPixelSource ? 'Tap a stroke' : 'Pick source'}
+                      </button>}
+                    <select aria-label="Paint scope" className="studio-chip min-h-10 max-w-24"
+                      value={Number(!!snapshot.pixelVolume) + 2 * Number(!!snapshot.pixelSelectedOnly)}
+                      onChange={e => engine?.configurePixels(pixel, {selected: +e.target.value >= 2, volume: !!(+e.target.value % 2)})}>
+                      <option value="0">Surface</option>
+                      <option value="1">Volume</option>
+                      <option value="2">Selected surface</option>
+                      <option value="3">Selected volume</option>
+                    </select>
+                  </>}
+                </>
               ) : studio === 'comic' ? (
+                <>
+                <button type="button" className="studio-chip min-h-10 px-3" onClick={onOpenComic}>
+                  Comic pages
+                </button>
                 <button
                   type="button"
                   className="studio-chip min-h-10 px-3"
@@ -446,6 +501,7 @@ export function TopBar({
                   <Film className="h-4 w-4" aria-hidden="true" />
                   Storyboard
                 </button>
+                </>
               ) : (
               <>
               {studio === 'vector' && (
@@ -468,7 +524,7 @@ export function TopBar({
                   <PenTool className="h-4 w-4" strokeWidth={1.7} />}
               </button>
 
-              {studio !== 'pixel' && <div className="relative">
+              <div className="relative">
                 <button
                   type="button"
                   onClick={handleShapeButtonClick}
@@ -513,7 +569,7 @@ export function TopBar({
                     })}
                   </div>
                 ) : null}
-              </div>}
+              </div>
 
               <button
                 type="button"

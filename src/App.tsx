@@ -84,6 +84,7 @@ import { StageDrawer } from './ui/components/StageDrawer';
 import { CameraCubeWidget } from './ui/components/CameraCubeWidget';
 import { CollabCursorsOverlay } from './ui/components/CollabCursorsOverlay';
 
+const ComicStudio = lazy(() => import('./ui/components/ComicStudio').then(m => ({default: m.ComicStudio})));
 const CollabModal = lazy(() =>
   import('./ui/components/CollabModal').then((m) => ({
     default: m.CollabModal,
@@ -299,6 +300,7 @@ export default function App() {
 
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [comicOpen, setComicOpen] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [communityRefreshSignal, setCommunityRefreshSignal] = useState(0);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -2328,6 +2330,10 @@ export default function App() {
     if (!engine) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
+      if (comicOpen) {
+        if (e.key === 'Escape') setComicOpen(false);
+        return;
+      }
       if (e.key === 'Escape') {
         if (pendingExternalImport) {
           handleCloseExternalImport();
@@ -2596,6 +2602,7 @@ export default function App() {
     aiImageTo3DOpen,
     collabModalOpen,
     customBrushModalOpen,
+    comicOpen,
     exportOpen,
     galleryOpen,
     studioHubOpen,
@@ -2675,6 +2682,7 @@ export default function App() {
       ) : null}
 
       <TopBar
+        onOpenComic={() => setComicOpen(true)}
         onOpenGallery={() => {
           void handleOpenGallery();
         }}
@@ -2772,6 +2780,7 @@ export default function App() {
           />
         ) : null}
 
+        {comicOpen && engine && <ComicStudio key={snapshot.projectId} engine={engine} onClose={() => setComicOpen(false)} />}
         {galleryOpen ? (
           <ProjectGalleryModal
             open={galleryOpen}

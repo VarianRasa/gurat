@@ -1,0 +1,113 @@
+.comic-studio {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  max-width: none;
+  max-height: none;
+  height: 100%;
+  background: var(--studio-canvas);
+  color: var(--studio-fg);
+  font: inherit;
+  font-size: 13px;
+}
+.comic-studio[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.comic-studio header,
+.comic-studio section {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.comic-studio header {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--studio-border);
+}
+.comic-studio header strong {
+  margin-right: auto;
+}
+.comic-studio :is(button, select, input, textarea) {
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--studio-border);
+  padding: 6px 8px;
+  border-radius: 5px;
+  min-height: 36px;
+  max-width: 100%;
+  background: var(--studio-canvas);
+}
+.comic-studio :is(button, select, input[type='file']) {
+  cursor: pointer;
+}
+.comic-studio :is(button, select):hover {
+  background: var(--studio-hover);
+}
+.comic-studio button:active {
+  background: var(--studio-active-bg);
+  color: var(--studio-active-fg);
+}
+.comic-studio :disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.comic-studio :focus-visible {
+  outline: 2px solid var(--studio-accent);
+}
+.comic-studio label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.comic-studio input[type='number'] {
+  width: 78px;
+}
+.comic-studio article {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 290px;
+  min-height: 0;
+}
+.comic-studio figure {
+  overflow: auto;
+  padding: 20px;
+  background: var(--studio-track);
+}
+.comic-studio svg {
+  margin: auto;
+  display: block;
+  background: white;
+  color: black;
+}
+.comic-studio aside {
+  overflow: auto;
+  padding: 14px;
+}
+.comic-studio section {
+  margin-bottom: 16px;
+}
+.comic-studio h3 {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.comic-studio details {
+  padding: 10px 0;
+  border-block: 1px solid var(--studio-border);
+  margin-bottom: 15px;
+}
+.comic-studio summary {
+  cursor: pointer;
+}
+.comic-studio [role='alert'] {
+  color: var(--studio-danger);
+}
+@media (max-width: 680px) {
+  .comic-studio article {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
+  }
+  .comic-studio figure {
+    padding: 12px;
+  }
+}
