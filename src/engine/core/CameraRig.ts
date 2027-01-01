@@ -109,6 +109,39 @@ export class CameraRig {
   private currentDistance = HOME_DISTANCE;
 
   private viewportHeight = 0;
+  private returnView?: { camera: CameraState; projection: CameraProjection };
+  private planeOrientation?: THREE.Quaternion;
+
+  get hasPlaneFocus(): boolean {
+    return !!this.returnView;
+  }
+
+  focusPlane(group: THREE.Object3D, width: number, height: number): void {
+    group.updateWorldMatrix(true, false);
+    const scale = group.getWorldScale(new THREE.Vector3());
+    const span = Math.max(width * Math.abs(scale.x) / this.viewportAspect, height * Math.abs(scale.y));
+    if (!Number.isFinite(span) || span <= 0) return;
+    const orientation = group.getWorldQuaternion(new THREE.Quaternion()).normalize();
+    const normal = new THREE.Vector3(0, 0, 1).applyQuaternion(orientation);
+    this.returnView ??= { camera: this.getState(), projection: this.projection };
+    this.projection = 'orthographic';
+    this.setState({
+      target: group.getWorldPosition(new THREE.Vector3()).toArray(),
+      azimuth: Math.atan2(normal.x, normal.z),
+      polar: Math.acos(clamp(normal.y, -1, 1)),
+      distance: (span * 0.55) / Math.tan(THREE.MathUtils.degToRad(this.desiredFov / 2)),
+      fov: this.desiredFov,
+    });
+    this.planeOrientation = orientation;
+    this.syncCamera();
+  }
+
+  exitPlaneFocus(): void {
+    if (!this.returnView) return;
+    this.projection = this.returnView.projection;
+    this.setState(this.returnView.camera);
+    this.returnView = undefined;
+  }
 
   constructor(aspect = 16 / 9) {
     const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
@@ -129,6 +162,7 @@ export class CameraRig {
 
   setProjection(mode: CameraProjection): void {
     if (mode !== 'perspective' && mode !== 'orthographic') return;
+    if (mode !== this.projection) this.planeOrientation = undefined;
     this.projection = mode;
     this.syncCamera();
   }
@@ -141,6 +175,7 @@ export class CameraRig {
 
   orbit(dx: number, dy: number): void {
     if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    if (dx || dy) this.planeOrientation = undefined;
     this.desiredAzimuth -= dx * ORBIT_SENSITIVITY;
     this.desiredPolar = clamp(this.desiredPolar - dy * ORBIT_SENSITIVITY, MIN_POLAR, MAX_POLAR);
   }
@@ -163,6 +198,10 @@ export class CameraRig {
       _right.normalize();
     }
     _up.crossVectors(_right, _forward).normalize();
+    if (this.planeOrientation) {
+      _right.set(1, 0, 0).applyQuaternion(this.planeOrientation);
+      _up.set(0, 1, 0).applyQuaternion(this.planeOrientation);
+    }
 
     const worldPerPixel =
       this.viewportHeight > 0
@@ -181,6 +220,7 @@ export class CameraRig {
   }
 
   snapToView(preset: ViewPreset): void {
+    this.planeOrientation = undefined;
     switch (preset) {
       case 'home':
         this.desiredTarget.set(...HOME_TARGET);
@@ -311,6 +351,7 @@ export class CameraRig {
   }
 
   setState(state: CameraState): void {
+    this.planeOrientation = undefined;
     this.desiredTarget.set(
       finiteOr(state.target[0], HOME_TARGET[0]),
       finiteOr(state.target[1], HOME_TARGET[1]),
@@ -366,6 +407,11 @@ export class CameraRig {
 
     this.orthographicCamera.position.copy(this.perspectiveCamera.position);
     this.orthographicCamera.quaternion.copy(this.perspectiveCamera.quaternion);
+    if (this.planeOrientation) {
+      this.orthographicCamera.quaternion.copy(this.planeOrientation);
+      this.orthographicCamera.position.set(0, 0, this.currentDistance)
+        .applyQuaternion(this.planeOrientation).add(this.currentTarget);
+    }
     this.orthographicCamera.updateMatrixWorld();
   }
 }

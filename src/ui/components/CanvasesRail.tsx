@@ -735,6 +735,15 @@ export function CanvasesRail() {
 
         {/* Add canvas menu + 1-tap Portal Frame */}
         <div ref={newCanvasMenuRef} className="relative flex flex-col gap-1">
+          {(activeCanvasId || snapshot.planeFocusActive) && (
+            <button
+              type="button"
+              onClick={() => engine?.togglePlaneFocus()}
+              className="studio-chip min-h-10 w-full justify-start gap-1.5 px-2.5"
+            >
+              {snapshot.planeFocusActive ? 'Restore view' : 'Focus plane'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => togglePopover('new-canvas')}

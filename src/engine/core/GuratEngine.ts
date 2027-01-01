@@ -282,6 +282,7 @@ export interface EngineSnapshot {
   activeGuideId: string | null;
   canvases: CanvasPlaneData[];
   activeCanvasId: string | null;
+  planeFocusActive?: boolean;
   selectedCanvasId: string | null;
   selectedFillIds: string[];
   lights: SceneLightData[];
@@ -1401,6 +1402,7 @@ export class GuratEngine {
       activeGuideId: this.guides.getActiveGuideId(),
       canvases: this.canvases.getCanvases(),
       activeCanvasId: this.canvases.getActiveCanvasId(),
+      planeFocusActive: this.cameraRig.hasPlaneFocus,
       selectedCanvasId: this.selectedCanvasId,
       selectedFillIds: this.tools.getSelectedFillIds(),
       lights: this.lights ? this.lights.getLights() : [],
@@ -4386,8 +4388,25 @@ export class GuratEngine {
     this.events.emit('mutated', undefined);
   }
 
+  togglePlaneFocus(): void {
+    if (this.cameraRig.hasPlaneFocus) {
+      this.cameraRig.exitPlaneFocus();
+    } else {
+      const id = this.canvases.getActiveCanvasId();
+      if (!id) return;
+      const plane = this.canvases.getCanvas(id);
+      const group = this.canvases.getCanvasGroup(id);
+      if (!plane || !group) return;
+      this.cameraRig.focusPlane(group, plane.width, plane.height);
+    }
+    this.transformControls.camera = this.cameraRig.camera;
+    this.emitCameraChangeIfNeeded();
+    this.emitSnapshot();
+  }
+
   setActiveCanvas(id: string | null): void {
     if (id !== null && !this.canvases.getCanvas(id)) return;
+    if (this.cameraRig.hasPlaneFocus && id !== this.canvases.getActiveCanvasId()) this.togglePlaneFocus();
     this.canvases.setActiveCanvas(id);
     if (id !== null) {
       this.guides.setActiveGuide(null);
@@ -4611,6 +4630,7 @@ export class GuratEngine {
 
   deleteCanvas(id: string): void {
     if (!this.canvases.getCanvas(id)) return;
+    if (this.cameraRig.hasPlaneFocus && id === this.canvases.getActiveCanvasId()) this.togglePlaneFocus();
     this.cancelActiveJoystickTransform();
     const beforeCanvases = this.canvases.serialize();
     const removedStrokes: StrokeData[] = [];
@@ -8185,6 +8205,10 @@ export class GuratEngine {
       this.hadTransientBookmarkEnv = false;
       this.hadTransientBookmarkHinges = false;
       this.canvases.applyTransientHingeAngles(null);
+      if (this.cameraRig.hasPlaneFocus) {
+        this.cameraRig.exitPlaneFocus();
+        this.transformControls.camera = this.cameraRig.camera;
+      }
       this.cameraRig.setState(project.camera);
       this.emitCameraChangeIfNeeded();
       this.tools.setMirror(project.mirror);
