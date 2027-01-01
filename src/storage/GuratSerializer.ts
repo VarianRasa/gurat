@@ -423,6 +423,8 @@ function roundMaterial(mat: StrokeMaterialConfig): StrokeMaterialConfig {
 
 function roundStrokePoint(p: StrokePoint): StrokePoint {
   return {
+    ...(p.vectorAnchor ? { vectorAnchor: p.vectorAnchor } : {}),
+    ...(p.vectorQuarter ? { vectorQuarter: p.vectorQuarter } : {}),
     position: roundVec3(p.position, [0, 0, 0]),
     normal: roundVec3(p.normal, [0, 1, 0]),
     pressure: round4(p.pressure, 1),
@@ -1457,6 +1459,9 @@ function parseStroke(raw: unknown, index: number, defaultGroupId: string): Strok
       return `Stroke "${raw.id}" point ${i} is missing a valid finite [x,y,z] position.`;
     }
     points.push({
+      ...(isNonEmptyString(pt.vectorAnchor) && pt.vectorAnchor.length <= 128
+        ? { vectorAnchor: pt.vectorAnchor } : {}),
+      ...(pt.vectorQuarter === 1 || pt.vectorQuarter === 3 ? { vectorQuarter: pt.vectorQuarter } : {}),
       position,
       normal: parseVec3(pt.normal) ?? [0, 1, 0],
       pressure: isFiniteNumber(pt.pressure) ? pt.pressure : 1,

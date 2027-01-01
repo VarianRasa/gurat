@@ -152,7 +152,11 @@ export function smoothStrokePoints(
  * Iterative 3D Ramer-Douglas-Peucker simplification preserving exact start/end points
  * and always keeping at least 2 points.
  */
-export function simplifyStrokePoints(points: StrokePoint[], tolerance = 0.02): StrokePoint[] {
+export function simplifyStrokePoints(
+  points: StrokePoint[],
+  tolerance = 0.02,
+  preserveDynamics = false,
+): StrokePoint[] {
   const n = points.length;
   if (n <= 2) {
     return points.map(clonePoint);
@@ -174,7 +178,21 @@ export function simplifyStrokePoints(points: StrokePoint[], tolerance = 0.02): S
     const b = points[end].position;
 
     for (let i = start + 1; i < end; i++) {
-      const dist = pointToSegmentDistance(points[i].position, a, b);
+      let dist = pointToSegmentDistance(points[i].position, a, b);
+      if (preserveDynamics) {
+        const from = points[start];
+        const to = points[end];
+        const sample = points[i];
+        const fraction = to.t > from.t ? (sample.t - from.t) / (to.t - from.t) : (i - start) / (end - start);
+        const deviation = (value: number, low: number, high: number) =>
+          Math.abs(value - low - fraction * (high - low));
+        dist = Math.max(
+          dist,
+          tol * deviation(sample.pressure, from.pressure, to.pressure) / 0.04,
+          tol * deviation(sample.tilt[0], from.tilt[0], to.tilt[0]) / 4,
+          tol * deviation(sample.tilt[1], from.tilt[1], to.tilt[1]) / 4,
+        );
+      }
       if (dist > maxDist) {
         maxDist = dist;
         maxIdx = i;

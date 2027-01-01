@@ -1,6 +1,8 @@
 export type Vec3 = [number, number, number];
 
 export interface StrokePoint {
+  vectorAnchor?: string;
+  vectorQuarter?: 1 | 3;
   position: Vec3;
   normal: Vec3;
   pressure: number;

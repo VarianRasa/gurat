@@ -71,6 +71,7 @@ export function createMirroredStroke(
     size: stroke.size,
     material: { ...stroke.material },
     points: stroke.points.map((pt) => ({
+      ...pt,
       position: reflectPointAcrossPlane(pt.position, mirror),
       normal: reflectNormalAcrossPlane(pt.normal, mirror),
       pressure: pt.pressure,
@@ -130,6 +131,8 @@ export function createRadialSymmetryStrokes(
         return {
           position: [pos.x + ox, pos.y + oy, pos.z + oz],
           normal: [norm.x, norm.y, norm.z],
+          vectorAnchor: pt.vectorAnchor,
+          vectorQuarter: pt.vectorQuarter,
           pressure: pt.pressure,
           tilt: [pt.tilt[0], pt.tilt[1]],
           t: pt.t,

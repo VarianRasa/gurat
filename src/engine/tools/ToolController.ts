@@ -182,6 +182,7 @@ function cloneStroke(stroke: StrokeData): StrokeData {
     ...(stroke.isMaskStroke ? { isMaskStroke: true } : {}),
     ...(stroke.alphaLocked ? { alphaLocked: true } : {}),
     points: stroke.points.map((pt) => ({
+      ...pt,
       position: cloneVec3(pt.position),
       normal: cloneVec3(pt.normal),
       pressure: pt.pressure,

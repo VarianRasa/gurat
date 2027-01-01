@@ -1,4 +1,5 @@
 import { StudioController, type StudioId } from './StudioController';
+import { pencilPath, recoverPath, samplePath } from '../vector/VectorPath';
 import * as THREE from 'three';
 import {
   TransformControls,
@@ -467,6 +468,7 @@ function cloneStroke(stroke: StrokeData): StrokeData {
     ...(stroke.isMaskStroke ? { isMaskStroke: true } : {}),
     ...(stroke.alphaLocked ? { alphaLocked: true } : {}),
     points: stroke.points.map((pt) => ({
+      ...pt,
       position: cloneVec3(pt.position),
       normal: cloneVec3(pt.normal),
       pressure: pt.pressure,
@@ -8916,6 +8918,16 @@ export class GuratEngine {
     }
 
     if (!stroke || stroke.points.length === 0) return;
+    if (this.studio?.active === 'vector' && stroke.points.length > 1 && stroke.points.length <= 4096) {
+      recomputeArcLengthT(stroke.points);
+      const path = pencilPath(stroke.points, Math.max(0.001, stroke.size * 0.08));
+      try {
+        stroke.points = samplePath(path);
+      } catch (error) {
+        if (!(error instanceof RangeError)) throw error;
+        this.emitToast('Curve too detailed. Saved the original stroke.');
+      }
+    }
     recomputeArcLengthT(stroke.points);
     this.tools.commitDrawnStroke(stroke);
     this.emitSnapshot();
@@ -9994,13 +10006,23 @@ export class GuratEngine {
         preserveZ = true;
       }
       const nextStroke = cloneStroke(drag.beforeStroke);
-      nextStroke.points = deformStrokeAroundHandle(
-        drag.beforeStroke.points,
-        drag.handleIndex,
-        localDelta,
-        0.35,
-        preserveZ,
-      );
+      const path = recoverPath(drag.beforeStroke.points);
+      const anchorId = drag.beforeStroke.points[drag.handleIndex]?.vectorAnchor;
+      const node = path?.nodes.find(candidate => candidate.id === anchorId);
+      if (path && node) {
+        node.position = new THREE.Vector3(...node.position).add(new THREE.Vector3(...localDelta)).toArray();
+        try {
+          nextStroke.points = samplePath(path);
+        } catch (error) {
+          if (error instanceof RangeError) return;
+          throw error;
+        }
+        this.curveHandleIndices = nextStroke.points.flatMap((point, index) => point.vectorAnchor ? [index] : []);
+      } else {
+        nextStroke.points = deformStrokeAroundHandle(
+          drag.beforeStroke.points, drag.handleIndex, localDelta, 0.35, preserveZ,
+        );
+      }
       this.replaceStrokeInternal(nextStroke);
       this.updateCurveHandlesOverlay(true);
       this.updateSelectionOverlay();
@@ -12174,7 +12196,10 @@ export class GuratEngine {
       return;
     }
 
-    const handles = sampleCurveControlHandles(stroke.points, 9);
+    const handles = recoverPath(stroke.points)
+      ? stroke.points.flatMap((point, pointIndex) =>
+          point.vectorAnchor ? [{ position: point.position, pointIndex }] : [])
+      : sampleCurveControlHandles(stroke.points, 9);
     this.clearCurveHandlesOverlay();
     for (let i = 0; i < handles.length; i++) {
       const h = handles[i];
