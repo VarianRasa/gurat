@@ -9,6 +9,8 @@ export const PBKDF2_KEY_BYTES = 32;
 export const PASSWORD_SALT_BYTES = 16;
 
 export const MAX_ARTWORK_PROJECT_BYTES = 10 * 1024 * 1024; // 10 MB
+export const MAX_CLOUD_PROJECT_BYTES = 15 * 1024 * 1024; // 15 MB
+export const MAX_CLOUD_PROJECTS_PER_USER = 100;
 export const MAX_BRUSH_JSON_BYTES = 512 * 1024; // 512 KB
 export const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MB
 export const MAX_ARTWORKS_PER_USER = 50;

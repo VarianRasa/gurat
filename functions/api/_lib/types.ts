@@ -108,6 +108,20 @@ export interface CollabRoomRow {
   expires_at: number;
 }
 
+export interface UserProjectRow {
+  id: string;
+  user_id: string;
+  name: string;
+  schema_version: number;
+  stroke_count: number;
+  byte_size: number;
+  project_r2_key: string;
+  thumbnail_r2_key: string | null;
+  client_updated_at: number;
+  created_at: number;
+  updated_at: number;
+}
+
 export interface UserRow {
   id: string;
   username: string;

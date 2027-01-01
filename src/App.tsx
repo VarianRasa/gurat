@@ -49,7 +49,21 @@ import {
 import { CollabClient } from './engine/collab/CollabClient';
 import { CollabVoiceManager } from './engine/collab/CollabVoiceManager';
 import { parseCollabInviteInput } from './engine/collab/CollabProtocol';
-import { serializeGuratProject } from './storage/GuratSerializer';
+import {
+  deserializeGuratProject,
+  serializeGuratProject,
+} from './storage/GuratSerializer';
+import {
+  deleteCloudProject,
+  fetchCloudProject,
+  isBlankDefaultSketch,
+  listCloudProjects,
+  mergeLocalAndCloudProjects,
+  saveCloudProject,
+  type CloudProjectSummary,
+  type CloudSyncState,
+  type ProjectSyncBadge,
+} from './services/cloudProjectsApi';
 import {
   importExternalBrushFile,
   type ExternalImportResult,
@@ -319,6 +333,8 @@ export default function App() {
   const [externalImportError, setExternalImportError] = useState<string | null>(null);
   const [collabBusy, setCollabBusy] = useState(false);
   const [collabActionError, setCollabActionError] = useState<string | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncState>('idle');
+  const [projectSyncMap, setProjectSyncMap] = useState<Record<string, ProjectSyncBadge>>({});
 
   useEffect(() => {
     setExternalImportOpen(pendingExternalImport !== null);
@@ -337,6 +353,11 @@ export default function App() {
   const videoAbortRef = useRef<AbortController | null>(null);
   const engineRef = useRef<GuratEngine | null>(engine);
   engineRef.current = engine;
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
+  const cloudProjectsRef = useRef<CloudProjectSummary[]>([]);
+  const cloudSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cloudSyncInFlightRef = useRef<Promise<void> | null>(null);
   const collabClientRef = useRef<CollabClient | null>(null);
   const collabVoiceRef = useRef<CollabVoiceManager | null>(null);
   const autoJoinedUrlRef = useRef(false);
@@ -344,6 +365,10 @@ export default function App() {
 
   useEffect(() => {
     return () => {
+      if (cloudSyncTimerRef.current !== null) {
+        clearTimeout(cloudSyncTimerRef.current);
+        cloudSyncTimerRef.current = null;
+      }
       videoAbortRef.current?.abort();
       videoAbortRef.current = null;
       collabVoiceRef.current?.dispose();
@@ -850,46 +875,227 @@ export default function App() {
     };
   }, [setAuthProviders, setCurrentUser]);
 
-  const refreshProjects = useCallback(async (store?: ProjectStore | null) => {
-    const activeStore = store ?? projectStoreRef.current;
-    if (!activeStore || !storageAvailableRef.current) return [];
-    try {
-      const list = await activeStore.listProjects();
-      setProjects(list);
-      if (typeof activeStore.listAllPrivateWorkspaces === 'function') {
-        try {
-          const workspaces = await activeStore.listAllPrivateWorkspaces();
-          const counts: Record<string, number> = {};
-          const searchIndex: Record<string, string> = {};
-          for (const ws of workspaces) {
-            const openCount = (ws.revisions ?? []).filter((r) => r.status !== 'done').length;
-            if (openCount > 0) counts[ws.projectId] = openCount;
-            const tokens: string[] = [];
-            if (ws.clientName) tokens.push(ws.clientName);
-            if (ws.projectTags?.length) tokens.push(ws.projectTags.join(' '));
-            for (const rev of ws.revisions ?? []) {
-              tokens.push(rev.title);
-              if (rev.client) tokens.push(rev.client);
-              if (rev.tags?.length) tokens.push(rev.tags.join(' '));
+  const applyGalleryMerge = useCallback(
+    (localList: ProjectSummary[], cloudList?: CloudProjectSummary[]) => {
+      const merged = mergeLocalAndCloudProjects(
+        localList,
+        cloudList ?? cloudProjectsRef.current,
+        currentUserRef.current !== null,
+      );
+      setProjects(merged.projects);
+      setProjectSyncMap(merged.syncMap);
+      return merged;
+    },
+    [],
+  );
+
+  const refreshProjects = useCallback(
+    async (store?: ProjectStore | null) => {
+      const activeStore = store ?? projectStoreRef.current;
+      if (!activeStore || !storageAvailableRef.current) return [];
+      try {
+        const list = await activeStore.listProjects();
+        applyGalleryMerge(list);
+        if (typeof activeStore.listAllPrivateWorkspaces === 'function') {
+          try {
+            const workspaces = await activeStore.listAllPrivateWorkspaces();
+            const counts: Record<string, number> = {};
+            const searchIndex: Record<string, string> = {};
+            for (const ws of workspaces) {
+              const openCount = (ws.revisions ?? []).filter((r) => r.status !== 'done').length;
+              if (openCount > 0) counts[ws.projectId] = openCount;
+              const tokens: string[] = [];
+              if (ws.clientName) tokens.push(ws.clientName);
+              if (ws.projectTags?.length) tokens.push(ws.projectTags.join(' '));
+              for (const rev of ws.revisions ?? []) {
+                tokens.push(rev.title);
+                if (rev.client) tokens.push(rev.client);
+                if (rev.tags?.length) tokens.push(rev.tags.join(' '));
+              }
+              for (const card of ws.materialCards ?? []) {
+                tokens.push(card.name);
+              }
+              if (tokens.length > 0) {
+                searchIndex[ws.projectId] = tokens.join(' ');
+              }
             }
-            for (const card of ws.materialCards ?? []) {
-              tokens.push(card.name);
-            }
-            if (tokens.length > 0) {
-              searchIndex[ws.projectId] = tokens.join(' ');
-            }
+            setRevisionCountByProject(counts);
+            setSearchableTextByProject(searchIndex);
+          } catch {
+            // Non-fatal: gallery still lists local projects without private metadata.
           }
-          setRevisionCountByProject(counts);
-          setSearchableTextByProject(searchIndex);
+        }
+        return list;
+      } catch {
+        return [];
+      }
+    },
+    [applyGalleryMerge],
+  );
+
+  const pushSingleProjectToCloud = useCallback(
+    async (project: GuratProject, thumbnailDataUrl: string | null) => {
+      if (!currentUserRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setCloudSyncStatus('offline');
+        return;
+      }
+      const alreadyInCloud = cloudProjectsRef.current.some((c) => c.id === project.id);
+      if (!alreadyInCloud && isBlankDefaultSketch(project)) {
+        return;
+      }
+      try {
+        setCloudSyncStatus('syncing');
+        const saved = await saveCloudProject({
+          id: project.id,
+          name: project.name,
+          projectJson: serializeGuratProject(project),
+          thumbnailDataUrl,
+          clientUpdatedAt: project.updatedAt || Date.now(),
+        });
+        cloudProjectsRef.current = [
+          saved,
+          ...cloudProjectsRef.current.filter((c) => c.id !== saved.id),
+        ];
+        setProjectSyncMap((prev) => ({ ...prev, [saved.id]: 'synced' }));
+        setCloudSyncStatus('synced');
+      } catch {
+        setCloudSyncStatus(
+          typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error',
+        );
+      }
+    },
+    [],
+  );
+
+  const scheduleCloudUploadForActive = useCallback(
+    (activeEngine: GuratEngine) => {
+      if (!currentUserRef.current) return;
+      if (cloudSyncTimerRef.current !== null) {
+        clearTimeout(cloudSyncTimerRef.current);
+      }
+      cloudSyncTimerRef.current = setTimeout(() => {
+        cloudSyncTimerRef.current = null;
+        if (!currentUserRef.current || engineRef.current !== activeEngine) return;
+        void pushSingleProjectToCloud(
+          activeEngine.serializeProject(),
+          activeEngine.captureThumbnail(),
+        );
+      }, 2500);
+    },
+    [pushSingleProjectToCloud],
+  );
+
+  const syncAllCloudProjects = useCallback(
+    async (store?: ProjectStore | null, opts?: { notify?: boolean }) => {
+      const activeStore = store ?? projectStoreRef.current;
+      if (!currentUserRef.current) {
+        cloudProjectsRef.current = [];
+        setCloudSyncStatus('idle');
+        if (activeStore && storageAvailableRef.current) {
+          await refreshProjects(activeStore);
+        }
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setCloudSyncStatus('offline');
+        return;
+      }
+      if (cloudSyncInFlightRef.current) {
+        await cloudSyncInFlightRef.current;
+        return;
+      }
+
+      const run = (async () => {
+        setCloudSyncStatus('syncing');
+        try {
+          const remoteList = await listCloudProjects();
+          cloudProjectsRef.current = remoteList;
+          const localList =
+            activeStore && storageAvailableRef.current ? await activeStore.listProjects() : [];
+          const merged = applyGalleryMerge(localList, remoteList);
+
+          if (activeStore && storageAvailableRef.current && merged.localToPushIds.length > 0) {
+            const localSummaryMap = new Map(localList.map((p) => [p.id, p]));
+            for (const projectId of merged.localToPushIds.slice(0, 15)) {
+              if (!currentUserRef.current) break;
+              try {
+                const localProject = await activeStore.loadProject(projectId);
+                if (!localProject) continue;
+                const alreadyInCloud = cloudProjectsRef.current.some((c) => c.id === projectId);
+                if (!alreadyInCloud && isBlankDefaultSketch(localProject)) continue;
+                const thumb = localSummaryMap.get(projectId)?.thumbnailDataUrl ?? null;
+                const saved = await saveCloudProject({
+                  id: localProject.id,
+                  name: localProject.name,
+                  projectJson: serializeGuratProject(localProject),
+                  thumbnailDataUrl: thumb,
+                  clientUpdatedAt: localProject.updatedAt || Date.now(),
+                });
+                cloudProjectsRef.current = [
+                  saved,
+                  ...cloudProjectsRef.current.filter((c) => c.id !== saved.id),
+                ];
+              } catch {
+                // Keep local sketch intact and continue syncing remaining projects.
+              }
+            }
+            applyGalleryMerge(localList, cloudProjectsRef.current);
+          }
+
+          setCloudSyncStatus('synced');
+          if (opts?.notify) {
+            useGuratStore.getState().showToast('Cloud projects synced');
+          }
         } catch {
-          // Non-fatal: gallery still lists local projects without private metadata.
+          setCloudSyncStatus(
+            typeof navigator !== 'undefined' && navigator.onLine === false ? 'offline' : 'error',
+          );
+        }
+      })();
+
+      cloudSyncInFlightRef.current = run;
+      try {
+        await run;
+      } finally {
+        if (cloudSyncInFlightRef.current === run) {
+          cloudSyncInFlightRef.current = null;
         }
       }
-      return list;
-    } catch {
-      return [];
+    },
+    [applyGalleryMerge, refreshProjects],
+  );
+
+  // Automatically sync private cloud projects on sign-in / sign-out and when reconnecting online.
+  useEffect(() => {
+    if (!engine) return;
+    if (currentUser) {
+      void syncAllCloudProjects();
+    } else {
+      cloudProjectsRef.current = [];
+      setCloudSyncStatus('idle');
+      void refreshProjects();
     }
-  }, []);
+  }, [currentUser, engine, refreshProjects, syncAllCloudProjects]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      if (currentUserRef.current) {
+        void syncAllCloudProjects();
+      }
+    };
+    const onOffline = () => {
+      if (currentUserRef.current) {
+        setCloudSyncStatus('offline');
+      }
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [syncAllCloudProjects]);
 
   const scheduleEngineAutoSave = useCallback(
     (store: ProjectStore, activeEngine: GuratEngine, isCancelled?: () => boolean) => {
@@ -904,13 +1110,14 @@ export default function App() {
           if (result.ok) {
             setSaveStatus('Saved');
             void refreshProjects(store);
+            scheduleCloudUploadForActive(activeEngine);
           } else {
             setSaveStatus('Save failed');
           }
         },
       );
     },
-    [refreshProjects],
+    [refreshProjects, scheduleCloudUploadForActive],
   );
 
   const flushAutoSaveNow = useCallback(async (store?: ProjectStore | null): Promise<boolean> => {
@@ -1079,7 +1286,10 @@ export default function App() {
     setGalleryOpen(true);
     await flushAutoSaveNow();
     await refreshProjects();
-  }, [flushAutoSaveNow, refreshProjects]);
+    if (currentUserRef.current) {
+      void syncAllCloudProjects();
+    }
+  }, [flushAutoSaveNow, refreshProjects, syncAllCloudProjects]);
 
   const handleNewSketch = useCallback(async () => {
     if (!engine) return;
@@ -1160,7 +1370,46 @@ export default function App() {
         return;
       }
       try {
-        const loaded = await store.loadProject(id);
+        const localSummaries = await store.listProjects();
+        const localSummary = localSummaries.find((p) => p.id === id) ?? null;
+        const cloudSummary = cloudProjectsRef.current.find((c) => c.id === id) ?? null;
+        const shouldPullCloud =
+          currentUserRef.current !== null &&
+          cloudSummary !== null &&
+          (!localSummary || cloudSummary.updatedAt > localSummary.updatedAt + 2000);
+
+        let loaded = null;
+        if (shouldPullCloud) {
+          try {
+            const downloaded = await fetchCloudProject(id);
+            const parsed = deserializeGuratProject(downloaded.projectJson);
+            if (!parsed.ok) {
+              setImportError(`Could not open cloud project: ${parsed.error}`);
+              return;
+            }
+            loaded = parsed.project;
+            engine.hydrateProject(loaded);
+            const thumb = engine.captureThumbnail();
+            await store.saveProject(loaded, thumb);
+            await refreshProjects(store);
+            setSaveStatus('Saved');
+            setImportError(null);
+            setGalleryOpen(false);
+            return;
+          } catch (cloudErr) {
+            if (!localSummary) {
+              setImportError(
+                cloudErr instanceof Error
+                  ? `Could not download cloud project: ${cloudErr.message}`
+                  : 'Could not download cloud project. Check your internet connection.',
+              );
+              return;
+            }
+            // Offline fallback: open existing local copy safely.
+          }
+        }
+
+        loaded = await store.loadProject(id);
         if (!loaded) {
           setImportError('Could not open this project because its saved data is corrupted or missing.');
           return;
@@ -1192,11 +1441,14 @@ export default function App() {
         engine.setProjectMeta(id, name);
         if (store && storageAvailableRef.current) {
           try {
-            await store.saveProject(engine.serializeProject(), engine.captureThumbnail());
+            const serialized = engine.serializeProject();
+            const thumb = engine.captureThumbnail();
+            await store.saveProject(serialized, thumb);
             if (saveGenRef.current === gen) {
               setSaveStatus('Saved');
             }
             await refreshProjects(store);
+            void pushSingleProjectToCloud(serialized, thumb);
           } catch {
             if (hadPending) {
               scheduleEngineAutoSave(store, engine);
@@ -1214,13 +1466,15 @@ export default function App() {
           setImportError('Could not rename project because its saved data could not be loaded.');
           return;
         }
-        await store.saveProject({ ...existing, name, updatedAt: Date.now() });
+        const renamed = { ...existing, name, updatedAt: Date.now() };
+        await store.saveProject(renamed);
         await refreshProjects(store);
+        void pushSingleProjectToCloud(renamed, null);
       } catch (err) {
         setImportError(err instanceof Error ? err.message : 'Failed to rename project.');
       }
     },
-    [engine, refreshProjects, scheduleEngineAutoSave],
+    [engine, pushSingleProjectToCloud, refreshProjects, scheduleEngineAutoSave],
   );
 
   const handleDuplicateProject = useCallback(
@@ -1242,12 +1496,15 @@ export default function App() {
           setImportError('Could not duplicate project because its saved data could not be loaded.');
           return;
         }
-        await refreshProjects(store);
+        const refreshed = await refreshProjects(store);
+        const copiedThumb =
+          refreshed.find((summary) => summary.id === copy.id)?.thumbnailDataUrl ?? null;
+        void pushSingleProjectToCloud(copy, copiedThumb);
       } catch (err) {
         setImportError(err instanceof Error ? err.message : 'Failed to duplicate project.');
       }
     },
-    [engine, flushAutoSaveNow, refreshProjects],
+    [engine, flushAutoSaveNow, pushSingleProjectToCloud, refreshProjects],
   );
 
   const handleTraceImageFromGallery = useCallback(() => {
@@ -1322,6 +1579,13 @@ export default function App() {
         }
         setImportError(err instanceof Error ? err.message : 'Failed to delete project.');
         return;
+      }
+
+      if (currentUserRef.current && cloudProjectsRef.current.some((c) => c.id === id)) {
+        cloudProjectsRef.current = cloudProjectsRef.current.filter((c) => c.id !== id);
+        void deleteCloudProject(id).catch(() => {
+          // Local deletion succeeded; cloud cleanup can retry later.
+        });
       }
 
       if (deletingActive) {
@@ -1412,6 +1676,7 @@ export default function App() {
           }
           await refreshProjects(store);
           setSaveStatus('Saved');
+          void pushSingleProjectToCloud(imported, thumb ?? null);
         } catch {
           setSaveStatus('Save failed');
         }
@@ -2807,6 +3072,16 @@ export default function App() {
             importError={importError}
             revisionCountByProject={revisionCountByProject}
             searchableTextByProject={searchableTextByProject}
+            cloudSyncEnabled={currentUser !== null}
+            cloudSyncStatus={cloudSyncStatus}
+            projectSyncMap={projectSyncMap}
+            onSyncNow={() => {
+              void syncAllCloudProjects(undefined, { notify: true });
+            }}
+            onOpenAccount={() => {
+              setGalleryOpen(false);
+              openAuthModal('login');
+            }}
             onClose={() => setGalleryOpen(false)}
             onNewSketch={() => {
               void handleNewSketch();

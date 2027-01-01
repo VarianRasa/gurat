@@ -2,12 +2,17 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ClipboardCheck,
+  Cloud,
+  CloudCheck,
+  CloudOff,
   Copy,
   FileUp,
   FolderOpen,
+  HardDrive,
   ImagePlus,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Shapes,
   Sparkles,
@@ -18,6 +23,7 @@ import {
   STARTER_TEMPLATES,
   type StarterTemplateId,
 } from '../../engine/core/StarterTemplates';
+import type { CloudSyncState, ProjectSyncBadge } from '../../services/cloudProjectsApi';
 import type { ProjectSummary } from '../../storage/ProjectStore';
 
 export interface ProjectGalleryModalProps {
@@ -27,6 +33,11 @@ export interface ProjectGalleryModalProps {
   importError?: string | null;
   revisionCountByProject?: Record<string, number>;
   searchableTextByProject?: Record<string, string>;
+  cloudSyncEnabled?: boolean;
+  cloudSyncStatus?: CloudSyncState;
+  projectSyncMap?: Record<string, ProjectSyncBadge>;
+  onSyncNow?(): void;
+  onOpenAccount?(): void;
   onClose(): void;
   onNewSketch(): void;
   onTraceImage?(): void;
@@ -67,6 +78,11 @@ export function ProjectGalleryModal({
   importError,
   revisionCountByProject,
   searchableTextByProject,
+  cloudSyncEnabled = false,
+  cloudSyncStatus = 'idle',
+  projectSyncMap,
+  onSyncNow,
+  onOpenAccount,
   onClose,
   onNewSketch,
   onTraceImage,
@@ -154,12 +170,75 @@ export function ProjectGalleryModal({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--studio-divider)] px-5 py-4">
           <div className="min-w-0">
             <h2 className="text-[16px] font-semibold tracking-tight">Projects</h2>
-            <p className="text-[11.5px] text-[var(--studio-fg-muted)]">
-              {projects.length} {projects.length === 1 ? 'local sketch' : 'local sketches'} · Saved on this device
+            <p className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--studio-fg-muted)]">
+              <span>
+                {projects.length}{' '}
+                {cloudSyncEnabled
+                  ? projects.length === 1
+                    ? 'sketch'
+                    : 'sketches'
+                  : projects.length === 1
+                    ? 'local sketch'
+                    : 'local sketches'}
+              </span>
+              <span aria-hidden="true">·</span>
+              {cloudSyncEnabled ? (
+                <span className="inline-flex items-center gap-1">
+                  {cloudSyncStatus === 'syncing' ? (
+                    <>
+                      <RefreshCw className="h-3 w-3 animate-spin" strokeWidth={2} />
+                      <span>Syncing cloud…</span>
+                    </>
+                  ) : cloudSyncStatus === 'offline' ? (
+                    <>
+                      <CloudOff className="h-3 w-3" strokeWidth={1.8} />
+                      <span>Offline · Saved on this device</span>
+                    </>
+                  ) : cloudSyncStatus === 'error' ? (
+                    <>
+                      <CloudOff className="h-3 w-3 text-[var(--studio-danger)]" strokeWidth={1.8} />
+                      <span>Saved locally · Cloud sync paused</span>
+                    </>
+                  ) : (
+                    <>
+                      <CloudCheck className="h-3 w-3" strokeWidth={1.8} />
+                      <span>Local-first + Cloud Sync</span>
+                    </>
+                  )}
+                </span>
+              ) : (
+                <span>Saved on this device</span>
+              )}
+              {!cloudSyncEnabled && onOpenAccount ? (
+                <button
+                  type="button"
+                  onClick={onOpenAccount}
+                  className="ml-1 inline-flex items-center gap-1 rounded-full border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--studio-fg)] transition-colors hover:border-[var(--studio-ring)]"
+                >
+                  <Cloud className="h-3 w-3" strokeWidth={1.8} />
+                  <span>Sign in to sync</span>
+                </button>
+              ) : null}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {cloudSyncEnabled && onSyncNow ? (
+              <button
+                type="button"
+                disabled={cloudSyncStatus === 'syncing'}
+                onClick={onSyncNow}
+                aria-label="Sync cloud projects"
+                className="studio-chip gap-1.5 px-3"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 shrink-0 ${cloudSyncStatus === 'syncing' ? 'animate-spin' : ''}`}
+                  strokeWidth={1.8}
+                />
+                <span>{cloudSyncStatus === 'syncing' ? 'Syncing…' : 'Sync'}</span>
+              </button>
+            ) : null}
+
             {onTraceImage ? (
               <button
                 type="button"
@@ -366,6 +445,43 @@ export function ProjectGalleryModal({
                       {isActive ? (
                         <span className="absolute left-2.5 top-2.5 rounded-full bg-[var(--studio-active-bg)] px-2.5 py-0.5 text-[10px] font-semibold tracking-wide text-[var(--studio-active-fg)] shadow-xs">
                           Active
+                        </span>
+                      ) : null}
+
+                      {cloudSyncEnabled && projectSyncMap?.[project.id] ? (
+                        <span
+                          title={
+                            projectSyncMap[project.id] === 'synced'
+                              ? 'Saved locally and backed up in your private cloud'
+                              : projectSyncMap[project.id] === 'cloud'
+                                ? 'Stored in your private cloud (click to download & open)'
+                                : projectSyncMap[project.id] === 'pending'
+                                  ? 'Saved on this device, waiting for cloud sync'
+                                  : 'Saved on this device'
+                          }
+                          className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-full border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)]/92 px-2 py-0.5 text-[10px] font-medium text-[var(--studio-fg-muted)] backdrop-blur-xs"
+                        >
+                          {projectSyncMap[project.id] === 'synced' ? (
+                            <>
+                              <CloudCheck className="h-3 w-3 text-emerald-600 dark:text-emerald-400" strokeWidth={2} />
+                              <span>Synced</span>
+                            </>
+                          ) : projectSyncMap[project.id] === 'cloud' ? (
+                            <>
+                              <Cloud className="h-3 w-3 text-[var(--studio-accent)]" strokeWidth={2} />
+                              <span>Cloud</span>
+                            </>
+                          ) : projectSyncMap[project.id] === 'pending' ? (
+                            <>
+                              <RefreshCw className="h-3 w-3" strokeWidth={2} />
+                              <span>Local</span>
+                            </>
+                          ) : (
+                            <>
+                              <HardDrive className="h-3 w-3" strokeWidth={2} />
+                              <span>Local</span>
+                            </>
+                          )}
                         </span>
                       ) : null}
                     </button>
