@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { brushRegistry } from '../../engine/brushes/BrushRegistry';
-import type { CustomBrushDefinition } from '../../engine/core/types';
+import type { CustomBrushDefinition, GuratProject } from '../../engine/core/types';
 import { serializeBrushFile } from '../../storage/BrushSerializer';
 import {
   buildPublicArtworkProjection,
@@ -27,11 +27,135 @@ import {
 } from '../../services/communityApi';
 import { useGuratStore } from '../store/useGuratStore';
 
-export interface PublishCommunityModalProps {
-  onPublished?: (kind: 'artwork' | 'brush') => void;
+export interface PublishableProjectOption {
+  id: string;
+  name: string;
+  updatedAt: number;
+  thumbnailDataUrl: string | null;
+  source?: 'local' | 'cloud';
 }
 
-export function PublishCommunityModal({ onPublished }: PublishCommunityModalProps) {
+export interface LoadedPublishProject {
+  project: GuratProject;
+  thumbnailDataUrl: string | null;
+}
+
+export interface PublishCommunityModalProps {
+  onPublished?: (kind: 'artwork' | 'brush') => void;
+  projects?: PublishableProjectOption[];
+  loadProjectForPublish?: (projectId: string) => Promise<LoadedPublishProject | null>;
+}
+
+const CURRENT_CANVAS_ID = '__current__';
+
+function isImageDataUrl(value: string | null | undefined): value is string {
+  return typeof value === 'string' && /^data:image\/(png|jpeg|jpg|webp);base64,/i.test(value.trim());
+}
+
+async function resolveImageUrlToDataUrl(url: string): Promise<string | null> {
+  if (isImageDataUrl(url)) return url;
+  try {
+    const resp = await fetch(url, { credentials: 'include' });
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    if (!blob.type.startsWith('image/')) return null;
+    return await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : null;
+        resolve(isImageDataUrl(result) ? result : null);
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fallback 2D projected PNG thumbnail synthesized directly from saved 3D stroke points
+ * when a saved project does not yet have a cached thumbnail image.
+ */
+function renderProjectFallbackThumbnail(project: GuratProject, isDark: boolean): string | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 480;
+  canvas.height = 360;
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = canvas.getContext('2d');
+  } catch {
+    return null;
+  }
+  if (!ctx) return null;
+
+  ctx.fillStyle = project.environment?.backgroundColor || (isDark ? '#181b22' : '#f4f5f7');
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const strokes = project.strokes ?? [];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const stroke of strokes) {
+    for (const pt of stroke.points) {
+      const px = pt.position[0];
+      const py = pt.position[1];
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+  }
+
+  if (Number.isFinite(minX) && Number.isFinite(maxX)) {
+    const spanX = Math.max(0.1, maxX - minX);
+    const spanY = Math.max(0.1, maxY - minY);
+    const pad = 36;
+    const scale = Math.min((canvas.width - pad * 2) / spanX, (canvas.height - pad * 2) / spanY);
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const stroke of strokes) {
+      if (stroke.points.length === 0) continue;
+      ctx.strokeStyle = stroke.material?.color || (isDark ? '#f4f5f7' : '#14161a');
+      ctx.globalAlpha = Math.max(0.15, Math.min(1, stroke.material?.opacity ?? 1));
+      ctx.lineWidth = Math.max(1.5, Math.min(12, (stroke.size ?? 0.05) * scale * 0.9));
+      ctx.beginPath();
+      for (let i = 0; i < stroke.points.length; i++) {
+        const pt = stroke.points[i];
+        const x = canvas.width * 0.5 + (pt.position[0] - cx) * scale;
+        const y = canvas.height * 0.5 - (pt.position[1] - cy) * scale;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      if (stroke.points.length === 1) {
+        const pt = stroke.points[0];
+        const x = canvas.width * 0.5 + (pt.position[0] - cx) * scale;
+        const y = canvas.height * 0.5 - (pt.position[1] - cy) * scale;
+        ctx.lineTo(x + 0.5, y + 0.5);
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  try {
+    const dataUrl = canvas.toDataURL('image/png');
+    return isImageDataUrl(dataUrl) ? dataUrl : null;
+  } catch {
+    return null;
+  }
+}
+
+export function PublishCommunityModal({
+  onPublished,
+  projects,
+  loadProjectForPublish,
+}: PublishCommunityModalProps) {
   const open = useGuratStore((s) => s.publishModalOpen);
   const initialKind = useGuratStore((s) => s.publishInitialKind);
   const initialBrushId = useGuratStore((s) => s.publishInitialBrushId);
@@ -51,6 +175,9 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
   const [tagsText, setTagsText] = useState('');
   const [accessLevel, setAccessLevel] = useState<AccessLevel>('free');
   const [selectedBrushId, setSelectedBrushId] = useState<string>('');
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(CURRENT_CANVAS_ID);
+  const [loadedOtherProject, setLoadedOtherProject] = useState<LoadedPublishProject | null>(null);
+  const [loadingProject, setLoadingProject] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [artworkThumb, setArtworkThumb] = useState<string | null>(null);
@@ -59,6 +186,32 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
   const [includeHiddenLayers, setIncludeHiddenLayers] = useState(false);
 
   const idPrefix = useId();
+
+  const currentProjectId = snapshot.projectId || CURRENT_CANVAS_ID;
+
+  // Build ordered project list with Current Canvas first, followed by all other saved projects.
+  const projectOptions = useMemo<PublishableProjectOption[]>(() => {
+    const currentOpt: PublishableProjectOption = {
+      id: CURRENT_CANVAS_ID,
+      name: snapshot.projectName || 'Untitled Sketch',
+      updatedAt: Date.now(),
+      thumbnailDataUrl: artworkThumb,
+      source: 'local',
+    };
+    if (!projects || projects.length === 0) {
+      return [currentOpt];
+    }
+    const others = projects
+      .filter((p) => p.id !== currentProjectId)
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+    return [currentOpt, ...others];
+  }, [projects, currentProjectId, snapshot.projectName, artworkThumb]);
+
+  const isPublishingCurrent = selectedProjectId === CURRENT_CANVAS_ID;
+  const selectedProjectOption = useMemo(
+    () => projectOptions.find((p) => p.id === selectedProjectId) ?? projectOptions[0],
+    [projectOptions, selectedProjectId],
+  );
 
   const { userBrushes, hasOnlyLockedBrushes } = useMemo<{
     userBrushes: CustomBrushDefinition[];
@@ -84,10 +237,61 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
     [userBrushes, selectedBrushId],
   );
 
+  // Load saved project data whenever user picks another canvas project in the dropdown
+  useEffect(() => {
+    if (!open || kind !== 'artwork') return;
+    if (selectedProjectId === CURRENT_CANVAS_ID) {
+      setLoadedOtherProject(null);
+      setLoadingProject(false);
+      return;
+    }
+    if (!loadProjectForPublish) {
+      setLoadedOtherProject(null);
+      setLoadingProject(false);
+      return;
+    }
+    let cancelled = false;
+    setLoadingProject(true);
+    setError(null);
+    setLoadedOtherProject(null);
+
+    void loadProjectForPublish(selectedProjectId)
+      .then((res) => {
+        if (cancelled) return;
+        setLoadingProject(false);
+        if (!res) {
+          setError('Could not load the selected project. Try opening it first or select another project.');
+          setLoadedOtherProject(null);
+          return;
+        }
+        setLoadedOtherProject(res);
+        setTitle(res.project.name || 'Untitled Sketch');
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setLoadingProject(false);
+        setError(
+          err instanceof Error ? err.message : 'Could not load the selected project.',
+        );
+        setLoadedOtherProject(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, kind, selectedProjectId, loadProjectForPublish]);
+
   const projectionSummary = useMemo<PublicProjectionSummary | null>(() => {
-    if (!open || !engine || kind !== 'artwork') return null;
+    if (!open || kind !== 'artwork') return null;
     try {
-      const raw = engine.getExportableProject({ stripLockedBrushes: false });
+      let raw: GuratProject | null = null;
+      if (isPublishingCurrent) {
+        if (!engine) return null;
+        raw = engine.getExportableProject({ stripLockedBrushes: false });
+      } else {
+        raw = loadedOtherProject?.project ?? null;
+      }
+      if (!raw) return null;
       return buildPublicArtworkProjection(raw, {
         stripLockedBrushes: accessLevel === 'free',
         includeReferenceGuides: includeRefGuides,
@@ -102,6 +306,8 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
     open,
     engine,
     kind,
+    isPublishingCurrent,
+    loadedOtherProject,
     accessLevel,
     includeRefGuides,
     includeAudioTracks,
@@ -116,6 +322,9 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
     if (!open) {
       setSubmitting(false);
       setError(null);
+      setSelectedProjectId(CURRENT_CANVAS_ID);
+      setLoadedOtherProject(null);
+      setLoadingProject(false);
       return;
     }
     setKind(initialKind);
@@ -123,6 +332,8 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
     setError(null);
     setDescription('');
     setTagsText('');
+    setSelectedProjectId(CURRENT_CANVAS_ID);
+    setLoadedOtherProject(null);
 
     if (initialKind === 'brush') {
       const nextBrush =
@@ -166,16 +377,39 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
 
   if (!open) return null;
 
+  const activePreviewThumb = isPublishingCurrent
+    ? artworkThumb
+    : (loadedOtherProject?.thumbnailDataUrl ?? selectedProjectOption?.thumbnailDataUrl ?? null);
+  const activeProjectName = isPublishingCurrent
+    ? snapshot.projectName || 'Untitled Sketch'
+    : (loadedOtherProject?.project.name ?? selectedProjectOption?.name ?? 'Untitled Sketch');
+  const activeStrokeCount = isPublishingCurrent
+    ? snapshot.strokeCount
+    : (loadedOtherProject?.project.strokes.length ?? null);
+
   const handleSelectKind = (next: 'artwork' | 'brush') => {
     setKind(next);
     setError(null);
     if (next === 'artwork') {
-      setTitle(snapshot.projectName || 'Untitled Sketch');
+      setTitle(activeProjectName);
     } else {
       const active = selectedBrush ?? userBrushes[0] ?? null;
       setSelectedBrushId(active?.id ?? '');
       setTitle(active?.name ?? '');
       setDescription(active?.description ?? '');
+    }
+  };
+
+  const handleProjectChange = (nextProjectId: string) => {
+    setSelectedProjectId(nextProjectId);
+    setError(null);
+    if (nextProjectId === CURRENT_CANVAS_ID) {
+      setTitle(snapshot.projectName || 'Untitled Sketch');
+    } else {
+      const match = projectOptions.find((p) => p.id === nextProjectId);
+      if (match) {
+        setTitle(match.name);
+      }
     }
   };
 
@@ -206,13 +440,38 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
     setSubmitting(true);
     try {
       if (kind === 'artwork') {
-        if (!engine) {
-          throw new Error('3D Studio engine is not ready yet.');
+        let rawProject: GuratProject;
+        let thumbnailDataUrl: string | null = null;
+
+        if (isPublishingCurrent) {
+          if (!engine) {
+            throw new Error('3D Studio engine is not ready yet.');
+          }
+          rawProject = engine.getExportableProject({
+            stripLockedBrushes: accessLevel === 'free',
+          });
+          thumbnailDataUrl =
+            artworkThumb ??
+            (typeof engine.captureThumbnail === 'function' ? engine.captureThumbnail() : null);
+        } else {
+          let loaded = loadedOtherProject;
+          if (!loaded && loadProjectForPublish) {
+            loaded = await loadProjectForPublish(selectedProjectId);
+          }
+          if (!loaded) {
+            throw new Error('Selected project could not be loaded for publishing.');
+          }
+          rawProject = loaded.project;
+          const candidateThumb =
+            loaded.thumbnailDataUrl ?? selectedProjectOption?.thumbnailDataUrl ?? null;
+          if (candidateThumb) {
+            thumbnailDataUrl = await resolveImageUrlToDataUrl(candidateThumb);
+          }
+          if (!thumbnailDataUrl) {
+            thumbnailDataUrl = renderProjectFallbackThumbnail(rawProject, theme === 'dark');
+          }
         }
 
-        const rawProject = engine.getExportableProject({
-          stripLockedBrushes: accessLevel === 'free',
-        });
         const projection = buildPublicArtworkProjection(rawProject, {
           stripLockedBrushes: accessLevel === 'free',
           includeReferenceGuides: includeRefGuides,
@@ -226,13 +485,10 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
           );
         }
         const projectJson = projection.serializedJson;
-        const thumbnailDataUrl =
-          artworkThumb ??
-          (typeof engine.captureThumbnail === 'function' ? engine.captureThumbnail() : null);
 
         if (!thumbnailDataUrl) {
           throw new Error(
-            'Could not capture a PNG thumbnail from the 3D canvas. Try drawing something first.',
+            'Could not capture a PNG thumbnail for this project. Open it in Studio and save once before publishing.',
           );
         }
 
@@ -327,7 +583,7 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
               Publish to Community
             </h2>
             <p className="mt-0.5 text-[12px] text-[var(--studio-fg-muted)]">
-              Share your 3D artwork or custom brush with other Gurat artists.
+              Share any saved 3D canvas project or custom brush with other Gurat artists.
             </p>
           </div>
           <button
@@ -336,14 +592,14 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
             aria-label="Close publish dialog"
             className="studio-btn shrink-0"
           >
-            <X className="h-4 w-4" strokeWidth={1.85} />
+            <X className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
           </button>
         </div>
 
         {!currentUser ? (
           <div className="flex flex-col items-center gap-4 px-6 py-10 text-center">
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] text-[var(--studio-fg)]">
-              <UploadCloud className="h-5 w-5" strokeWidth={1.75} />
+              <UploadCloud className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
             </div>
             <div className="max-w-sm">
               <h3 className="text-[15px] font-semibold text-[var(--studio-fg)]">
@@ -358,7 +614,7 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
               onClick={() => openAuthModal('login')}
               className="studio-chip studio-chip-active min-h-10 gap-2 px-5 font-semibold"
             >
-              <LogIn className="h-4 w-4" strokeWidth={1.8} />
+              <LogIn className="h-4 w-4" strokeWidth={1.8} aria-hidden="true" />
               <span>Sign In to Publish</span>
             </button>
           </div>
@@ -379,8 +635,8 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
                   kind === 'artwork' ? 'studio-chip-active' : 'bg-transparent'
                 }`}
               >
-                <Box className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
-                <span>Current 3D Artwork</span>
+                <Box className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+                <span>3D Artwork</span>
               </button>
               <button
                 type="button"
@@ -391,7 +647,7 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
                   kind === 'brush' ? 'studio-chip-active' : 'bg-transparent'
                 }`}
               >
-                <Brush className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+                <Brush className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} aria-hidden="true" />
                 <span>Custom Brush</span>
               </button>
             </div>
@@ -401,87 +657,137 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
                 role="alert"
                 className="flex items-start gap-2.5 rounded-2xl border border-[var(--studio-danger)]/35 bg-[var(--studio-danger-bg)] px-3.5 py-2.5 text-[12px] leading-snug text-[var(--studio-danger)]"
               >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
                 <span>{error}</span>
               </div>
             ) : null}
 
-            {/* Preview */}
+            {/* Preview & Project Picker */}
             {kind === 'artwork' ? (
-              <div className="flex items-center gap-3 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3">
-                <div className="aspect-[4/3] w-28 shrink-0 overflow-hidden rounded-xl border border-[var(--studio-border)] bg-[var(--studio-canvas)]">
-                  {artworkThumb ? (
-                    <img
-                      src={artworkThumb}
-                      alt="Artwork preview"
-                      className={`h-full w-full object-cover ${
-                        accessLevel === 'subscribers' ? 'blur-[2px]' : ''
-                      }`}
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-[var(--studio-fg-muted)]">
-                      <Box className="h-5 w-5" strokeWidth={1.6} />
-                    </div>
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[13px] font-medium text-[var(--studio-fg)]">
-                    {snapshot.projectName}
-                  </p>
-                  <p className="mt-0.5 text-[11.5px] tabular-nums text-[var(--studio-fg-muted)]">
-                    {snapshot.strokeCount} stroke{snapshot.strokeCount === 1 ? '' : 's'} ready to export as .gurat
-                    {projectionSummary
-                      ? ` (${(projectionSummary.byteLength / 1024).toFixed(1)} KB / 10 MB)`
-                      : ''}
-                  </p>
-                  {projectionSummary ? (
-                    <div className="mt-1.5 flex flex-col gap-1 text-[10.5px] text-[var(--studio-fg-muted)]">
-                      <span>Private revision notes, briefs, and material cards are never published.</span>
-                      <div className="flex flex-wrap gap-2 pt-0.5">
-                        <label className="inline-flex cursor-pointer items-center gap-1">
-                          <input
-                            type="checkbox"
-                            checked={includeRefGuides}
-                            onChange={(e) => setIncludeRefGuides(e.target.checked)}
-                          />
-                          <span>Include 3D ref photos</span>
-                        </label>
-                        <label className="inline-flex cursor-pointer items-center gap-1">
-                          <input
-                            type="checkbox"
-                            checked={includeAudioTracks}
-                            onChange={(e) => setIncludeAudioTracks(e.target.checked)}
-                          />
-                          <span>Include audio</span>
-                        </label>
-                        <label className="inline-flex cursor-pointer items-center gap-1">
-                          <input
-                            type="checkbox"
-                            checked={includeHiddenLayers}
-                            onChange={(e) => setIncludeHiddenLayers(e.target.checked)}
-                          />
-                          <span>Include hidden layers</span>
-                        </label>
+              <div className="flex flex-col gap-3">
+                {projectOptions.length > 1 ? (
+                  <div className="flex flex-col gap-1.5">
+                    <label
+                      htmlFor={`${idPrefix}-project-select`}
+                      className="text-[12px] font-medium text-[var(--studio-fg)]"
+                    >
+                      Choose Canvas Project
+                    </label>
+                    <select
+                      id={`${idPrefix}-project-select`}
+                      value={selectedProjectId}
+                      disabled={submitting}
+                      onChange={(e) => handleProjectChange(e.target.value)}
+                      className="min-h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 text-[13px] text-[var(--studio-fg)] focus:border-[var(--studio-accent)] focus:outline-none"
+                    >
+                      {projectOptions.map((proj) => (
+                        <option key={proj.id} value={proj.id}>
+                          {proj.id === CURRENT_CANVAS_ID
+                            ? `${proj.name} (Current Canvas)`
+                            : proj.source === 'cloud'
+                              ? `${proj.name} (Cloud)`
+                              : proj.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : null}
+
+                <div className="flex items-center gap-3 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3">
+                  <div className="aspect-[4/3] w-28 shrink-0 overflow-hidden rounded-xl border border-[var(--studio-border)] bg-[var(--studio-canvas)]">
+                    {activePreviewThumb ? (
+                      <img
+                        src={activePreviewThumb}
+                        alt="Artwork preview"
+                        className={`h-full w-full object-cover ${
+                          accessLevel === 'subscribers' ? 'blur-[2px]' : ''
+                        }`}
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-[var(--studio-fg-muted)]">
+                        {loadingProject ? (
+                          <Loader2 className="h-5 w-5 animate-spin" strokeWidth={1.8} aria-hidden="true" />
+                        ) : (
+                          <Box className="h-5 w-5" strokeWidth={1.6} aria-hidden="true" />
+                        )}
                       </div>
-                      {projectionSummary.warnings.length > 0 ? (
-                        <ul className="list-disc pl-4 text-[10px]">
-                          {projectionSummary.warnings.map((w, i) => (
-                            <li key={i}>{w}</li>
-                          ))}
-                        </ul>
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="truncate text-[13px] font-medium text-[var(--studio-fg)]">
+                        {activeProjectName}
+                      </p>
+                      {!isPublishingCurrent ? (
+                        <span className="inline-flex rounded-full border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-2 py-0.5 text-[10px] font-medium text-[var(--studio-fg-muted)]">
+                          Saved Project
+                        </span>
                       ) : null}
                     </div>
-                  ) : null}
-                  {accessLevel === 'subscribers' ? (
-                    <p className="mt-1 text-[11px] text-[var(--studio-fg-muted)]">
-                      A 96px blurred teaser preview will be stored publicly while the crisp image and .gurat stay gated.
-                    </p>
-                  ) : null}
+                    {loadingProject ? (
+                      <p className="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-[var(--studio-fg-muted)]">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={2} aria-hidden="true" />
+                        <span>Loading saved canvas project...</span>
+                      </p>
+                    ) : (
+                      <p className="mt-0.5 text-[11.5px] tabular-nums text-[var(--studio-fg-muted)]">
+                        {activeStrokeCount !== null
+                          ? `${activeStrokeCount} stroke${activeStrokeCount === 1 ? '' : 's'} ready to export as .gurat`
+                          : 'Ready to export as .gurat'}
+                        {projectionSummary
+                          ? ` (${(projectionSummary.byteLength / 1024).toFixed(1)} KB / 10 MB)`
+                          : ''}
+                      </p>
+                    )}
+                    {projectionSummary ? (
+                      <div className="mt-1.5 flex flex-col gap-1 text-[10.5px] text-[var(--studio-fg-muted)]">
+                        <span>Private revision notes, briefs, and material cards are never published.</span>
+                        <div className="flex flex-wrap gap-2 pt-0.5">
+                          <label className="inline-flex cursor-pointer items-center gap-1">
+                            <input
+                              type="checkbox"
+                              checked={includeRefGuides}
+                              onChange={(e) => setIncludeRefGuides(e.target.checked)}
+                            />
+                            <span>Include 3D ref photos</span>
+                          </label>
+                          <label className="inline-flex cursor-pointer items-center gap-1">
+                            <input
+                              type="checkbox"
+                              checked={includeAudioTracks}
+                              onChange={(e) => setIncludeAudioTracks(e.target.checked)}
+                            />
+                            <span>Include audio</span>
+                          </label>
+                          <label className="inline-flex cursor-pointer items-center gap-1">
+                            <input
+                              type="checkbox"
+                              checked={includeHiddenLayers}
+                              onChange={(e) => setIncludeHiddenLayers(e.target.checked)}
+                            />
+                            <span>Include hidden layers</span>
+                          </label>
+                        </div>
+                        {projectionSummary.warnings.length > 0 ? (
+                          <ul className="list-disc pl-4 text-[10px]">
+                            {projectionSummary.warnings.map((w, i) => (
+                              <li key={i}>{w}</li>
+                            ))}
+                          </ul>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    {accessLevel === 'subscribers' ? (
+                      <p className="mt-1 text-[11px] text-[var(--studio-fg-muted)]">
+                        A 96px blurred teaser preview will be stored publicly while the crisp image and .gurat stay gated.
+                      </p>
+                    ) : null}
+                  </div>
                 </div>
               </div>
             ) : userBrushes.length === 0 ? (
               <div className="flex flex-col items-center gap-3 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-4 py-6 text-center">
-                <Brush className="h-5 w-5 text-[var(--studio-fg-muted)]" strokeWidth={1.7} />
+                <Brush className="h-5 w-5 text-[var(--studio-fg-muted)]" strokeWidth={1.7} aria-hidden="true" />
                 <div>
                   <p className="text-[13px] font-medium text-[var(--studio-fg)]">
                     {hasOnlyLockedBrushes
@@ -541,7 +847,7 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
                         />
                       ) : (
                         <div className="flex h-full w-full items-center justify-center text-[var(--studio-fg-muted)]">
-                          <Brush className="h-5 w-5" strokeWidth={1.6} />
+                          <Brush className="h-5 w-5" strokeWidth={1.6} aria-hidden="true" />
                         </div>
                       )}
                     </div>
@@ -633,7 +939,7 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
                         accessLevel === 'free' ? 'studio-chip-active' : 'bg-transparent'
                       }`}
                     >
-                      <Globe className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+                      <Globe className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} aria-hidden="true" />
                       <span>Free (Public)</span>
                     </button>
                     <button
@@ -644,7 +950,7 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
                         accessLevel === 'subscribers' ? 'studio-chip-active' : 'bg-transparent'
                       }`}
                     >
-                      <Lock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+                      <Lock className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} aria-hidden="true" />
                       <span>Subscribers Only</span>
                     </button>
                   </div>
@@ -681,13 +987,13 @@ export function PublishCommunityModal({ onPublished }: PublishCommunityModalProp
                   </button>
                   <button
                     type="submit"
-                    disabled={submitting}
+                    disabled={submitting || (kind === 'artwork' && loadingProject)}
                     className="studio-chip studio-chip-active min-h-10 gap-2 px-5 font-semibold"
                   >
                     {submitting ? (
-                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
+                      <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} aria-hidden="true" />
                     ) : (
-                      <UploadCloud className="h-4 w-4" strokeWidth={1.85} />
+                      <UploadCloud className="h-4 w-4" strokeWidth={1.85} aria-hidden="true" />
                     )}
                     <span>
                       {submitting

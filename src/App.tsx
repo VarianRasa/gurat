@@ -1968,6 +1968,60 @@ export default function App() {
     [engine, flushAutoSaveNow],
   );
 
+  const handleLoadProjectForPublish = useCallback(
+    async (projectId: string) => {
+      const store = projectStoreRef.current;
+      const localSummaries =
+        store && storageAvailableRef.current ? await store.listProjects().catch(() => []) : [];
+      const localSummary = localSummaries.find((p) => p.id === projectId) ?? null;
+      const cloudSummary = cloudProjectsRef.current.find((c) => c.id === projectId) ?? null;
+      const shouldPreferCloud =
+        currentUserRef.current !== null &&
+        cloudSummary !== null &&
+        (!localSummary || cloudSummary.updatedAt > localSummary.updatedAt);
+
+      let project: GuratProject | null = null;
+      let thumbnailDataUrl: string | null =
+        localSummary?.thumbnailDataUrl ?? cloudSummary?.thumbnailUrl ?? null;
+
+      if (shouldPreferCloud) {
+        try {
+          const downloaded = await fetchCloudProject(projectId);
+          const parsed = deserializeGuratProject(downloaded.projectJson);
+          if (parsed.ok) {
+            project = parsed.project;
+            thumbnailDataUrl = cloudSummary?.thumbnailUrl ?? localSummary?.thumbnailDataUrl ?? null;
+          }
+        } catch {
+          // Fall back to local IndexedDB copy if cloud fetch fails
+        }
+      }
+
+      if (!project && store && storageAvailableRef.current) {
+        project = await store.loadProject(projectId);
+      }
+
+      if (!project && currentUserRef.current) {
+        const downloaded = await fetchCloudProject(projectId);
+        const parsed = deserializeGuratProject(downloaded.projectJson);
+        if (!parsed.ok) {
+          throw new Error(`Could not load cloud project: ${parsed.error}`);
+        }
+        project = parsed.project;
+        thumbnailDataUrl = cloudSummary?.thumbnailUrl ?? thumbnailDataUrl;
+      }
+
+      if (!project) return null;
+      return { project, thumbnailDataUrl };
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!publishModalOpen) return;
+    void refreshProjects();
+  }, [publishModalOpen, refreshProjects]);
+
   const handleCancelVideo = useCallback(() => {
     videoAbortRef.current?.abort();
   }, []);
@@ -3487,6 +3541,14 @@ export default function App() {
 
         {publishModalOpen ? (
           <PublishCommunityModal
+            projects={projects.map((p) => ({
+              id: p.id,
+              name: p.name,
+              updatedAt: p.updatedAt,
+              thumbnailDataUrl: p.thumbnailDataUrl,
+              source: projectSyncMap[p.id] === 'cloud' ? 'cloud' : 'local',
+            }))}
+            loadProjectForPublish={handleLoadProjectForPublish}
             onPublished={() => setCommunityRefreshSignal((v) => v + 1)}
           />
         ) : null}

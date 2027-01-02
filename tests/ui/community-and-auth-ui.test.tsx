@@ -6,7 +6,7 @@ import {
   type EngineSnapshot,
   type GuratEngine,
 } from '../../src/engine/core/GuratEngine';
-import { createDefaultProject, type CustomBrushDefinition } from '../../src/engine/core/types';
+import { createDefaultMaterial, createDefaultProject, type CustomBrushDefinition } from '../../src/engine/core/types';
 import { serializeBrushFile } from '../../src/storage/BrushSerializer';
 import * as communityApi from '../../src/services/communityApi';
 import { AuthModal } from '../../src/ui/components/AuthModal';
@@ -805,6 +805,101 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
     });
     expect(screen.queryByRole('option', { name: /locked creator brush/i })).toBeNull();
     expect(screen.getByText(/subscriber-only community brushes cannot be republished/i)).toBeTruthy();
+  });
+
+  it('PublishCommunityModal lets the user select and publish another saved canvas project without switching the open canvas', async () => {
+    const { engine } = createMockEngine();
+    const user = createMockUser();
+    const publishedPayloads: Array<Record<string, unknown>> = [];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/community/artworks' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body));
+        publishedPayloads.push(body);
+        return jsonResponse({ artwork: createMockArtwork({ title: body.title }) }, 201);
+      }
+      return jsonResponse({ error: 'Not found' }, 404);
+    }) as typeof fetch;
+
+    const otherBase = createDefaultProject('proj-other-2', 'Kyoto Temple 3D');
+    const otherProject = {
+      ...otherBase,
+      strokes: [
+        {
+          id: 'stroke-other-1',
+          groupId: otherBase.activeGroupId,
+          guideId: null,
+          brushId: 'technical-pen',
+          size: 0.05,
+          material: { ...createDefaultMaterial(), color: '#111111' },
+          points: [
+            { position: [0, 0, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number], pressure: 1, tilt: [0, 0] as [number, number], t: 0 },
+            { position: [1, 1, 0] as [number, number, number], normal: [0, 0, 1] as [number, number, number], pressure: 1, tilt: [0, 0] as [number, number], t: 1 },
+          ],
+        },
+      ],
+    };
+
+    const loadProjectForPublish = vi.fn(async (id: string) => {
+      if (id === 'proj-other-2') {
+        return {
+          project: otherProject,
+          thumbnailDataUrl: MOCK_BLUR_PNG,
+        };
+      }
+      return null;
+    });
+
+    useGuratStore.setState({
+      engine,
+      snapshot: engine.getSnapshot(),
+      currentUser: user,
+      publishModalOpen: true,
+      publishInitialKind: 'artwork',
+    });
+
+    render(
+      <PublishCommunityModal
+        projects={[
+          {
+            id: engine.getSnapshot().projectId,
+            name: engine.getSnapshot().projectName,
+            updatedAt: 1000,
+            thumbnailDataUrl: MOCK_BLUR_PNG,
+            source: 'local',
+          },
+          {
+            id: 'proj-other-2',
+            name: 'Kyoto Temple 3D',
+            updatedAt: 2000,
+            thumbnailDataUrl: MOCK_BLUR_PNG,
+            source: 'cloud',
+          },
+        ]}
+        loadProjectForPublish={loadProjectForPublish}
+      />,
+    );
+
+    const projectSelect = screen.getByLabelText(/choose canvas project/i) as HTMLSelectElement;
+    expect(projectSelect.options.length).toBe(2);
+
+    // Switch to another saved project without changing active engine canvas
+    fireEvent.change(projectSelect, { target: { value: 'proj-other-2' } });
+    await waitFor(() => {
+      expect(loadProjectForPublish).toHaveBeenCalledWith('proj-other-2');
+    });
+    expect(await screen.findByText(/1 stroke ready to export as \.gurat/i)).toBeTruthy();
+    expect((screen.getByLabelText(/artwork title/i) as HTMLInputElement).value).toBe('Kyoto Temple 3D');
+
+    fireEvent.click(screen.getByRole('button', { name: /^publish artwork$/i }));
+    await waitFor(() => {
+      expect(publishedPayloads.length).toBe(1);
+    });
+    expect(publishedPayloads[0].title).toBe('Kyoto Temple 3D');
+    expect(String(publishedPayloads[0].projectJson)).toContain('stroke-other-1');
+    // Engine canvas was never replaced
+    expect(engine.getSnapshot().projectId).not.toBe('proj-other-2');
   });
 
   it('TopBar integrates Community, Account, and App Menu Community Hub / Publish entries', () => {
