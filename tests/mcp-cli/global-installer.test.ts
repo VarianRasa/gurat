@@ -1,10 +1,10 @@
 // @vitest-environment node
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ALL_AGENT_IDS,
@@ -12,6 +12,7 @@ import {
   resolveAgentTargets,
   type AgentId,
 } from '../../packages/gurat-mcp/src/agentTargets.ts';
+import { isCliMain } from '../../packages/gurat-mcp/src/cli.ts';
 import {
   buildAgentMcpEntry,
   formatPrintConfigs,
@@ -20,6 +21,7 @@ import {
   mergeJsonMcpConfig,
   removeCodexTomlConfig,
   removeJsonMcpConfig,
+  resolveTargetFileMode,
   uninstallAgentConfigs,
 } from '../../packages/gurat-mcp/src/configMergers.ts';
 
@@ -247,6 +249,182 @@ describe('non-destructive JSON and TOML mergers', () => {
         cliScriptPath: CLI_DIST_PATH,
       }).ok,
     ).toBe(false);
+  });
+
+  it('aborts cleanly on dotted or inline-table mcp_servers.gurat without modifying disk or creating .bak', async () => {
+    const cases = [
+      {
+        name: 'top-level dotted key',
+        raw: 'mcp_servers.gurat.url = "https://old.example/api/mcp"\n',
+      },
+      {
+        name: 'inline table inside [mcp_servers]',
+        raw: '[mcp_servers]\ngurat = { url = "https://old.example/api/mcp" }\nother = { url = "https://other.example/mcp" }\n',
+      },
+      {
+        name: 'dotted key inside [mcp_servers]',
+        raw: '[mcp_servers]\ngurat.url = "https://old.example/api/mcp"\n',
+      },
+      {
+        name: 'top-level inline mcp_servers table',
+        raw: 'mcp_servers = { gurat = { url = "https://old.example/api/mcp" } }\n',
+      },
+      {
+        name: 'multiline top-level inline mcp_servers table',
+        raw: 'mcp_servers = {\n  gurat = { url = "https://old.example/api/mcp" }\n}\n',
+      },
+    ];
+
+    for (const tc of cases) {
+      const merged = mergeCodexTomlConfig(tc.raw, {
+        origin: 'https://gurat.pages.dev',
+        mode: 'http',
+        cliScriptPath: CLI_DIST_PATH,
+      });
+      expect(merged.ok, tc.name).toBe(false);
+      if (!merged.ok) {
+        expect(merged.error, tc.name).toMatch(/inline|dotted/i);
+      }
+
+      const removed = removeCodexTomlConfig(tc.raw);
+      expect(removed.ok, tc.name).toBe(false);
+
+      const homeDir = await makeTempDir('gurat-mcp-inline-');
+      const targets = resolveAgentTargets({ homeDir, platform: process.platform, env: {} });
+      await writeFixture(targets.codex.configPath, tc.raw);
+
+      const installRes = await installAgentConfigs({
+        agents: ['codex'],
+        homeDir,
+        platform: process.platform,
+        env: {},
+        origin: 'https://gurat.pages.dev',
+        mode: 'http',
+        cliScriptPath: CLI_DIST_PATH,
+      });
+      expect(installRes.ok, tc.name).toBe(false);
+      expect(await readFile(targets.codex.configPath, 'utf8'), tc.name).toBe(tc.raw);
+      expect(existsSync(`${targets.codex.configPath}.bak`), tc.name).toBe(false);
+    }
+
+    // Distinct prefix gurat_other must NOT trigger a collision.
+    const nonCollision = mergeCodexTomlConfig(
+      '[mcp_servers]\ngurat_other = { url = "https://other.example/mcp" }\n',
+      { origin: 'https://gurat.pages.dev', mode: 'http', cliScriptPath: CLI_DIST_PATH },
+    );
+    expect(nonCollision.ok).toBe(true);
+  });
+
+  it('preserves consecutive blank lines inside unrelated TOML multiline strings during replace and uninstall', () => {
+    const basicNote = 'note = """line1\n\n\nline2"""';
+    const literalNote = "lit = '''a\n\n\nb'''";
+    const raw = [
+      '[mcp_servers.gurat]',
+      'url = "https://old.example/api/mcp"',
+      '',
+      '[other]',
+      basicNote,
+      literalNote,
+      '',
+    ].join('\n');
+
+    const merged = mergeCodexTomlConfig(raw, {
+      origin: 'https://gurat.pages.dev',
+      mode: 'http',
+      cliScriptPath: CLI_DIST_PATH,
+    });
+    expect(merged.ok).toBe(true);
+    if (!merged.ok) return;
+    expect(merged.nextText).toContain(basicNote);
+    expect(merged.nextText).toContain(literalNote);
+
+    const removed = removeCodexTomlConfig(merged.nextText);
+    expect(removed.ok).toBe(true);
+    if (!removed.ok) return;
+    expect(removed.removed).toBe(true);
+    expect(removed.nextText).toContain(basicNote);
+    expect(removed.nextText).toContain(literalNote);
+    expect(removed.nextText).not.toContain('https://gurat.pages.dev/api/mcp');
+  });
+});
+
+describe('file mode preservation and symlink entrypoint detection', () => {
+  it('computes restrictive 0o600 mode when embedding API keys and preserves existing modes otherwise', async () => {
+    expect(resolveTargetFileMode(null, true)).toBe(0o600);
+    expect(resolveTargetFileMode(0o644, true)).toBe(0o600);
+    expect(resolveTargetFileMode(0o600, false)).toBe(0o600);
+    expect(resolveTargetFileMode(0o640, false)).toBe(0o640);
+    expect(resolveTargetFileMode(null, false)).toBeUndefined();
+
+    if (process.platform !== 'win32') {
+      const homeDir = await makeTempDir('gurat-mcp-perms-');
+      const env = { APPDATA: join(homeDir, 'AppData', 'Roaming') };
+      const targets = resolveAgentTargets({ homeDir, platform: process.platform, env });
+
+      // Existing 0o600 file must stay 0o600 after install (no apiKey) and uninstall.
+      await writeFixture(targets.claude.configPath, JSON.stringify({ mcpServers: {} }, null, 2));
+      await chmod(targets.claude.configPath, 0o600);
+
+      await installAgentConfigs({
+        agents: ['claude'],
+        homeDir,
+        platform: process.platform,
+        env,
+        origin: 'https://gurat.pages.dev',
+        mode: 'http',
+        cliScriptPath: CLI_DIST_PATH,
+      });
+      expect((await stat(targets.claude.configPath)).mode & 0o777).toBe(0o600);
+      expect((await stat(`${targets.claude.configPath}.bak`)).mode & 0o777).toBe(0o600);
+
+      await uninstallAgentConfigs({ agents: ['claude'], homeDir, platform: process.platform, env });
+      expect((await stat(targets.claude.configPath)).mode & 0o777).toBe(0o600);
+
+      // New file written with embedded apiKey must be 0o600.
+      await installAgentConfigs({
+        agents: ['droid'],
+        homeDir,
+        platform: process.platform,
+        env,
+        origin: 'https://gurat.pages.dev',
+        mode: 'http',
+        cliScriptPath: CLI_DIST_PATH,
+        apiKey: 'grt_pat_secret_mode_check',
+      });
+      expect((await stat(targets.droid.configPath)).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it('detects direct and symlinked CLI entrypoints via isCliMain', async () => {
+    const dir = await makeTempDir('gurat-mcp-symlink-');
+    const targetFile = join(dir, 'cli.mjs');
+    const linkFile = join(dir, 'gurat-mcp-link.mjs');
+    const otherFile = join(dir, 'other.mjs');
+    await writeFile(targetFile, 'export {};\n', 'utf8');
+    await writeFile(otherFile, 'export {};\n', 'utf8');
+
+    const metaUrl = pathToFileURL(targetFile).href;
+    expect(isCliMain(undefined, metaUrl)).toBe(false);
+    expect(isCliMain(targetFile, metaUrl)).toBe(true);
+    expect(isCliMain(otherFile, metaUrl)).toBe(false);
+
+    let symlinkCreated = false;
+    try {
+      await symlink(targetFile, linkFile, 'file');
+      symlinkCreated = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES')) {
+        // Windows without Developer Mode or elevation disallows file symlinks.
+        symlinkCreated = false;
+      } else {
+        throw err;
+      }
+    }
+
+    if (symlinkCreated) {
+      expect(isCliMain(linkFile, metaUrl)).toBe(true);
+    }
   });
 });
 

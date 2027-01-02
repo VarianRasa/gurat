@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -640,11 +640,19 @@ async function runCli(argv: string[]): Promise<number> {
   }
 }
 
-const isEntrypoint =
-  typeof process.argv[1] === 'string' &&
-  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
+export function isCliMain(argv1: string | undefined, metaUrl: string): boolean {
+  if (typeof argv1 !== 'string' || argv1.length === 0) {
+    return false;
+  }
+  const entryPath = fileURLToPath(metaUrl);
+  try {
+    return realpathSync(argv1) === realpathSync(entryPath);
+  } catch {
+    return resolve(argv1) === resolve(entryPath);
+  }
+}
 
-if (isEntrypoint) {
+if (isCliMain(process.argv[1], import.meta.url)) {
   runCli(process.argv.slice(2))
     .then((code) => {
       if (code !== 0) {

@@ -155,10 +155,12 @@ declare module 'node:fs/promises' {
   export function stat(path: string): Promise<Stats>;
   export function access(path: string): Promise<void>;
   export function copyFile(src: string, dest: string): Promise<void>;
+  export function symlink(target: string, path: string, type?: string): Promise<void>;
 }
 
 declare module 'node:fs' {
   export function existsSync(path: string): boolean;
+  export function realpathSync(path: string): string;
 }
 
 declare module 'node:url' {

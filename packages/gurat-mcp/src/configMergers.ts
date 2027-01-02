@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { copyFile, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import {
   ALL_AGENT_IDS,
@@ -309,11 +309,17 @@ interface TomlSectionSpan {
   endLine: number;
 }
 
+interface InlineGuratKeyHit {
+  line: number;
+  key: string;
+}
+
 interface ParsedTomlDocument {
   lines: string[];
   eol: string;
   endsWithNewline: boolean;
   sections: TomlSectionSpan[];
+  inlineGuratKeys: InlineGuratKeyHit[];
 }
 
 function parseTomlKeyPath(rawKey: string): string[] | null {
@@ -539,6 +545,105 @@ function isGuratHeader(segments: string[]): boolean {
   return segments.length >= 2 && segments[0] === 'mcp_servers' && segments[1] === 'gurat';
 }
 
+function inlineTableDefinesGuratKey(valuePart: string): boolean {
+  const trimmed = valuePart.trim();
+  if (!trimmed.startsWith('{')) return false;
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+  let expectingKey = true;
+
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+    if (quote === '"') {
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === '"') quote = null;
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '#') {
+      while (i < trimmed.length && trimmed[i] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '{') {
+      depth += 1;
+      if (depth === 1) expectingKey = true;
+      continue;
+    }
+    if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) break;
+      continue;
+    }
+    if (ch === '[' && depth >= 1) {
+      depth += 1;
+      continue;
+    }
+    if (ch === ']' && depth >= 2) {
+      depth -= 1;
+      continue;
+    }
+    if (depth === 1) {
+      if (ch === ',') {
+        expectingKey = true;
+        continue;
+      }
+      if (expectingKey && !/\s/.test(ch)) {
+        let eqIdx = -1;
+        let scanQuote: '"' | "'" | null = null;
+        for (let j = i; j < trimmed.length; j += 1) {
+          const jc = trimmed[j];
+          if (scanQuote === '"') {
+            if (jc === '\\') {
+              j += 1;
+              continue;
+            }
+            if (jc === '"') scanQuote = null;
+            continue;
+          }
+          if (scanQuote === "'") {
+            if (jc === "'") scanQuote = null;
+            continue;
+          }
+          if (jc === '"' || jc === "'") {
+            scanQuote = jc;
+            continue;
+          }
+          if (jc === '=') {
+            eqIdx = j;
+            break;
+          }
+          if (jc === ',' || jc === '}') break;
+        }
+        if (eqIdx > i) {
+          const segs = parseTomlKeyPath(trimmed.slice(i, eqIdx).trim());
+          if (segs && segs[0] === 'gurat') return true;
+          i = eqIdx;
+        }
+        expectingKey = false;
+        continue;
+      }
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    }
+  }
+  return false;
+}
+
+function formatInlineGuratError(hit: InlineGuratKeyHit, action: 'install' | 'uninstall'): string {
+  const verb = action === 'install' ? 'convert or remove' : 'remove';
+  return (
+    `Existing inline/dotted Codex entry "${hit.key}" found on line ${hit.line}. ` +
+    `Please ${verb} it manually before running ${action} so config.toml stays valid TOML.`
+  );
+}
+
 function parseAndValidateToml(
   raw: string,
 ): { ok: true; doc: ParsedTomlDocument } | { ok: false; error: string } {
@@ -554,15 +659,33 @@ function parseAndValidateToml(
     braceDepth: 0,
   };
   const sections: TomlSectionSpan[] = [];
+  const inlineGuratKeys: InlineGuratKeyHit[] = [];
   let current: TomlSectionSpan | null = null;
+  let insideTopLevelMcpServersInlineTable = false;
 
   for (let idx = 0; idx < lines.length; idx += 1) {
     const line = lines[idx];
     const lineNumber = idx + 1;
 
     if (state.mlQuote !== null || state.bracketDepth > 0 || state.braceDepth > 0) {
+      if (insideTopLevelMcpServersInlineTable && state.mlQuote === null && state.braceDepth === 1) {
+        const inlineTrimmed = line.trim();
+        const inlineEq = findEqualsOutsideQuotes(inlineTrimmed);
+        if (inlineEq > 0) {
+          const inlineSegs = parseTomlKeyPath(inlineTrimmed.slice(0, inlineEq).trim());
+          if (inlineSegs && inlineSegs[0] === 'gurat') {
+            inlineGuratKeys.push({
+              line: lineNumber,
+              key: `mcp_servers.${inlineTrimmed.slice(0, inlineEq).trim()}`,
+            });
+          }
+        }
+      }
       const scanRes = scanTomlFragment(line, state, lineNumber);
       if (!scanRes.ok) return scanRes;
+      if (state.braceDepth === 0) {
+        insideTopLevelMcpServersInlineTable = false;
+      }
       continue;
     }
 
@@ -623,7 +746,8 @@ function parseAndValidateToml(
 
     const keyPart = trimmed.slice(0, eqIdx).trim();
     const valuePart = trimmed.slice(eqIdx + 1).trim();
-    if (!parseTomlKeyPath(keyPart)) {
+    const keySegments = parseTomlKeyPath(keyPart);
+    if (!keySegments) {
       return {
         ok: false,
         error: `Invalid TOML key on line ${lineNumber}: ${keyPart}`,
@@ -636,8 +760,37 @@ function parseAndValidateToml(
       };
     }
 
+    const isTopLevelDottedGurat =
+      current === null &&
+      keySegments.length >= 2 &&
+      keySegments[0] === 'mcp_servers' &&
+      keySegments[1] === 'gurat';
+    const isTopLevelInlineTableGurat =
+      current === null &&
+      keySegments.length === 1 &&
+      keySegments[0] === 'mcp_servers' &&
+      inlineTableDefinesGuratKey(valuePart);
+    const isInsideMcpServersGurat =
+      current !== null &&
+      current.headerSegments.length === 1 &&
+      current.headerSegments[0] === 'mcp_servers' &&
+      keySegments[0] === 'gurat';
+
+    if (isTopLevelDottedGurat || isTopLevelInlineTableGurat || isInsideMcpServersGurat) {
+      inlineGuratKeys.push({ line: lineNumber, key: keyPart });
+    }
+
     const scanRes = scanTomlFragment(valuePart, state, lineNumber);
     if (!scanRes.ok) return scanRes;
+    if (
+      current === null &&
+      keySegments.length === 1 &&
+      keySegments[0] === 'mcp_servers' &&
+      valuePart.trimStart().startsWith('{') &&
+      state.braceDepth > 0
+    ) {
+      insideTopLevelMcpServersInlineTable = true;
+    }
   }
 
   if (state.mlQuote !== null) {
@@ -657,6 +810,7 @@ function parseAndValidateToml(
       eol,
       endsWithNewline,
       sections,
+      inlineGuratKeys,
     },
   };
 }
@@ -719,18 +873,35 @@ function stripGuratTomlSections(doc: ParsedTomlDocument): {
 
 function collapseExcessBlankLines(lines: string[]): string[] {
   const out: string[] = [];
+  const state: TomlScanState = {
+    mlQuote: null,
+    bracketDepth: 0,
+    braceDepth: 0,
+  };
   let consecutiveBlanks = 0;
-  for (const line of lines) {
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx];
+    if (state.mlQuote !== null) {
+      out.push(line);
+      consecutiveBlanks = 0;
+      scanTomlFragment(line, state, idx + 1);
+      continue;
+    }
+
     if (line.trim().length === 0) {
       consecutiveBlanks += 1;
       if (consecutiveBlanks <= 1) {
         out.push('');
       }
-    } else {
-      consecutiveBlanks = 0;
-      out.push(line);
+      continue;
     }
+
+    consecutiveBlanks = 0;
+    out.push(line);
+    scanTomlFragment(line, state, idx + 1);
   }
+
   while (out.length > 0 && out[out.length - 1].trim().length === 0) {
     out.pop();
   }
@@ -750,6 +921,10 @@ export function mergeCodexTomlConfig(
   if (!parsed.ok) return parsed;
 
   const { doc } = parsed;
+  if (doc.inlineGuratKeys.length > 0) {
+    return { ok: false, error: formatInlineGuratError(doc.inlineGuratKeys[0], 'install') };
+  }
+
   const blockLines = renderCodexTomlBlock(opts, doc.eol).split(doc.eol);
   const { keptLines, removedCount, insertIndex } = stripGuratTomlSections(doc);
 
@@ -793,6 +968,10 @@ export function removeCodexTomlConfig(
   if (!parsed.ok) return parsed;
 
   const { doc } = parsed;
+  if (doc.inlineGuratKeys.length > 0) {
+    return { ok: false, error: formatInlineGuratError(doc.inlineGuratKeys[0], 'uninstall') };
+  }
+
   const { keptLines, removedCount } = stripGuratTomlSections(doc);
   if (removedCount === 0) {
     return { ok: true, nextText: raw, removed: false };
@@ -815,7 +994,9 @@ export function inspectAgentConfig(
     if (!parsed.ok) return parsed;
     return {
       ok: true,
-      hasGurat: parsed.doc.sections.some((sec) => sec.isGurat),
+      hasGurat:
+        parsed.doc.sections.some((sec) => sec.isGurat) ||
+        parsed.doc.inlineGuratKeys.length > 0,
     };
   }
   const parsed = parseJsonConfigObject(raw, agentId);
@@ -837,12 +1018,52 @@ async function readOptionalFile(filePath: string): Promise<string | null> {
   }
 }
 
-async function writeFileAtomic(filePath: string, content: string): Promise<void> {
+export function resolveTargetFileMode(
+  existingMode: number | null,
+  restrictMode: boolean,
+): number | undefined {
+  if (restrictMode) {
+    return 0o600;
+  }
+  return existingMode !== null ? existingMode & 0o777 : undefined;
+}
+
+async function readExistingFileMode(filePath: string): Promise<number | null> {
+  if (process.platform === 'win32') {
+    return null;
+  }
+  try {
+    const info = await stat(filePath);
+    return info.mode & 0o777;
+  } catch (err) {
+    if (isErrnoWithCode(err, 'ENOENT')) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+async function writeFileAtomic(
+  filePath: string,
+  content: string,
+  opts: { mode?: number; restrictMode?: boolean } = {},
+): Promise<void> {
   const dir = dirname(filePath);
   await mkdir(dir, { recursive: true });
+  const existingMode = await readExistingFileMode(filePath);
+  const targetMode =
+    opts.mode !== undefined
+      ? opts.mode
+      : resolveTargetFileMode(existingMode, Boolean(opts.restrictMode));
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
   try {
-    await writeFile(tmpPath, content, { encoding: 'utf8' });
+    await writeFile(tmpPath, content, {
+      encoding: 'utf8',
+      ...(targetMode !== undefined ? { mode: targetMode } : {}),
+    });
+    if (process.platform !== 'win32' && targetMode !== undefined) {
+      await chmod(tmpPath, targetMode);
+    }
     await rename(tmpPath, filePath);
   } catch (err) {
     try {
@@ -929,10 +1150,15 @@ export async function installAgentConfigs(
       let backupPath: string | undefined;
       await mkdir(dirname(target.configPath), { recursive: true });
       if (raw !== null) {
+        const existingMode = await readExistingFileMode(target.configPath);
         backupPath = `${target.configPath}.bak`;
         await copyFile(target.configPath, backupPath);
+        if (process.platform !== 'win32' && existingMode !== null) {
+          await chmod(backupPath, existingMode);
+        }
       }
-      await writeFileAtomic(target.configPath, merged.nextText);
+      const restrictMode = Boolean(cleanApiKey(opts.apiKey));
+      await writeFileAtomic(target.configPath, merged.nextText, { restrictMode });
       results.push({
         agentId,
         displayName: target.displayName,
@@ -1049,8 +1275,12 @@ export async function uninstallAgentConfigs(
     }
 
     try {
+      const existingMode = await readExistingFileMode(target.configPath);
       const backupPath = `${target.configPath}.bak`;
       await copyFile(target.configPath, backupPath);
+      if (process.platform !== 'win32' && existingMode !== null) {
+        await chmod(backupPath, existingMode);
+      }
       await writeFileAtomic(target.configPath, removed.nextText);
       results.push({
         agentId,
