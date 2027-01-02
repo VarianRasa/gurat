@@ -344,6 +344,7 @@ export function CommunityHubModal({
   const [tierDescription, setTierDescription] = useState('');
   const [tierPriceIdr, setTierPriceIdr] = useState('0');
   const [tierPriceUsd, setTierPriceUsd] = useState('0');
+  const [tierPriceDirty, setTierPriceDirty] = useState(false);
   const [tierActive, setTierActive] = useState(false);
   const [autoConvertPrice, setAutoConvertPrice] = useState(true);
   const [currencyCtx, setCurrencyCtx] = useState<CurrencyContext>(() =>
@@ -434,6 +435,14 @@ export function CommunityHubModal({
       active = false;
     };
   }, [open, activeTab, authProviders?.viewerCountry]);
+
+  // Keep unsaved default draft USD price aligned once live exchange rates load
+  useEffect(() => {
+    if (savedTier !== null || tierPriceDirty || !autoConvertPrice) return;
+    const idrNum = Number(tierPriceIdr);
+    if (!Number.isFinite(idrNum) || idrNum <= 0) return;
+    setTierPriceUsd(String(convertIdrToUsd(idrNum, currencyCtx.rates)));
+  }, [currencyCtx.rates, savedTier, tierPriceDirty, autoConvertPrice, tierPriceIdr]);
 
   // Debounce search query
   useEffect(() => {
@@ -554,6 +563,7 @@ export function CommunityHubModal({
       }
       if (profileRes.tier) {
         setSavedTier(profileRes.tier);
+        setTierPriceDirty(false);
         setTierTitle(profileRes.tier.title);
         setTierDescription(profileRes.tier.description);
         setTierPriceIdr(String(profileRes.tier.priceIdr));
@@ -567,6 +577,7 @@ export function CommunityHubModal({
         setTierActive(profileRes.tier.isActive);
       } else {
         setSavedTier(null);
+        setTierPriceDirty(false);
         setTierTitle('Creator Pass');
         setTierDescription('');
         setTierPriceIdr('25000');
@@ -1144,6 +1155,7 @@ export function CommunityHubModal({
       const res = await upsertMyCreatorTier(payload);
       const nextTier = res.tier;
       setSavedTier(nextTier);
+      setTierPriceDirty(false);
       setTierActive(nextTier.isActive);
       setTierTitle(nextTier.title);
       setTierDescription(nextTier.description);
@@ -1160,8 +1172,8 @@ export function CommunityHubModal({
         intent === 'enable'
           ? 'Creator Pass activated'
           : intent === 'disable'
-            ? 'Creator Pass disabled'
-            : 'Creator Pass tier saved',
+            ? 'Creator Pass deactivated'
+            : 'Creator Pass updated',
       );
     } catch (err) {
       setPassConfirm(null);
@@ -1183,6 +1195,7 @@ export function CommunityHubModal({
   };
 
   const handleTierPriceIdrChange = (raw: string) => {
+    setTierPriceDirty(true);
     setTierPriceIdr(raw);
     if (!autoConvertPrice) return;
     const idrNum = Number(raw);
@@ -1194,6 +1207,7 @@ export function CommunityHubModal({
   };
 
   const handleTierPriceUsdChange = (raw: string) => {
+    setTierPriceDirty(true);
     setTierPriceUsd(raw);
     if (!autoConvertPrice) return;
     const usdNum = Number(raw);
@@ -2202,31 +2216,42 @@ export function CommunityHubModal({
             onSubmit={(e) => void handleSaveTier(e)}
             className="flex flex-col gap-3 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] p-5"
           >
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h4 className="text-[15px] font-semibold tracking-tight text-[var(--studio-fg)]">
-                  30-Day Creator Pass Tier
-                </h4>
-                <p className="mt-0.5 text-[11.5px] text-[var(--studio-fg-muted)]">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h4 className="text-[15px] font-semibold tracking-tight text-[var(--studio-fg)]">
+                    30-Day Creator Pass Tier
+                  </h4>
+                  {tierActive ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--studio-active-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--studio-active-fg)]">
+                      <Check className="h-3 w-3" strokeWidth={2.2} aria-hidden="true" />
+                      <span>Active</span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center rounded-full border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--studio-fg-muted)]">
+                      Inactive
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-[11.5px] leading-snug text-[var(--studio-fg-muted)]">
                   {tierActive
-                    ? 'Active on your profile. Click Enabled to turn off or save updates below.'
+                    ? 'Live on your profile. Update details below or deactivate anytime.'
                     : savedTier
-                      ? 'Disabled on your profile. Click Disabled to re-enable with confirmation.'
-                      : 'Not active yet. Set your price below, then enable or save to activate.'}
+                      ? 'Paused on your profile. Click Activate when ready to offer it again.'
+                      : 'Not active yet. Set your price below, then click Activate.'}
                 </p>
               </div>
               <button
                 type="button"
-                role="switch"
                 disabled={tierSaving}
-                aria-checked={tierActive}
-                aria-label="Enable Tier"
                 onClick={handleToggleTierActive}
-                className={`studio-chip min-h-10 shrink-0 gap-2 px-3 ${
-                  tierActive ? 'studio-chip-active' : 'border border-[var(--studio-border)]'
+                className={`studio-chip min-h-10 shrink-0 px-3.5 ${
+                  tierActive
+                    ? 'studio-btn-danger border border-[var(--studio-border)] font-medium'
+                    : 'studio-chip-active font-semibold'
                 }`}
               >
-                <span>{tierActive ? 'Enabled' : 'Disabled'}</span>
+                <span>{tierActive ? 'Deactivate' : 'Activate'}</span>
               </button>
             </div>
 
@@ -2354,7 +2379,13 @@ export function CommunityHubModal({
               disabled={tierSaving}
               className="studio-chip studio-chip-active mt-auto min-h-10 w-fit px-4 font-semibold"
             >
-              {tierSaving ? 'Saving...' : 'Save Tier'}
+              {tierSaving
+                ? 'Saving...'
+                : tierActive
+                  ? 'Save Changes'
+                  : savedTier
+                    ? 'Save Draft'
+                    : 'Activate Creator Pass'}
             </button>
           </form>
         </div>
@@ -3034,7 +3065,7 @@ export function CommunityHubModal({
 
       const confirmHeading = isTierSave
         ? tierIntent === 'disable'
-          ? 'Confirm Disable Creator Pass'
+          ? 'Confirm Deactivate Creator Pass'
           : tierIntent === 'update'
             ? 'Confirm Creator Pass Update'
             : 'Confirm Creator Pass Activation'
@@ -3045,8 +3076,8 @@ export function CommunityHubModal({
       const confirmActionLabel = isTierSave
         ? tierIntent === 'disable'
           ? tierSaving
-            ? 'Disabling...'
-            : 'Yes, Disable Creator Pass'
+            ? 'Deactivating...'
+            : 'Yes, Deactivate Creator Pass'
           : tierIntent === 'update'
             ? tierSaving
               ? 'Saving...'
@@ -3105,7 +3136,7 @@ export function CommunityHubModal({
             <p className="text-[13px] leading-relaxed text-[var(--studio-fg-muted)]">
               {isTierSave
                 ? tierIntent === 'disable'
-                  ? 'Please review what happens when you disable your 30-Day Creator Pass tier.'
+                  ? 'Please review what happens when you deactivate your 30-Day Creator Pass tier.'
                   : 'Please review your 30-Day Creator Pass details carefully before saving.'
                 : 'Please review the pass summary below before proceeding.'}
             </p>
@@ -3122,7 +3153,7 @@ export function CommunityHubModal({
                   <div className="flex items-baseline justify-between gap-3">
                     <dt className="text-[var(--studio-fg-muted)]">Status</dt>
                     <dd className="text-right font-semibold text-[var(--studio-fg)]">
-                      {passConfirm.payload.isActive ? 'Enabled (Public)' : 'Disabled (Hidden)'}
+                      {passConfirm.payload.isActive ? 'Active (Public)' : 'Inactive (Hidden)'}
                     </dd>
                   </div>
                   <div className="flex items-baseline justify-between gap-3">
@@ -3200,7 +3231,7 @@ export function CommunityHubModal({
                     Existing active subscribers keep access until their current 30-day period ends.
                   </li>
                   <li>
-                    You can re-enable your Creator Pass anytime from My Studio.
+                    You can activate your Creator Pass again anytime from My Studio.
                   </li>
                 </>
               ) : isTierSave ? (
@@ -3212,7 +3243,7 @@ export function CommunityHubModal({
                     Supporters unlock all artworks and custom brushes marked as Subscribers Only for 30 days.
                   </li>
                   <li>
-                    You can update pricing or disable this tier anytime from My Studio.
+                    You can update pricing or deactivate this tier anytime from My Studio.
                   </li>
                 </>
               ) : passConfirm.provider === 'sandbox' ? (

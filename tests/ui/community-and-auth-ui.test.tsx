@@ -626,9 +626,10 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
 
     expect(await screen.findByLabelText(/tier title/i)).toBeTruthy();
 
-    // Unsaved tier starts honestly as Disabled (not falsely Enabled)
-    const enableSwitch = screen.getByRole('switch', { name: /enable tier/i });
-    expect(enableSwitch.getAttribute('aria-checked')).toBe('false');
+    // Unsaved tier shows Inactive status and a clear Activate action button
+    expect(screen.getByText(/^inactive$/i)).toBeTruthy();
+    const activateBtn = screen.getByRole('button', { name: /^activate$/i });
+    expect(activateBtn).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText(/tier title/i), {
       target: { value: 'Sketch Club Pass' },
@@ -649,8 +650,8 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
       target: { value: '4.5' },
     });
 
-    // Clicking the Enable switch opens confirmation popup before activating
-    fireEvent.click(enableSwitch);
+    // Clicking Activate opens confirmation popup before activating
+    fireEvent.click(activateBtn);
     expect(await screen.findByText(/confirm creator pass activation/i)).toBeTruthy();
     expect(putTierPayload).toBeNull();
 
@@ -659,10 +660,10 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
     expect(screen.queryByText(/confirm creator pass activation/i)).toBeNull();
     expect(useGuratStore.getState().communityOpen).toBe(true);
     expect(putTierPayload).toBeNull();
-    expect(enableSwitch.getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByRole('button', { name: /^activate$/i })).toBeTruthy();
 
-    // Re-click Enable switch and click Yes to confirm activation
-    fireEvent.click(enableSwitch);
+    // Re-click Activate and click Yes to confirm activation
+    fireEvent.click(screen.getByRole('button', { name: /^activate$/i }));
     expect(await screen.findByText(/confirm creator pass activation/i)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /yes, activate creator pass/i }));
 
@@ -675,22 +676,23 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
         isActive: true,
       });
     });
-    expect(enableSwitch.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText(/^active$/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^deactivate$/i })).toBeTruthy();
 
-    // Switch away to Artworks tab and return to My Studio: Enabled state persists!
+    // Switch away to Artworks tab and return to My Studio: Active state persists!
     fireEvent.click(screen.getByRole('tab', { name: /artworks/i }));
     expect(await screen.findByText('My Temple Study')).toBeTruthy();
     fireEvent.click(screen.getByRole('tab', { name: /my studio/i }));
     await waitFor(() => {
-      expect(screen.getByRole('switch', { name: /enable tier/i }).getAttribute('aria-checked')).toBe('true');
+      expect(screen.getByRole('button', { name: /^deactivate$/i })).toBeTruthy();
     });
 
-    // Clicking Enabled switch prompts disable confirmation and persists Disabled
-    fireEvent.click(screen.getByRole('switch', { name: /enable tier/i }));
-    expect(await screen.findByText(/confirm disable creator pass/i)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /yes, disable creator pass/i }));
+    // Clicking Deactivate prompts deactivation confirmation and persists Inactive
+    fireEvent.click(screen.getByRole('button', { name: /^deactivate$/i }));
+    expect(await screen.findByText(/confirm deactivate creator pass/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /yes, deactivate creator pass/i }));
     await waitFor(() => {
-      expect(screen.getByRole('switch', { name: /enable tier/i }).getAttribute('aria-checked')).toBe('false');
+      expect(screen.getByRole('button', { name: /^activate$/i })).toBeTruthy();
     });
 
     // Inline confirmed delete
