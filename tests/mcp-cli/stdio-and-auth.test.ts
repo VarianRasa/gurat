@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { createConnection, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -311,6 +312,175 @@ describe('runOAuthLoopbackLogin', () => {
     const stored = await loadCredentials('https://gurat.pages.dev', env);
     expect(stored?.accessToken).toBe('grt_oat_login_ok');
     expect(stored?.refreshToken).toBe('grt_ort_login_ok');
+  });
+
+  it('rejects cleanly without unhandled rejection when callback returns access_denied before openBrowser finishes', async () => {
+    const configDir = await makeTempDir('gurat-mcp-denied-');
+    const env = { GURAT_MCP_CONFIG_DIR: configDir };
+    let tokenCalled = false;
+
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/oauth/register')) {
+        const payload = JSON.parse(String(init?.body ?? '{}')) as { redirect_uris: string[] };
+        return new Response(
+          JSON.stringify({
+            client_id: 'grt_cli_denied',
+            redirect_uris: payload.redirect_uris,
+            grant_types: ['authorization_code', 'refresh_token'],
+            token_endpoint_auth_method: 'none',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      tokenCalled = true;
+      return new Response('Unexpected token exchange', { status: 500 });
+    });
+
+    await expect(
+      runOAuthLoopbackLogin('https://gurat.pages.dev', {
+        env,
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        timeoutMs: 5000,
+        openBrowser: async (authUrl) => {
+          const parsed = new URL(authUrl);
+          const deniedUrl = new URL(parsed.searchParams.get('redirect_uri') ?? '');
+          deniedUrl.searchParams.set('error', 'access_denied');
+          deniedUrl.searchParams.set('state', parsed.searchParams.get('state') ?? '');
+          const res = await fetch(deniedUrl.toString());
+          expect(res.status).toBe(400);
+          // Stay pending briefly after rejectLogin has already fired.
+          await new Promise<void>((resolve) => setTimeout(resolve, 40));
+        },
+      }),
+    ).rejects.toThrow(/access_denied/i);
+
+    expect(tokenCalled).toBe(false);
+    expect(await loadCredentials('https://gurat.pages.dev', env)).toBeNull();
+  });
+
+  it('marks login settled when openBrowser throws so no credentials are saved', async () => {
+    const configDir = await makeTempDir('gurat-mcp-open-throw-');
+    const env = { GURAT_MCP_CONFIG_DIR: configDir };
+    let tokenCalled = false;
+    let capturedRedirectUri = '';
+    let capturedState = '';
+
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/oauth/register')) {
+        const payload = JSON.parse(String(init?.body ?? '{}')) as { redirect_uris: string[] };
+        capturedRedirectUri = payload.redirect_uris[0];
+        return new Response(
+          JSON.stringify({
+            client_id: 'grt_cli_throw',
+            redirect_uris: payload.redirect_uris,
+            grant_types: ['authorization_code', 'refresh_token'],
+            token_endpoint_auth_method: 'none',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      tokenCalled = true;
+      return new Response(
+        JSON.stringify({ access_token: 'should_not_save', token_type: 'Bearer' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    await expect(
+      runOAuthLoopbackLogin('https://gurat.pages.dev', {
+        env,
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        timeoutMs: 5000,
+        openBrowser: async (authUrl) => {
+          const parsed = new URL(authUrl);
+          capturedState = parsed.searchParams.get('state') ?? '';
+          throw new Error('browser failed to launch');
+        },
+      }),
+    ).rejects.toThrow('browser failed to launch');
+
+    // A racing/late callback after shutdown must not hit the token endpoint.
+    const lateUrl = new URL(capturedRedirectUri);
+    lateUrl.searchParams.set('code', 'late_code');
+    lateUrl.searchParams.set('state', capturedState);
+    await expect(fetch(lateUrl.toString())).rejects.toThrow();
+
+    expect(tokenCalled).toBe(false);
+    expect(await loadCredentials('https://gurat.pages.dev', env)).toBeNull();
+  });
+
+  it('destroys idle TCP preconnect sockets on shutdown so login resolves promptly', async () => {
+    const configDir = await makeTempDir('gurat-mcp-idle-sock-');
+    const env = { GURAT_MCP_CONFIG_DIR: configDir };
+    const sockets: Socket[] = [];
+    let idleSocketClosed = false;
+
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/oauth/register')) {
+        const payload = JSON.parse(String(init?.body ?? '{}')) as { redirect_uris: string[] };
+        return new Response(
+          JSON.stringify({
+            client_id: 'grt_cli_idle',
+            redirect_uris: payload.redirect_uris,
+            grant_types: ['authorization_code', 'refresh_token'],
+            token_endpoint_auth_method: 'none',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          access_token: 'grt_oat_idle_ok',
+          refresh_token: 'grt_ort_idle_ok',
+          expires_in: 3600,
+          token_type: 'Bearer',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    try {
+      const creds = await runOAuthLoopbackLogin('https://gurat.pages.dev', {
+        env,
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        timeoutMs: 3000,
+        openBrowser: async (authUrl) => {
+          const parsed = new URL(authUrl);
+          const callbackUrl = new URL(parsed.searchParams.get('redirect_uri') ?? '');
+          const port = Number(callbackUrl.port);
+
+          // Open a raw TCP connection that sends zero HTTP bytes (simulates browser preconnect).
+          const idleSocket = createConnection(port, '127.0.0.1');
+          sockets.push(idleSocket);
+          idleSocket.on('close', () => {
+            idleSocketClosed = true;
+          });
+          await new Promise<void>((resolve, reject) => {
+            idleSocket.on('connect', () => resolve());
+            idleSocket.on('error', (err: Error) => reject(err));
+          });
+
+          callbackUrl.searchParams.set('code', 'idle_ok_code');
+          callbackUrl.searchParams.set('state', parsed.searchParams.get('state') ?? '');
+          const res = await fetch(callbackUrl.toString());
+          expect(res.status).toBe(200);
+        },
+      });
+
+      expect(creds.accessToken).toBe('grt_oat_idle_ok');
+      // Wait a tick for the socket close event to fire.
+      if (!idleSocketClosed) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      }
+      expect(idleSocketClosed).toBe(true);
+    } finally {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+    }
   });
 });
 

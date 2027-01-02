@@ -90,12 +90,24 @@ declare module 'node:http' {
     listen(port: number, host: string, listeningListener?: () => void): this;
     address(): AddressInfo | string | null;
     close(cb?: (err?: Error) => void): this;
+    closeAllConnections?(): void;
+    closeIdleConnections?(): void;
     on(event: string, listener: (...args: any[]) => void): this;
   }
 
   export function createServer(
     listener: (req: IncomingMessage, res: ServerResponse) => void,
   ): Server;
+}
+
+declare module 'node:net' {
+  export interface Socket {
+    on(event: string, listener: (...args: any[]) => void): this;
+    destroy(): this;
+    end(): this;
+  }
+
+  export function createConnection(port: number, host?: string, connectListener?: () => void): Socket;
 }
 
 declare module 'node:crypto' {

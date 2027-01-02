@@ -302,7 +302,13 @@ export async function refreshAccessToken(
   return updated;
 }
 
-function sendHtml(res: ServerResponse, statusCode: number, title: string, message: string): void {
+function sendHtml(
+  res: ServerResponse,
+  statusCode: number,
+  title: string,
+  message: string,
+  onFlushed?: () => void,
+): void {
   const html = [
     '<!doctype html>',
     '<html lang="en"><head><meta charset="utf-8"><title>',
@@ -319,7 +325,7 @@ function sendHtml(res: ServerResponse, statusCode: number, title: string, messag
     'Cache-Control': 'no-store',
     Connection: 'close',
   });
-  res.end(html);
+  res.end(html, onFlushed);
 }
 
 export async function runOAuthLoopbackLogin(
@@ -345,6 +351,10 @@ export async function runOAuthLoopbackLogin(
     resolveLogin = resolve;
     rejectLogin = reject;
   });
+  // Attach immediately so rejections fired while openBrowser is still awaiting never crash Node.
+  void loginPromise.catch(() => undefined);
+
+  const activeSockets = new Set<{ destroy(): void }>();
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
@@ -379,8 +389,9 @@ export async function runOAuthLoopbackLogin(
       if (oauthError) {
         const desc = reqUrl.searchParams.get('error_description') ?? oauthError;
         settled = true;
-        sendHtml(res, 400, 'Authorization declined', desc);
-        rejectLogin(new Error(`OAuth authorization failed: ${desc}`));
+        sendHtml(res, 400, 'Authorization declined', desc, () => {
+          rejectLogin(new Error(`OAuth authorization failed: ${desc}`));
+        });
         return;
       }
 
@@ -411,15 +422,17 @@ export async function runOAuthLoopbackLogin(
         const payload = await readJsonSafe(tokenRes);
         if (!tokenRes.ok) {
           const detail = extractOAuthError(payload, tokenRes.status);
-          sendHtml(res, 400, 'Token exchange failed', detail);
-          rejectLogin(new Error(`OAuth token exchange failed: ${detail}`));
+          sendHtml(res, 400, 'Token exchange failed', detail, () => {
+            rejectLogin(new Error(`OAuth token exchange failed: ${detail}`));
+          });
           return;
         }
 
         const accessToken = typeof payload?.access_token === 'string' ? payload.access_token : '';
         if (!accessToken) {
-          sendHtml(res, 500, 'Invalid token response', 'Server did not return an access_token.');
-          rejectLogin(new Error('OAuth token endpoint did not return an access_token.'));
+          sendHtml(res, 500, 'Invalid token response', 'Server did not return an access_token.', () => {
+            rejectLogin(new Error('OAuth token endpoint did not return an access_token.'));
+          });
           return;
         }
 
@@ -446,15 +459,30 @@ export async function runOAuthLoopbackLogin(
         };
 
         await saveCredentials(creds, env);
-        sendHtml(res, 200, 'Signed in to Gurat', 'You can close this tab and return to your terminal.');
-        resolveLogin(creds);
+        sendHtml(
+          res,
+          200,
+          'Signed in to Gurat',
+          'You can close this tab and return to your terminal.',
+          () => resolveLogin(creds),
+        );
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unexpected OAuth callback error.';
-        sendHtml(res, 500, 'Login error', message);
-        rejectLogin(err instanceof Error ? err : new Error(message));
+        const errorObj = err instanceof Error ? err : new Error(message);
+        sendHtml(res, 500, 'Login error', message, () => rejectLogin(errorObj));
       }
     })();
   });
+
+  server.on(
+    'connection',
+    (socket: { on(event: string, listener: () => void): void; destroy(): void }) => {
+      activeSockets.add(socket);
+      socket.on('close', () => {
+        activeSockets.delete(socket);
+      });
+    },
+  );
 
   try {
     const port = await new Promise<number>((resolve, reject) => {
@@ -520,11 +548,18 @@ export async function runOAuthLoopbackLogin(
 
     return await loginPromise;
   } finally {
+    settled = true;
     if (timer !== undefined) {
       clearTimeout(timer);
     }
-    await new Promise<void>((resolve) => {
+    const closePromise = new Promise<void>((resolve) => {
       server.close(() => resolve());
     });
+    server.closeAllConnections?.();
+    for (const socket of activeSockets) {
+      socket.destroy();
+    }
+    activeSockets.clear();
+    await closePromise;
   }
 }
