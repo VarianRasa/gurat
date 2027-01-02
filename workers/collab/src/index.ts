@@ -203,8 +203,67 @@ export interface DurableObjectNamespaceLike {
 
 export interface CollabWorkerEnv {
   COLLAB_ROOMS: DurableObjectNamespaceLike;
+  AGENT_BRIDGES?: DurableObjectNamespaceLike;
   COLLAB_TOKEN_SECRET?: string;
+  MCP_BRIDGE_SECRET?: string;
 }
+
+export interface AgentBridgeTokenPayload {
+  userId: string;
+  purpose: 'agent-bridge';
+  iat: number;
+  exp: number;
+}
+
+export interface AgentBridgeTabInfo {
+  tabId: string;
+  userId: string;
+  projectId: string | null;
+  projectName: string | null;
+  activeStudio: string;
+  focusedAt: number;
+}
+
+interface AgentBridgeSocketAttachment extends AgentBridgeTabInfo {
+  registered: boolean;
+}
+
+export interface AgentBridgeDispatchPayload {
+  userId: string;
+  tool: string;
+  args: unknown;
+  targetProjectId?: string;
+  callerName?: string;
+  timeoutMs?: number;
+}
+
+export interface AgentBridgeDispatchResult {
+  connected: boolean;
+  ok?: boolean;
+  tabId?: string;
+  projectId?: string | null;
+  result?: unknown;
+  images?: Array<{ mimeType: string; base64: string; width?: number; height?: number }>;
+  errorCode?: string;
+  error?: string;
+  durationMs?: number;
+}
+
+interface PendingBridgeRpc {
+  requestId: string;
+  ws: HibernationWebSocket;
+  resolve: (result: AgentBridgeDispatchResult) => void;
+  timer: ReturnType<typeof setTimeout>;
+  startedAt: number;
+  tab: AgentBridgeTabInfo;
+}
+
+const BRIDGE_HMAC_MAX_SKEW_SEC = 60;
+const BRIDGE_DEFAULT_TIMEOUT_MS = 25_000;
+const BRIDGE_MIN_TIMEOUT_MS = 100;
+const BRIDGE_MAX_TIMEOUT_MS = 60_000;
+const BRIDGE_TIMESTAMP_HEADER = 'X-Gurat-Bridge-Timestamp';
+const BRIDGE_SIGNATURE_HEADER = 'X-Gurat-Bridge-Signature';
 
 interface RoomStateRow {
   seq: number;
@@ -1699,6 +1758,534 @@ export class GuratCollabRoom {
   }
 }
 
+function bytesToHex(bytes: Uint8Array): string {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+function getAgentBridgeSecret(env: CollabWorkerEnv): string | null {
+  const secret = (env.MCP_BRIDGE_SECRET?.trim() || env.COLLAB_TOKEN_SECRET?.trim() || '');
+  return secret.length >= 16 ? secret : null;
+}
+
+export async function verifyAgentBridgeWorkerToken(
+  token: string,
+  secret: string,
+  currentSec = Math.floor(Date.now() / 1000),
+): Promise<AgentBridgeTokenPayload | null> {
+  if (!token || !secret) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encodedPayload, encodedSig] = parts;
+  if (!encodedPayload || !encodedSig) return null;
+
+  const providedSig = base64UrlToBytes(encodedSig);
+  if (!providedSig) return null;
+
+  const expectedSig = await hmacSha256Bytes(secret, encodedPayload);
+  if (!timingSafeEqualBytes(providedSig, expectedSig)) return null;
+
+  const payloadBytes = base64UrlToBytes(encodedPayload);
+  if (!payloadBytes) return null;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(textDecoder.decode(payloadBytes));
+  } catch {
+    return null;
+  }
+
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  if (
+    typeof obj.userId !== 'string' ||
+    obj.userId.length < 1 ||
+    obj.userId.length > 128 ||
+    obj.purpose !== 'agent-bridge' ||
+    typeof obj.iat !== 'number' ||
+    !Number.isFinite(obj.iat) ||
+    typeof obj.exp !== 'number' ||
+    !Number.isFinite(obj.exp) ||
+    obj.exp <= currentSec
+  ) {
+    return null;
+  }
+
+  return {
+    userId: obj.userId,
+    purpose: 'agent-bridge',
+    iat: obj.iat,
+    exp: obj.exp,
+  };
+}
+
+export async function verifyBridgeDispatchSignature(
+  request: Request,
+  rawBody: string,
+  secret: string,
+  currentSec = Math.floor(Date.now() / 1000),
+): Promise<boolean> {
+  if (!secret) return false;
+  const rawTs = request.headers.get(BRIDGE_TIMESTAMP_HEADER)?.trim() ?? '';
+  const rawSig = request.headers.get(BRIDGE_SIGNATURE_HEADER)?.trim().toLowerCase() ?? '';
+  if (!/^\d+$/.test(rawTs) || !/^[0-9a-f]{64}$/.test(rawSig)) {
+    return false;
+  }
+  const timestampSec = Number(rawTs);
+  if (!Number.isSafeInteger(timestampSec) || Math.abs(currentSec - timestampSec) > BRIDGE_HMAC_MAX_SKEW_SEC) {
+    return false;
+  }
+  const expectedHex = bytesToHex(await hmacSha256Bytes(secret, `${rawTs}.${rawBody}`));
+  return timingSafeEqualStrings(rawSig, expectedHex);
+}
+
+function isAgentBridgeAttachment(value: unknown): value is AgentBridgeSocketAttachment {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const obj = value as Record<string, unknown>;
+  return (
+    typeof obj.tabId === 'string' &&
+    obj.tabId.length > 0 &&
+    typeof obj.userId === 'string' &&
+    obj.userId.length > 0 &&
+    (obj.projectId === null || typeof obj.projectId === 'string') &&
+    (obj.projectName === null || typeof obj.projectName === 'string') &&
+    typeof obj.activeStudio === 'string' &&
+    typeof obj.focusedAt === 'number' &&
+    Number.isFinite(obj.focusedAt) &&
+    typeof obj.registered === 'boolean'
+  );
+}
+
+function sanitizeOptionalBridgeText(raw: unknown, maxLen: number): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').trim().slice(0, maxLen);
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function toPublicTabInfo(att: AgentBridgeSocketAttachment): AgentBridgeTabInfo {
+  return {
+    tabId: att.tabId,
+    userId: att.userId,
+    projectId: att.projectId,
+    projectName: att.projectName,
+    activeStudio: att.activeStudio,
+    focusedAt: att.focusedAt,
+  };
+}
+
+export class GuratAgentBridge {
+  private readonly pendingRpcs = new Map<string, PendingBridgeRpc>();
+
+  constructor(
+    private readonly state: DurableObjectStateLike,
+    private readonly env: CollabWorkerEnv,
+  ) {}
+
+  private sendJson(ws: HibernationWebSocket, payload: unknown): void {
+    try {
+      ws.send(JSON.stringify(payload));
+    } catch {
+      // Socket may have already closed.
+    }
+  }
+
+  private readAttachment(ws: HibernationWebSocket): AgentBridgeSocketAttachment | null {
+    try {
+      const value = ws.deserializeAttachment();
+      return isAgentBridgeAttachment(value) ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private getRegisteredTabs(): Array<{ ws: HibernationWebSocket; tab: AgentBridgeTabInfo }> {
+    const out: Array<{ ws: HibernationWebSocket; tab: AgentBridgeTabInfo }> = [];
+    for (const ws of this.state.getWebSockets()) {
+      const att = this.readAttachment(ws);
+      if (att && att.registered) {
+        out.push({ ws, tab: toPublicTabInfo(att) });
+      }
+    }
+    out.sort((a, b) => b.tab.focusedAt - a.tab.focusedAt);
+    return out;
+  }
+
+  private selectTargetTab(
+    userId: string,
+    targetProjectId?: string,
+  ): { ws: HibernationWebSocket; tab: AgentBridgeTabInfo } | null {
+    const candidates = this.getRegisteredTabs().filter((entry) => entry.tab.userId === userId);
+    if (candidates.length === 0) return null;
+
+    const normalizedTarget = typeof targetProjectId === 'string' ? targetProjectId.trim() : '';
+    if (normalizedTarget.length > 0) {
+      return candidates.find((entry) => entry.tab.projectId === normalizedTarget) ?? null;
+    }
+    return candidates[0];
+  }
+
+  private settlePendingForSocket(ws: HibernationWebSocket): void {
+    for (const [requestId, pending] of this.pendingRpcs.entries()) {
+      if (pending.ws !== ws) continue;
+      this.pendingRpcs.delete(requestId);
+      clearTimeout(pending.timer);
+      pending.resolve({
+        connected: true,
+        ok: false,
+        tabId: pending.tab.tabId,
+        projectId: pending.tab.projectId,
+        errorCode: 'LIVE_TAB_DISCONNECTED',
+        error: 'Live browser tab disconnected during tool execution.',
+        durationMs: Math.max(0, Date.now() - pending.startedAt),
+      });
+    }
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (request.method === 'GET' && url.pathname === '/agent-bridge/ws') {
+      const upgrade = request.headers.get('Upgrade');
+      if (!upgrade || upgrade.toLowerCase() !== 'websocket') {
+        return jsonResponse({ error: 'Expected WebSocket upgrade.' }, 426);
+      }
+
+      const secret = getAgentBridgeSecret(this.env);
+      if (!secret) {
+        return jsonResponse({ error: 'Live bridge service is not configured.' }, 503);
+      }
+
+      const token = url.searchParams.get('token')?.trim() ?? '';
+      const verified = await verifyAgentBridgeWorkerToken(token, secret);
+      if (!verified) {
+        return jsonResponse({ error: 'Invalid or expired live bridge token.' }, 401);
+      }
+
+      const WebSocketPairCtor = (
+        globalThis as unknown as {
+          WebSocketPair?: new () => { 0: HibernationWebSocket; 1: HibernationWebSocket };
+        }
+      ).WebSocketPair;
+      if (!WebSocketPairCtor) {
+        return jsonResponse({ error: 'WebSocketPair is not available in this runtime.' }, 500);
+      }
+
+      const pair = new WebSocketPairCtor();
+      const client = pair[0];
+      const server = pair[1];
+
+      const initialAttachment: AgentBridgeSocketAttachment = {
+        tabId: `pending-${crypto.randomUUID()}`,
+        userId: verified.userId,
+        projectId: null,
+        projectName: null,
+        activeStudio: 'draw',
+        focusedAt: 0,
+        registered: false,
+      };
+
+      this.state.acceptWebSocket(server);
+      server.serializeAttachment(initialAttachment);
+
+      this.sendJson(server, {
+        type: 'bridge:welcome',
+        userId: verified.userId,
+      });
+
+      return buildWebSocketUpgradeResponse(client);
+    }
+
+    if (request.method === 'GET' && url.pathname === '/agent-bridge/status') {
+      const secret = getAgentBridgeSecret(this.env);
+      if (!secret) {
+        return jsonResponse({ error: 'Live bridge service is not configured.' }, 503);
+      }
+
+      const verified = await verifyBridgeDispatchSignature(request, '', secret);
+      if (!verified) {
+        return jsonResponse({ error: 'Unauthorized live bridge request.' }, 401);
+      }
+
+      const userId = url.searchParams.get('userId')?.trim() ?? '';
+      const connectedTabs = this.getRegisteredTabs()
+        .filter((entry) => !userId || entry.tab.userId === userId)
+        .map((entry) => entry.tab);
+
+      return jsonResponse({
+        liveConnected: connectedTabs.length > 0,
+        connectedTabs,
+      });
+    }
+
+    if (request.method === 'POST' && url.pathname === '/agent-bridge/dispatch') {
+      const secret = getAgentBridgeSecret(this.env);
+      if (!secret) {
+        return jsonResponse({ error: 'Live bridge service is not configured.' }, 503);
+      }
+
+      const rawBody = await request.text();
+      const verified = await verifyBridgeDispatchSignature(request, rawBody, secret);
+      if (!verified) {
+        return jsonResponse({ error: 'Unauthorized live bridge request.' }, 401);
+      }
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawBody);
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON payload.' }, 400);
+      }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        return jsonResponse({ error: 'Dispatch payload must be a JSON object.' }, 400);
+      }
+
+      const payload = parsed as Partial<AgentBridgeDispatchPayload>;
+      const userId = typeof payload.userId === 'string' ? payload.userId.trim() : '';
+      const tool = typeof payload.tool === 'string' ? payload.tool.trim() : '';
+      if (!userId || !tool) {
+        return jsonResponse({ error: 'userId and tool are required.' }, 400);
+      }
+
+      const target = this.selectTargetTab(userId, payload.targetProjectId);
+      if (!target) {
+        return jsonResponse({ connected: false }, 200);
+      }
+
+      const requestId = crypto.randomUUID();
+      const requestedTimeout =
+        typeof payload.timeoutMs === 'number' && Number.isFinite(payload.timeoutMs)
+          ? payload.timeoutMs
+          : BRIDGE_DEFAULT_TIMEOUT_MS;
+      const timeoutMs = Math.min(
+        BRIDGE_MAX_TIMEOUT_MS,
+        Math.max(BRIDGE_MIN_TIMEOUT_MS, Math.floor(requestedTimeout)),
+      );
+      const callerName = sanitizeOptionalBridgeText(payload.callerName, 80) ?? 'MCP Client';
+      const startedAt = Date.now();
+
+      const result = await new Promise<AgentBridgeDispatchResult>((resolve) => {
+        const timer = setTimeout(() => {
+          const pending = this.pendingRpcs.get(requestId);
+          if (!pending) return;
+          this.pendingRpcs.delete(requestId);
+          resolve({
+            connected: true,
+            ok: false,
+            tabId: pending.tab.tabId,
+            projectId: pending.tab.projectId,
+            errorCode: 'EXECUTION_FAILED',
+            error: 'Live browser tab timed out during tool execution.',
+            durationMs: Math.max(0, Date.now() - pending.startedAt),
+          });
+        }, timeoutMs);
+
+        this.pendingRpcs.set(requestId, {
+          requestId,
+          ws: target.ws,
+          resolve,
+          timer,
+          startedAt,
+          tab: target.tab,
+        });
+
+        try {
+          target.ws.send(
+            JSON.stringify({
+              type: 'rpc:request',
+              requestId,
+              tool,
+              args: payload.args ?? {},
+              callerName,
+            }),
+          );
+        } catch {
+          this.pendingRpcs.delete(requestId);
+          clearTimeout(timer);
+          resolve({
+            connected: true,
+            ok: false,
+            tabId: target.tab.tabId,
+            projectId: target.tab.projectId,
+            errorCode: 'LIVE_TAB_DISCONNECTED',
+            error: 'Live browser tab disconnected during tool execution.',
+            durationMs: Math.max(0, Date.now() - startedAt),
+          });
+        }
+      });
+
+      return jsonResponse(result, 200);
+    }
+
+    return jsonResponse({ error: 'Not found.' }, 404);
+  }
+
+  async webSocketMessage(ws: HibernationWebSocket, message: string | ArrayBuffer): Promise<void> {
+    let rawText: string;
+    if (typeof message === 'string') {
+      if (textEncoder.encode(message).byteLength > MAX_WS_MESSAGE_BYTES) {
+        this.sendJson(ws, {
+          type: 'error',
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'Message exceeds 8 MiB limit.',
+        });
+        return;
+      }
+      rawText = message;
+    } else if (message instanceof ArrayBuffer) {
+      if (message.byteLength > MAX_WS_MESSAGE_BYTES) {
+        this.sendJson(ws, {
+          type: 'error',
+          code: 'PAYLOAD_TOO_LARGE',
+          message: 'Message exceeds 8 MiB limit.',
+        });
+        return;
+      }
+      rawText = textDecoder.decode(message);
+    } else {
+      return;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      this.sendJson(ws, {
+        type: 'error',
+        code: 'INVALID_JSON',
+        message: 'Malformed JSON payload.',
+      });
+      return;
+    }
+
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      this.sendJson(ws, {
+        type: 'error',
+        code: 'INVALID_JSON',
+        message: 'Message payload must be a JSON object.',
+      });
+      return;
+    }
+
+    const attachment = this.readAttachment(ws);
+    if (!attachment) {
+      try {
+        ws.close(1008, 'Missing live bridge metadata.');
+      } catch {
+        // Ignore close errors.
+      }
+      return;
+    }
+
+    const msg = parsed as Record<string, unknown>;
+    const type = typeof msg.type === 'string' ? msg.type : '';
+
+    if (type === 'ping') {
+      this.sendJson(ws, {
+        type: 'pong',
+        ts: isFiniteNumber(msg.ts) ? msg.ts : Date.now(),
+        serverTs: Date.now(),
+      });
+      return;
+    }
+
+    if (type === 'bridge:register') {
+      const tabId = sanitizeOptionalBridgeText(msg.tabId, 128);
+      if (!tabId) {
+        this.sendJson(ws, {
+          type: 'error',
+          code: 'INVALID_REGISTRATION',
+          message: 'tabId is required to register a live bridge tab.',
+        });
+        return;
+      }
+      const nextAttachment: AgentBridgeSocketAttachment = {
+        tabId,
+        userId: attachment.userId,
+        projectId: sanitizeOptionalBridgeText(msg.projectId, 128),
+        projectName: sanitizeOptionalBridgeText(msg.projectName, 160),
+        activeStudio: sanitizeOptionalBridgeText(msg.activeStudio, 64) ?? 'draw',
+        focusedAt: isFiniteNumber(msg.focusedAt) ? msg.focusedAt : Date.now(),
+        registered: true,
+      };
+      ws.serializeAttachment(nextAttachment);
+      this.sendJson(ws, {
+        type: 'bridge:registered',
+        tab: toPublicTabInfo(nextAttachment),
+      });
+      return;
+    }
+
+    if (type === 'bridge:update') {
+      const nextAttachment: AgentBridgeSocketAttachment = {
+        ...attachment,
+        ...(msg.projectId !== undefined
+          ? { projectId: sanitizeOptionalBridgeText(msg.projectId, 128) }
+          : {}),
+        ...(msg.projectName !== undefined
+          ? { projectName: sanitizeOptionalBridgeText(msg.projectName, 160) }
+          : {}),
+        ...(msg.activeStudio !== undefined
+          ? { activeStudio: sanitizeOptionalBridgeText(msg.activeStudio, 64) ?? attachment.activeStudio }
+          : {}),
+        ...(isFiniteNumber(msg.focusedAt) ? { focusedAt: msg.focusedAt } : {}),
+      };
+      ws.serializeAttachment(nextAttachment);
+      return;
+    }
+
+    if (type === 'rpc:response') {
+      const requestId = typeof msg.requestId === 'string' ? msg.requestId : '';
+      if (!requestId) return;
+      const pending = this.pendingRpcs.get(requestId);
+      if (!pending || pending.ws !== ws) return;
+      this.pendingRpcs.delete(requestId);
+      clearTimeout(pending.timer);
+      const durationMs = Math.max(0, Date.now() - pending.startedAt);
+      const ok = msg.ok === true;
+      const images = Array.isArray(msg.images)
+        ? (msg.images as Array<{ mimeType: string; base64: string; width?: number; height?: number }>)
+        : undefined;
+      pending.resolve({
+        connected: true,
+        ok,
+        tabId: pending.tab.tabId,
+        projectId: pending.tab.projectId,
+        ...(msg.result !== undefined ? { result: msg.result } : {}),
+        ...(images ? { images } : {}),
+        ...(!ok && typeof msg.errorCode === 'string' ? { errorCode: msg.errorCode } : {}),
+        ...(!ok && typeof msg.error === 'string' ? { error: msg.error } : {}),
+        durationMs,
+      });
+      return;
+    }
+
+    this.sendJson(ws, {
+      type: 'error',
+      code: 'UNKNOWN_TYPE',
+      message: 'Unsupported live bridge message type.',
+    });
+  }
+
+  async webSocketClose(ws: HibernationWebSocket): Promise<void> {
+    this.settlePendingForSocket(ws);
+  }
+
+  async webSocketError(ws: HibernationWebSocket): Promise<void> {
+    this.settlePendingForSocket(ws);
+    try {
+      ws.close(1011, 'WebSocket error.');
+    } catch {
+      // Ignore close errors.
+    }
+  }
+}
+
 export default {
   async fetch(request: Request, env: CollabWorkerEnv): Promise<Response> {
     if (request.method === 'OPTIONS') {
@@ -1724,6 +2311,89 @@ export default {
       const id = env.COLLAB_ROOMS.idFromName(roomId);
       const stub = env.COLLAB_ROOMS.get(id);
       return stub.fetch(request);
+    }
+
+    if (request.method === 'GET' && url.pathname === '/agent-bridge/ws') {
+      const upgrade = request.headers.get('Upgrade');
+      if (!upgrade || upgrade.toLowerCase() !== 'websocket') {
+        return jsonResponse({ error: 'Expected WebSocket upgrade.' }, 426);
+      }
+      if (!env.AGENT_BRIDGES) {
+        return jsonResponse({ error: 'Live bridge service is not configured.' }, 503);
+      }
+      const secret = getAgentBridgeSecret(env);
+      if (!secret) {
+        return jsonResponse({ error: 'Live bridge service is not configured.' }, 503);
+      }
+      const token = url.searchParams.get('token')?.trim() ?? '';
+      const verified = await verifyAgentBridgeWorkerToken(token, secret);
+      if (!verified) {
+        return jsonResponse({ error: 'Invalid or expired live bridge token.' }, 401);
+      }
+      const id = env.AGENT_BRIDGES.idFromName(`user:${verified.userId}`);
+      const stub = env.AGENT_BRIDGES.get(id);
+      return stub.fetch(request);
+    }
+
+    if (request.method === 'GET' && url.pathname === '/agent-bridge/status') {
+      if (!env.AGENT_BRIDGES) {
+        return jsonResponse({ error: 'Live bridge service is not configured.' }, 503);
+      }
+      const secret = getAgentBridgeSecret(env);
+      if (!secret) {
+        return jsonResponse({ error: 'Live bridge service is not configured.' }, 503);
+      }
+      const verified = await verifyBridgeDispatchSignature(request, '', secret);
+      if (!verified) {
+        return jsonResponse({ error: 'Unauthorized live bridge request.' }, 401);
+      }
+      const userId = url.searchParams.get('userId')?.trim() ?? '';
+      if (!userId) {
+        return jsonResponse({ error: 'userId is required.' }, 400);
+      }
+      const id = env.AGENT_BRIDGES.idFromName(`user:${userId}`);
+      const stub = env.AGENT_BRIDGES.get(id);
+      return stub.fetch(request);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/agent-bridge/dispatch') {
+      if (!env.AGENT_BRIDGES) {
+        return jsonResponse({ error: 'Live bridge service is not configured.' }, 503);
+      }
+      const secret = getAgentBridgeSecret(env);
+      if (!secret) {
+        return jsonResponse({ error: 'Live bridge service is not configured.' }, 503);
+      }
+      const rawBody = await request.text();
+      const verified = await verifyBridgeDispatchSignature(request, rawBody, secret);
+      if (!verified) {
+        return jsonResponse({ error: 'Unauthorized live bridge request.' }, 401);
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawBody);
+      } catch {
+        return jsonResponse({ error: 'Invalid JSON payload.' }, 400);
+      }
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        return jsonResponse({ error: 'Dispatch payload must be a JSON object.' }, 400);
+      }
+      const userId =
+        typeof (parsed as Record<string, unknown>).userId === 'string'
+          ? ((parsed as Record<string, unknown>).userId as string).trim()
+          : '';
+      if (!userId) {
+        return jsonResponse({ error: 'userId is required.' }, 400);
+      }
+      const id = env.AGENT_BRIDGES.idFromName(`user:${userId}`);
+      const stub = env.AGENT_BRIDGES.get(id);
+      return stub.fetch(
+        new Request(request.url, {
+          method: 'POST',
+          headers: request.headers,
+          body: rawBody,
+        }),
+      );
     }
 
     return jsonResponse({ error: 'Not found.' }, 404);

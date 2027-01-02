@@ -1,0 +1,551 @@
+import type { GuratAiToolName, GuratCommandExecutor, ToolImagePayload } from '../engine/ai/types';
+
+export type McpBridgeStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+export interface McpBridgeTabContext {
+  projectId: string | null;
+  projectName: string | null;
+  activeStudio: string;
+  focusedAt?: number;
+}
+
+export interface McpBridgeTabSummary {
+  tabId: string;
+  userId: string;
+  projectId: string | null;
+  projectName: string | null;
+  activeStudio: string;
+  focusedAt: number;
+}
+
+export interface McpBridgeStatusResponse {
+  hasActiveMcpCredentials: boolean;
+  activeGrantCount: number;
+  activeKeyCount: number;
+  liveConnected: boolean;
+  connectedTabs: McpBridgeTabSummary[];
+}
+
+export interface McpBridgeActivityEvent {
+  tool: string;
+  summary: string;
+  ok: boolean;
+  durationMs?: number;
+  callerName?: string;
+}
+
+export interface BridgeWebSocketLike {
+  readonly readyState: number;
+  onopen: ((ev: Event) => void) | null;
+  onmessage: ((ev: MessageEvent) => void) | null;
+  onerror: ((ev: Event) => void) | null;
+  onclose: ((ev: CloseEvent) => void) | null;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+}
+
+export interface McpBridgeClientOptions {
+  getExecutor: () => GuratCommandExecutor | null;
+  getTabContext: () => McpBridgeTabContext;
+  onStatusChange?: (status: McpBridgeStatus) => void;
+  onActivity?: (event: McpBridgeActivityEvent) => void;
+  fetchImpl?: typeof fetch;
+  webSocketFactory?: (url: string) => BridgeWebSocketLike;
+  tokenRefreshLeadMs?: number;
+  reconnectBaseDelayMs?: number;
+  maxReconnectAttempts?: number;
+  now?: () => number;
+  tabId?: string;
+}
+
+interface BridgeTokenResponse {
+  wsUrl: string;
+  token: string;
+  expiresAt: number;
+}
+
+const WS_OPEN = 1;
+const DEFAULT_TOKEN_REFRESH_LEAD_MS = 2 * 60 * 1000;
+const MIN_TOKEN_REFRESH_DELAY_MS = 5_000;
+const DEFAULT_RECONNECT_BASE_DELAY_MS = 1_000;
+const DEFAULT_MAX_RECONNECT_ATTEMPTS = 5;
+
+function generateTabId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function defaultWebSocketFactory(url: string): BridgeWebSocketLike {
+  return new WebSocket(url) as unknown as BridgeWebSocketLike;
+}
+
+function buildAuthenticatedWsUrl(wsUrl: string, token: string): string {
+  const parsed = new URL(wsUrl);
+  parsed.searchParams.set('token', token);
+  return parsed.toString();
+}
+
+export class McpBridgeClient {
+  private readonly getExecutor: () => GuratCommandExecutor | null;
+  private readonly getTabContext: () => McpBridgeTabContext;
+  private readonly onStatusChange?: (status: McpBridgeStatus) => void;
+  private readonly onActivity?: (event: McpBridgeActivityEvent) => void;
+  private readonly fetchImpl: typeof fetch;
+  private readonly webSocketFactory: (url: string) => BridgeWebSocketLike;
+  private readonly tokenRefreshLeadMs: number;
+  private readonly reconnectBaseDelayMs: number;
+  private readonly maxReconnectAttempts: number;
+  private readonly now: () => number;
+  private readonly tabId: string;
+
+  private ws: BridgeWebSocketLike | null = null;
+  private status: McpBridgeStatus = 'disconnected';
+  private shouldStayConnected = false;
+  private connectInFlight: Promise<void> | null = null;
+  private reconnectAttempts = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastFocusedAt: number;
+  private tabContext: McpBridgeTabContext;
+
+  constructor(options: McpBridgeClientOptions) {
+    this.getExecutor = options.getExecutor;
+    this.getTabContext = options.getTabContext;
+    this.onStatusChange = options.onStatusChange;
+    this.onActivity = options.onActivity;
+    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.webSocketFactory = options.webSocketFactory ?? defaultWebSocketFactory;
+    this.tokenRefreshLeadMs = options.tokenRefreshLeadMs ?? DEFAULT_TOKEN_REFRESH_LEAD_MS;
+    this.reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
+    this.maxReconnectAttempts = options.maxReconnectAttempts ?? DEFAULT_MAX_RECONNECT_ATTEMPTS;
+    this.now = options.now ?? (() => Date.now());
+    this.tabId = options.tabId ?? generateTabId();
+    this.lastFocusedAt = this.now();
+    this.tabContext = { ...this.getTabContext() };
+  }
+
+  getTabId(): string {
+    return this.tabId;
+  }
+
+  getStatus(): McpBridgeStatus {
+    return this.status;
+  }
+
+  isConnected(): boolean {
+    return this.status === 'connected' && this.ws?.readyState === WS_OPEN;
+  }
+
+  private setStatus(next: McpBridgeStatus): void {
+    if (this.status === next) return;
+    this.status = next;
+    this.onStatusChange?.(next);
+  }
+
+  private clearTimers(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.refreshTimer !== null) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = null;
+    }
+  }
+
+  private sendJson(payload: Record<string, unknown>): void {
+    if (!this.ws || this.ws.readyState !== WS_OPEN) return;
+    try {
+      this.ws.send(JSON.stringify(payload));
+    } catch {
+      // Ignore send errors on closing sockets.
+    }
+  }
+
+  private buildRegistrationFields(): {
+    tabId: string;
+    projectId: string | null;
+    projectName: string | null;
+    activeStudio: string;
+    focusedAt: number;
+  } {
+    const latest = this.getTabContext();
+    this.tabContext = {
+      projectId: latest.projectId ?? this.tabContext.projectId,
+      projectName: latest.projectName ?? this.tabContext.projectName,
+      activeStudio: latest.activeStudio || this.tabContext.activeStudio || 'draw',
+    };
+    return {
+      tabId: this.tabId,
+      projectId: this.tabContext.projectId,
+      projectName: this.tabContext.projectName,
+      activeStudio: this.tabContext.activeStudio,
+      focusedAt: latest.focusedAt ?? this.lastFocusedAt,
+    };
+  }
+
+  async checkStatus(): Promise<McpBridgeStatusResponse | null> {
+    try {
+      const response = await this.fetchImpl('/api/mcp/status', {
+        method: 'GET',
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) return null;
+      const contentType = response.headers.get('content-type') ?? '';
+      if (contentType && !contentType.includes('application/json')) return null;
+      const json = (await response.json()) as Partial<McpBridgeStatusResponse>;
+      return {
+        hasActiveMcpCredentials: Boolean(json.hasActiveMcpCredentials),
+        activeGrantCount: typeof json.activeGrantCount === 'number' ? json.activeGrantCount : 0,
+        activeKeyCount: typeof json.activeKeyCount === 'number' ? json.activeKeyCount : 0,
+        liveConnected: Boolean(json.liveConnected),
+        connectedTabs: Array.isArray(json.connectedTabs) ? json.connectedTabs : [],
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async syncLazyConnection(params: {
+    loggedIn: boolean;
+    manualEnabled: boolean;
+    status?: McpBridgeStatusResponse | null;
+  }): Promise<boolean> {
+    if (!params.loggedIn) {
+      this.disconnect();
+      return false;
+    }
+
+    const status = params.status === undefined ? await this.checkStatus() : params.status;
+    const shouldConnect = Boolean(status?.hasActiveMcpCredentials) || params.manualEnabled;
+    if (!shouldConnect) {
+      this.disconnect();
+      return false;
+    }
+
+    await this.connect();
+    return true;
+  }
+
+  async connect(): Promise<void> {
+    this.shouldStayConnected = true;
+    if (this.ws && (this.ws.readyState === WS_OPEN || this.ws.readyState === 0)) {
+      return;
+    }
+    if (this.connectInFlight) {
+      return this.connectInFlight;
+    }
+    this.clearTimers();
+    this.setStatus('connecting');
+
+    const promise = this.openWithFreshToken().finally(() => {
+      if (this.connectInFlight === promise) {
+        this.connectInFlight = null;
+      }
+    });
+    this.connectInFlight = promise;
+    return promise;
+  }
+
+  private async fetchBridgeToken(): Promise<BridgeTokenResponse> {
+    const response = await this.fetchImpl('/api/mcp/bridge-token', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    });
+    if (!response.ok) {
+      throw new Error(`Bridge token request failed (${response.status}).`);
+    }
+    const data = (await response.json()) as Partial<BridgeTokenResponse>;
+    if (
+      typeof data.wsUrl !== 'string' ||
+      !data.wsUrl ||
+      typeof data.token !== 'string' ||
+      !data.token ||
+      typeof data.expiresAt !== 'number'
+    ) {
+      throw new Error('Bridge token response was malformed.');
+    }
+    return {
+      wsUrl: data.wsUrl,
+      token: data.token,
+      expiresAt: data.expiresAt,
+    };
+  }
+
+  private scheduleTokenRefresh(expiresAtSec: number): void {
+    if (this.refreshTimer !== null) {
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = null;
+    }
+    const msUntilExpiry = expiresAtSec * 1000 - this.now();
+    const delayMs = Math.max(MIN_TOKEN_REFRESH_DELAY_MS, msUntilExpiry - this.tokenRefreshLeadMs);
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null;
+      if (!this.shouldStayConnected) return;
+      void this.refreshConnectionToken();
+    }, delayMs);
+  }
+
+  private async refreshConnectionToken(): Promise<void> {
+    try {
+      const tokenData = await this.fetchBridgeToken();
+      if (!this.shouldStayConnected) return;
+      const previous = this.ws;
+      this.attachWebSocket(tokenData);
+      if (previous) {
+        previous.onopen = null;
+        previous.onmessage = null;
+        previous.onerror = null;
+        previous.onclose = null;
+        try {
+          previous.close(1000, 'Token refreshed.');
+        } catch {
+          // Ignore close errors.
+        }
+      }
+    } catch {
+      this.scheduleReconnect();
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (!this.shouldStayConnected) {
+      this.setStatus('disconnected');
+      return;
+    }
+    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
+      this.setStatus('error');
+      return;
+    }
+    const delay = this.reconnectBaseDelayMs * Math.pow(2, this.reconnectAttempts);
+    this.reconnectAttempts += 1;
+    this.setStatus('connecting');
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (!this.shouldStayConnected) return;
+      void this.openWithFreshToken();
+    }, delay);
+  }
+
+  private async openWithFreshToken(): Promise<void> {
+    let tokenData: BridgeTokenResponse;
+    try {
+      tokenData = await this.fetchBridgeToken();
+    } catch {
+      if (!this.shouldStayConnected) {
+        this.setStatus('disconnected');
+        return;
+      }
+      this.scheduleReconnect();
+      return;
+    }
+
+    if (!this.shouldStayConnected) {
+      this.setStatus('disconnected');
+      return;
+    }
+
+    this.attachWebSocket(tokenData);
+  }
+
+  private attachWebSocket(tokenData: BridgeTokenResponse): void {
+    let socket: BridgeWebSocketLike;
+    try {
+      socket = this.webSocketFactory(buildAuthenticatedWsUrl(tokenData.wsUrl, tokenData.token));
+    } catch {
+      this.scheduleReconnect();
+      return;
+    }
+
+    this.ws = socket;
+    socket.onopen = () => {
+      if (this.ws !== socket) return;
+      this.reconnectAttempts = 0;
+      this.setStatus('connected');
+      this.scheduleTokenRefresh(tokenData.expiresAt);
+      this.sendJson({
+        type: 'bridge:register',
+        ...this.buildRegistrationFields(),
+      });
+    };
+
+    socket.onmessage = (event) => {
+      if (this.ws !== socket) return;
+      void this.handleMessage(event.data);
+    };
+
+    socket.onerror = () => {
+      if (this.ws !== socket) return;
+      if (!this.shouldStayConnected) return;
+      this.setStatus('error');
+    };
+
+    socket.onclose = () => {
+      if (this.ws !== socket) return;
+      this.ws = null;
+      if (this.refreshTimer !== null) {
+        clearTimeout(this.refreshTimer);
+        this.refreshTimer = null;
+      }
+      if (!this.shouldStayConnected) {
+        this.setStatus('disconnected');
+        return;
+      }
+      this.scheduleReconnect();
+    };
+  }
+
+  private async handleMessage(rawData: unknown): Promise<void> {
+    if (typeof rawData !== 'string') return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawData);
+    } catch {
+      return;
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return;
+    const msg = parsed as Record<string, unknown>;
+    const type = typeof msg.type === 'string' ? msg.type : '';
+
+    if (type === 'ping') {
+      this.sendJson({
+        type: 'pong',
+        ts: typeof msg.ts === 'number' ? msg.ts : this.now(),
+      });
+      return;
+    }
+
+    if (type !== 'rpc:request') return;
+
+    const requestId = typeof msg.requestId === 'string' ? msg.requestId : '';
+    const tool = typeof msg.tool === 'string' ? msg.tool : '';
+    const callerName =
+      typeof msg.callerName === 'string' && msg.callerName.trim().length > 0
+        ? msg.callerName.trim()
+        : 'MCP Client';
+    if (!requestId || !tool) return;
+
+    const executor = this.getExecutor();
+    if (!executor) {
+      const error = 'Studio engine is not ready yet.';
+      this.sendJson({
+        type: 'rpc:response',
+        requestId,
+        ok: false,
+        errorCode: 'EXECUTION_FAILED',
+        error,
+      });
+      this.onActivity?.({ tool, summary: error, ok: false, callerName });
+      return;
+    }
+
+    const startedAt = this.now();
+    try {
+      const result = await executor.execute(tool as GuratAiToolName, msg.args ?? {});
+      const durationMs = Math.max(0, this.now() - startedAt);
+      const images: ToolImagePayload[] | undefined = result.images;
+      this.sendJson({
+        type: 'rpc:response',
+        requestId,
+        ok: result.ok,
+        result,
+        ...(images ? { images } : {}),
+        ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+        ...(result.error ? { error: result.error } : {}),
+      });
+      this.onActivity?.({
+        tool,
+        summary: result.summary,
+        ok: result.ok,
+        durationMs,
+        callerName,
+      });
+    } catch (err) {
+      const durationMs = Math.max(0, this.now() - startedAt);
+      const error = err instanceof Error ? err.message : 'Live tool execution failed.';
+      this.sendJson({
+        type: 'rpc:response',
+        requestId,
+        ok: false,
+        errorCode: 'EXECUTION_FAILED',
+        error,
+      });
+      this.onActivity?.({
+        tool,
+        summary: error,
+        ok: false,
+        durationMs,
+        callerName,
+      });
+    }
+  }
+
+  updateTabContext(partial?: Partial<McpBridgeTabContext>, markFocused = false): void {
+    if (partial) {
+      this.tabContext = {
+        ...this.tabContext,
+        ...partial,
+      };
+    }
+    if (markFocused) {
+      this.lastFocusedAt = this.now();
+    }
+    if (!this.isConnected()) return;
+    this.sendJson({
+      type: 'bridge:update',
+      tabId: this.tabId,
+      projectId: this.tabContext.projectId,
+      projectName: this.tabContext.projectName,
+      activeStudio: this.tabContext.activeStudio,
+      focusedAt: partial?.focusedAt ?? this.lastFocusedAt,
+    });
+  }
+
+  attachWindowFocusListeners(): () => void {
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+      return () => {};
+    }
+    const onFocus = () => {
+      this.updateTabContext(undefined, true);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        this.updateTabContext(undefined, true);
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }
+
+  disconnect(): void {
+    this.shouldStayConnected = false;
+    this.reconnectAttempts = 0;
+    this.clearTimers();
+    const socket = this.ws;
+    this.ws = null;
+    if (socket) {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onerror = null;
+      socket.onclose = null;
+      try {
+        socket.close(1000, 'Live bridge disconnected.');
+      } catch {
+        // Ignore close errors.
+      }
+    }
+    this.setStatus('disconnected');
+  }
+}

@@ -78,6 +78,7 @@ export interface PagesEnv {
   AI_3D_PROXY_ENDPOINT?: string;
   COLLAB_TOKEN_SECRET?: string;
   COLLAB_WORKER_URL?: string;
+  MCP_BRIDGE_SECRET?: string;
   GURAT_FREE_AI_MODEL?: string;
   GURAT_FREE_DAILY_GLOBAL_LIMIT?: string;
   GURAT_FREE_USER_DAILY_LIMIT?: string;

@@ -16,6 +16,10 @@
       {
         "name": "COLLAB_ROOMS",
         "class_name": "GuratCollabRoom"
+      },
+      {
+        "name": "AGENT_BRIDGES",
+        "class_name": "GuratAgentBridge"
       }
     ]
   },
@@ -24,6 +28,12 @@
       "tag": "v1",
       "new_sqlite_classes": [
         "GuratCollabRoom"
+      ]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": [
+        "GuratAgentBridge"
       ]
     }
   ]

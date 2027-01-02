@@ -1,6 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GuratEngine } from './engine/core/GuratEngine';
 import { LiveEngineExecutor, type LiveProjectActions } from './engine/ai/LiveEngineExecutor';
+import {
+  McpBridgeClient,
+  type McpBridgeStatusResponse,
+} from './services/mcpBridgeClient';
 import { translate } from './i18n';
 import {
   completeOpenRouterPkceCallback,
@@ -319,6 +323,7 @@ export default function App() {
   const publishModalOpen = useGuratStore((s) => s.publishModalOpen);
   const aiImageTo3DOpen = useGuratStore((s) => s.aiImageTo3DOpen);
   const currentUser = useGuratStore((s) => s.currentUser);
+  const mcpBridgeEnabled = useGuratStore((s) => s.mcpBridgeEnabled);
   const collabModalOpen = useGuratStore((s) => s.collabModalOpen);
   const collabDrawerOpen = useGuratStore((s) => s.collabDrawerOpen);
   const collabDrawerTab = useGuratStore((s) => s.collabDrawerTab);
@@ -3427,6 +3432,98 @@ export default function App() {
     () => (engine ? new LiveEngineExecutor(engine, liveProjectActions) : null),
     [engine, liveProjectActions],
   );
+  const aiExecutorRef = useRef<LiveEngineExecutor | null>(aiExecutor);
+  aiExecutorRef.current = aiExecutor;
+  const mcpBridgeClientRef = useRef<McpBridgeClient | null>(null);
+  const mcpStatusCacheRef = useRef<McpBridgeStatusResponse | null>(null);
+  const mcpStatusLoadedForUserRef = useRef<string | null>(null);
+  const snapshotBridgeCtxRef = useRef({
+    projectId: snapshot.projectId,
+    projectName: snapshot.projectName,
+    activeStudio: snapshot.activeStudio ?? 'draw',
+  });
+  snapshotBridgeCtxRef.current = {
+    projectId: snapshot.projectId,
+    projectName: snapshot.projectName,
+    activeStudio: snapshot.activeStudio ?? 'draw',
+  };
+
+  // Lazy MCP Live Bridge lifecycle: only connect when logged in AND (has active MCP credentials OR manual toggle ON).
+  useEffect(() => {
+    if (!currentUser) {
+      mcpStatusCacheRef.current = null;
+      mcpStatusLoadedForUserRef.current = null;
+      mcpBridgeClientRef.current?.disconnect();
+      return;
+    }
+
+    if (!mcpBridgeClientRef.current) {
+      mcpBridgeClientRef.current = new McpBridgeClient({
+        getExecutor: () => aiExecutorRef.current,
+        getTabContext: () => snapshotBridgeCtxRef.current,
+        onStatusChange(status) {
+          useGuratStore.getState().setMcpBridgeStatus(status);
+        },
+        onActivity(event) {
+          const st = useGuratStore.getState();
+          st.appendMcpActivity({
+            tool: event.tool,
+            summary: event.summary,
+            ok: event.ok,
+            durationMs: event.durationMs,
+          });
+          const label = event.callerName ? `${event.callerName}: ${event.summary}` : event.summary;
+          st.showToast(label);
+        },
+      });
+    }
+
+    const client = mcpBridgeClientRef.current;
+    const detachFocus = client.attachWindowFocusListeners();
+    let cancelled = false;
+
+    if (mcpStatusLoadedForUserRef.current !== currentUser.id) {
+      if (mcpBridgeEnabled) {
+        void client.connect();
+      }
+      void client.checkStatus().then((status) => {
+        if (cancelled) return;
+        mcpStatusCacheRef.current = status;
+        mcpStatusLoadedForUserRef.current = currentUser.id;
+        void client.syncLazyConnection({
+          loggedIn: true,
+          manualEnabled: useGuratStore.getState().mcpBridgeEnabled,
+          status,
+        });
+      });
+    } else {
+      void client.syncLazyConnection({
+        loggedIn: true,
+        manualEnabled: mcpBridgeEnabled,
+        status: mcpStatusCacheRef.current,
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      detachFocus();
+    };
+  }, [currentUser, mcpBridgeEnabled]);
+
+  useEffect(() => {
+    return () => {
+      mcpBridgeClientRef.current?.disconnect();
+      mcpBridgeClientRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    mcpBridgeClientRef.current?.updateTabContext({
+      projectId: snapshot.projectId,
+      projectName: snapshot.projectName,
+      activeStudio: snapshot.activeStudio ?? 'draw',
+    });
+  }, [snapshot.projectId, snapshot.projectName, snapshot.activeStudio]);
 
   const isCollabViewerMode =
     collabState.status === 'connected' && collabState.self?.role === 'viewer';
