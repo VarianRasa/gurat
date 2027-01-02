@@ -21,5 +21,6 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["src", "functions", "tests"]
+  "include": ["src", "functions", "tests"],
+  "exclude": ["tests/mcp-cli"]
 }

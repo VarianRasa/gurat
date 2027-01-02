@@ -1,0 +1,9 @@
+{
+  "name": "@gurat/mcp-cli",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "bin": {
+    "gurat-mcp": "./dist/cli.mjs"
+  }
+}
