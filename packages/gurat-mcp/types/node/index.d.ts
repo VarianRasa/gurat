@@ -43,6 +43,8 @@ declare namespace NodeJS {
 
   interface Process {
     readonly platform: Platform;
+    readonly version: string;
+    readonly execPath: string;
     readonly env: ProcessEnv;
     readonly pid: number;
     readonly argv: string[];
@@ -52,6 +54,10 @@ declare namespace NodeJS {
     cwd(): string;
     exit(code?: number): never;
   }
+}
+
+interface ImportMeta {
+  readonly url: string;
 }
 
 declare const process: NodeJS.Process;
@@ -140,14 +146,61 @@ declare module 'node:fs/promises' {
   export function writeFile(
     path: string,
     data: string | Uint8Array,
-    options?: { encoding?: 'utf8'; mode?: number },
+    options?: 'utf8' | { encoding?: 'utf8'; mode?: number },
   ): Promise<void>;
   export function rename(oldPath: string, newPath: string): Promise<void>;
   export function unlink(path: string): Promise<void>;
   export function rm(path: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>;
   export function mkdtemp(prefix: string): Promise<string>;
   export function stat(path: string): Promise<Stats>;
+  export function access(path: string): Promise<void>;
   export function copyFile(src: string, dest: string): Promise<void>;
+}
+
+declare module 'node:fs' {
+  export function existsSync(path: string): boolean;
+}
+
+declare module 'node:url' {
+  export function fileURLToPath(url: string | URL): string;
+  export function pathToFileURL(path: string): URL;
+}
+
+declare module 'node:child_process' {
+  export interface SpawnOptions {
+    detached?: boolean;
+    stdio?: 'ignore' | 'pipe' | 'inherit';
+    windowsHide?: boolean;
+  }
+
+  export interface ChildProcess {
+    unref(): void;
+    on(event: string, listener: (...args: any[]) => void): this;
+  }
+
+  export interface ExecFileSyncOptions {
+    cwd?: string;
+    stdio?: 'ignore' | 'pipe' | 'inherit';
+    shell?: boolean;
+    encoding?: 'utf8';
+    env?: NodeJS.ProcessEnv;
+  }
+
+  export function spawn(
+    command: string,
+    args?: readonly string[],
+    options?: SpawnOptions,
+  ): ChildProcess;
+  export function execFileSync(
+    file: string,
+    args: readonly string[],
+    options: ExecFileSyncOptions & { encoding: 'utf8' },
+  ): string;
+  export function execFileSync(
+    file: string,
+    args?: readonly string[],
+    options?: ExecFileSyncOptions,
+  ): Buffer;
 }
 
 declare module 'node:path' {

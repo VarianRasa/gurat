@@ -10,7 +10,10 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "deploy": "npm run build && wrangler pages deploy dist --project-name gurat",
-    "pages:dev": "npm run build && wrangler pages dev dist"
+    "pages:dev": "npm run build && wrangler pages dev dist",
+    "mcp:build": "node packages/gurat-mcp/scripts/build.mjs",
+    "mcp:cli": "node packages/gurat-mcp/dist/cli.mjs",
+    "mcp:install": "npm run mcp:build && node packages/gurat-mcp/dist/cli.mjs install"
   },
   "dependencies": {
     "@noble/hashes": "^2.5.1",
