@@ -11,7 +11,7 @@ import type {
   MoldingProfile,
   TubeProfile,
 } from '../core/types';
-import { isStampGrainTexture } from './BrushTextureFactory';
+import { isStampGrainTexture } from './BrushGrainMeta';
 
 export const BRUSH_PACKS: readonly BrushPackMeta[] = Object.freeze([
   Object.freeze({

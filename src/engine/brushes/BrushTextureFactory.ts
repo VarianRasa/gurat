@@ -5,23 +5,10 @@ import {
   type GrainTextureId,
 } from '../core/types';
 import { validateImageDataUrl } from '../utils/ImagePixelSampler';
+import { isStampGrainTexture } from './BrushGrainMeta';
 
 export type { GrainTextureId } from '../core/types';
-
-const STAMP_TEXTURES: ReadonlySet<GrainTextureId> = new Set<GrainTextureId>([
-  'leaf',
-  'spray',
-  'dot',
-  'petal',
-  'bubble',
-  'sparkle',
-  'constellation',
-  'snowflake',
-]);
-
-export function isStampGrainTexture(id: GrainTextureId): boolean {
-  return STAMP_TEXTURES.has(id);
-}
+export { isStampGrainTexture };
 
 const GRAIN_SEEDS: Readonly<Record<GrainTextureId, number>> = {
   solid: 101,
@@ -1676,7 +1663,7 @@ export class BrushTextureFactory {
     }
 
     const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
-    const wrap = STAMP_TEXTURES.has(id) ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    const wrap = isStampGrainTexture(id) ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
     texture.wrapS = wrap;
     texture.wrapT = wrap;
     texture.minFilter = THREE.LinearMipmapLinearFilter;
