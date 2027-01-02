@@ -186,6 +186,37 @@ const ReleaseNotesModal = lazy(() =>
     default: m.ReleaseNotesModal,
   })),
 );
+const OAuthConsentView = lazy(() =>
+  import('./ui/components/OAuthConsentView').then((m) => ({
+    default: m.OAuthConsentView,
+  })),
+);
+
+const OAUTH_CONSENT_RETURN_STORAGE_KEY = 'gurat-oauth-consent-return-v1';
+
+function readSafeConsentReturnPath(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(OAUTH_CONSENT_RETURN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = new URL(raw, window.location.origin);
+    if (parsed.origin !== window.location.origin || parsed.pathname !== '/oauth/consent') {
+      return null;
+    }
+    return `${parsed.pathname}${parsed.search}`;
+  } catch {
+    return null;
+  }
+}
+
+function clearConsentReturnPath(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(OAUTH_CONSENT_RETURN_STORAGE_KEY);
+  } catch {
+    // Ignore restricted sessionStorage environments.
+  }
+}
 
 const AUTOSAVE_DEBOUNCE_MS = 1500;
 const WINDOWS_RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
@@ -310,7 +341,44 @@ function updateCollabUrlQuery(roomId: string | null, mode?: 'edit' | 'view'): vo
   }
 }
 
+function OAuthConsentShell() {
+  const authModalOpen = useGuratStore((s) => s.authModalOpen);
+  const setAuthProviders = useGuratStore((s) => s.setAuthProviders);
+  const setCurrentUser = useGuratStore((s) => s.setCurrentUser);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchAuthProviders()
+      .then((providers) => {
+        if (!cancelled) setAuthProviders(providers);
+      })
+      .catch(() => {});
+    void fetchMe()
+      .then((res) => {
+        if (!cancelled) setCurrentUser(res.user);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [setAuthProviders, setCurrentUser]);
+
+  return (
+    <Suspense fallback={null}>
+      <OAuthConsentView />
+      {authModalOpen ? <AuthModal /> : null}
+    </Suspense>
+  );
+}
+
 export default function App() {
+  if (typeof window !== 'undefined' && window.location.pathname === '/oauth/consent') {
+    return <OAuthConsentShell />;
+  }
+  return <GuratStudioApp />;
+}
+
+function GuratStudioApp() {
   const engine = useGuratStore((s) => s.engine);
   const snapshot = useGuratStore((s) => s.snapshot);
   const studioHubOpen = useGuratStore((s) => s.studioHubOpen);
@@ -1082,10 +1150,19 @@ export default function App() {
       let modified = false;
 
       if (authError) {
+        clearConsentReturnPath();
         useGuratStore.getState().showToast(formatAuthErrorMessage(authError));
         sp.delete('auth_error');
         modified = true;
       } else if (authStatus === 'ok') {
+        const returnPath = readSafeConsentReturnPath();
+        if (returnPath) {
+          clearConsentReturnPath();
+          window.location.replace(returnPath);
+          return () => {
+            cancelled = true;
+          };
+        }
         useGuratStore.getState().showToast('Signed in to Gurat Community');
         sp.delete('auth');
         modified = true;

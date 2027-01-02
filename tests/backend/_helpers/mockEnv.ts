@@ -53,6 +53,58 @@ interface LikeRow {
   created_at: number;
 }
 
+interface McpOAuthClientRecord {
+  id: string;
+  client_name: string;
+  redirect_uris_json: string;
+  grant_types_json: string;
+  token_endpoint_auth_method: string;
+  client_uri: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+interface McpOAuthCodeRecord {
+  code_hash: string;
+  client_id: string;
+  user_id: string;
+  redirect_uri: string;
+  scopes_json: string;
+  code_challenge: string;
+  code_challenge_method: string;
+  resource: string | null;
+  expires_at: number;
+  used_at: number | null;
+  created_at: number;
+}
+
+interface McpOAuthTokenRecord {
+  token_hash: string;
+  token_type: 'access' | 'refresh';
+  family_id: string;
+  client_id: string;
+  user_id: string;
+  scopes_json: string;
+  resource: string | null;
+  expires_at: number;
+  revoked_at: number | null;
+  rotated_at: number | null;
+  last_used_at: number | null;
+  created_at: number;
+}
+
+interface McpApiKeyRecord {
+  id: string;
+  user_id: string;
+  name: string;
+  key_hash: string;
+  key_prefix: string;
+  scopes_json: string;
+  created_at: number;
+  last_used_at: number | null;
+  revoked_at: number | null;
+}
+
 interface StoredObject {
   bytes: Uint8Array;
   httpMetadata?: R2HttpMetadata;
@@ -141,6 +193,10 @@ export class MockD1Database implements D1Database {
   artworks: CommunityArtworkRow[] = [];
   brushes: CommunityBrushRow[] = [];
   likes: LikeRow[] = [];
+  mcpOauthClients: McpOAuthClientRecord[] = [];
+  mcpOauthCodes: McpOAuthCodeRecord[] = [];
+  mcpOauthTokens: McpOAuthTokenRecord[] = [];
+  mcpApiKeys: McpApiKeyRecord[] = [];
 
   prepare(query: string): D1PreparedStatement {
     const db = this;
@@ -1152,6 +1208,325 @@ export class MockD1Database implements D1Database {
         (l) => !(l.target_type === 'brush' && l.target_id === target_id),
       );
       return this.ok([], before - this.likes.length);
+    }
+
+    // --- mcp_oauth_clients ---
+    if (sql.startsWith('INSERT INTO mcp_oauth_clients')) {
+      const [id, client_name, redirect_uris_json, grant_types_json, client_uri, created_at, updated_at] =
+        args as [string, string, string, string, string | null, number, number];
+      this.mcpOauthClients.push({
+        id,
+        client_name,
+        redirect_uris_json,
+        grant_types_json,
+        token_endpoint_auth_method: 'none',
+        client_uri,
+        created_at,
+        updated_at,
+      });
+      return this.ok([], 1);
+    }
+
+    if (sql.includes('FROM mcp_oauth_clients WHERE id = ?')) {
+      const [id] = args as [string];
+      const found = this.mcpOauthClients.find((c) => c.id === id);
+      return this.ok(found ? [{ ...found } as unknown as T] : []);
+    }
+
+    // --- mcp_oauth_codes ---
+    if (sql.startsWith('INSERT INTO mcp_oauth_codes')) {
+      const [
+        code_hash,
+        client_id,
+        user_id,
+        redirect_uri,
+        scopes_json,
+        code_challenge,
+        code_challenge_method,
+        resource,
+        expires_at,
+        created_at,
+      ] = args as [string, string, string, string, string, string, string, string | null, number, number];
+      this.mcpOauthCodes.push({
+        code_hash,
+        client_id,
+        user_id,
+        redirect_uri,
+        scopes_json,
+        code_challenge,
+        code_challenge_method,
+        resource,
+        expires_at,
+        used_at: null,
+        created_at,
+      });
+      return this.ok([], 1);
+    }
+
+    if (sql.includes('FROM mcp_oauth_codes WHERE code_hash = ?')) {
+      const [codeHash] = args as [string];
+      const found = this.mcpOauthCodes.find((c) => c.code_hash === codeHash);
+      return this.ok(found ? [{ ...found } as unknown as T] : []);
+    }
+
+    if (sql.startsWith('UPDATE mcp_oauth_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?')) {
+      const [usedAt, codeHash, currentSec] = args as [number, string, number];
+      const found = this.mcpOauthCodes.find(
+        (c) => c.code_hash === codeHash && c.used_at === null && c.expires_at > currentSec,
+      );
+      if (found) {
+        found.used_at = usedAt;
+        return this.ok([], 1);
+      }
+      return this.ok([], 0);
+    }
+
+    // --- mcp_oauth_tokens ---
+    if (sql.startsWith('INSERT INTO mcp_oauth_tokens')) {
+      const tokenType: 'access' | 'refresh' = sql.includes("'refresh'") ? 'refresh' : 'access';
+      const [token_hash, family_id, client_id, user_id, scopes_json, resource, expires_at, created_at] =
+        args as [string, string, string, string, string, string | null, number, number];
+      this.mcpOauthTokens.push({
+        token_hash,
+        token_type: tokenType,
+        family_id,
+        client_id,
+        user_id,
+        scopes_json,
+        resource,
+        expires_at,
+        revoked_at: null,
+        rotated_at: null,
+        last_used_at: null,
+        created_at,
+      });
+      return this.ok([], 1);
+    }
+
+    if (sql.includes('SELECT COUNT(DISTINCT client_id) AS cnt FROM mcp_oauth_tokens WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?')) {
+      const [userId, currentSec] = args as [string, number];
+      const clients = new Set(
+        this.mcpOauthTokens
+          .filter((t) => t.user_id === userId && t.revoked_at === null && t.expires_at > currentSec)
+          .map((t) => t.client_id),
+      );
+      return this.ok([{ cnt: clients.size } as unknown as T]);
+    }
+
+    if (sql.includes('FROM mcp_oauth_tokens t INNER JOIN users u ON u.id = t.user_id')) {
+      const [tokenHash, currentSec] = args as [string, number];
+      const tok = this.mcpOauthTokens.find(
+        (t) =>
+          t.token_hash === tokenHash &&
+          t.token_type === 'access' &&
+          t.revoked_at === null &&
+          t.expires_at > currentSec,
+      );
+      if (!tok) return this.ok([]);
+      const user = this.users.find((u) => u.id === tok.user_id);
+      if (!user) return this.ok([]);
+      const client = this.mcpOauthClients.find((c) => c.id === tok.client_id);
+      return this.ok([
+        {
+          ...tok,
+          username: user.username,
+          display_name: user.display_name,
+          client_name: client?.client_name ?? null,
+        } as unknown as T,
+      ]);
+    }
+
+    if (sql.includes("FROM mcp_oauth_tokens WHERE token_hash = ? AND token_type = 'refresh'")) {
+      const [tokenHash] = args as [string];
+      const tok = this.mcpOauthTokens.find(
+        (t) => t.token_hash === tokenHash && t.token_type === 'refresh',
+      );
+      return this.ok(tok ? [{ ...tok } as unknown as T] : []);
+    }
+
+    if (sql.includes('FROM mcp_oauth_tokens WHERE token_hash = ?')) {
+      const [tokenHash] = args as [string];
+      const tok = this.mcpOauthTokens.find((t) => t.token_hash === tokenHash);
+      return this.ok(tok ? [{ ...tok } as unknown as T] : []);
+    }
+
+    if (sql.includes('FROM mcp_oauth_tokens t LEFT JOIN mcp_oauth_clients c ON c.id = t.client_id WHERE t.user_id = ? AND t.revoked_at IS NULL AND t.expires_at > ?')) {
+      const [userId, currentSec] = args as [string, number];
+      const rows = this.mcpOauthTokens
+        .filter((t) => t.user_id === userId && t.revoked_at === null && t.expires_at > currentSec)
+        .sort((a, b) => b.created_at - a.created_at)
+        .map((t) => {
+          const client = this.mcpOauthClients.find((c) => c.id === t.client_id);
+          return {
+            client_id: t.client_id,
+            client_name: client?.client_name ?? null,
+            scopes_json: t.scopes_json,
+            created_at: t.created_at,
+            last_used_at: t.last_used_at,
+          };
+        });
+      return this.ok(rows as unknown as T[]);
+    }
+
+    if (sql.startsWith('UPDATE mcp_oauth_tokens SET last_used_at = ? WHERE token_hash = ?')) {
+      const [lastUsedAt, tokenHash] = args as [number, string];
+      const tok = this.mcpOauthTokens.find((t) => t.token_hash === tokenHash);
+      if (tok) {
+        tok.last_used_at = lastUsedAt;
+        return this.ok([], 1);
+      }
+      return this.ok([], 0);
+    }
+
+    if (sql.startsWith("UPDATE mcp_oauth_tokens SET revoked_at = ?, rotated_at = ? WHERE token_hash = ? AND token_type = 'refresh' AND revoked_at IS NULL")) {
+      const [revokedAt, rotatedAt, tokenHash] = args as [number, number, string];
+      const tok = this.mcpOauthTokens.find(
+        (t) => t.token_hash === tokenHash && t.token_type === 'refresh' && t.revoked_at === null,
+      );
+      if (tok) {
+        tok.revoked_at = revokedAt;
+        tok.rotated_at = rotatedAt;
+        return this.ok([], 1);
+      }
+      return this.ok([], 0);
+    }
+
+    if (sql.startsWith('UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE family_id = ?')) {
+      const [revokedAt, familyId] = args as [number, string];
+      let changes = 0;
+      for (const tok of this.mcpOauthTokens) {
+        if (tok.family_id === familyId) {
+          if (tok.revoked_at === null) tok.revoked_at = revokedAt;
+          changes += 1;
+        }
+      }
+      return this.ok([], changes);
+    }
+
+    if (sql.startsWith('UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND family_id = ? AND revoked_at IS NULL')) {
+      const [revokedAt, userId, familyId] = args as [number, string, string];
+      let changes = 0;
+      for (const tok of this.mcpOauthTokens) {
+        if (tok.user_id === userId && tok.family_id === familyId && tok.revoked_at === null) {
+          tok.revoked_at = revokedAt;
+          changes += 1;
+        }
+      }
+      return this.ok([], changes);
+    }
+
+    if (sql.startsWith('UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND client_id = ? AND revoked_at IS NULL')) {
+      const [revokedAt, userId, clientId] = args as [number, string, string];
+      let changes = 0;
+      for (const tok of this.mcpOauthTokens) {
+        if (tok.user_id === userId && tok.client_id === clientId && tok.revoked_at === null) {
+          tok.revoked_at = revokedAt;
+          changes += 1;
+        }
+      }
+      return this.ok([], changes);
+    }
+
+    if (sql.startsWith('UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND (family_id = ? OR client_id = ?) AND revoked_at IS NULL')) {
+      const [revokedAt, userId, familyId, clientId] = args as [number, string, string, string];
+      let changes = 0;
+      for (const tok of this.mcpOauthTokens) {
+        if (
+          tok.user_id === userId &&
+          (tok.family_id === familyId || tok.client_id === clientId) &&
+          tok.revoked_at === null
+        ) {
+          tok.revoked_at = revokedAt;
+          changes += 1;
+        }
+      }
+      return this.ok([], changes);
+    }
+
+    // --- mcp_api_keys ---
+    if (sql.includes('SELECT COUNT(*) AS cnt FROM mcp_api_keys WHERE user_id = ? AND revoked_at IS NULL')) {
+      const [userId] = args as [string];
+      const cnt = this.mcpApiKeys.filter((k) => k.user_id === userId && k.revoked_at === null).length;
+      return this.ok([{ cnt } as unknown as T]);
+    }
+
+    if (sql.startsWith('INSERT INTO mcp_api_keys')) {
+      const [id, user_id, name, key_hash, key_prefix, scopes_json, created_at] = args as [
+        string,
+        string,
+        string,
+        string,
+        string,
+        string,
+        number,
+      ];
+      this.mcpApiKeys.push({
+        id,
+        user_id,
+        name,
+        key_hash,
+        key_prefix,
+        scopes_json,
+        created_at,
+        last_used_at: null,
+        revoked_at: null,
+      });
+      return this.ok([], 1);
+    }
+
+    if (sql.includes('FROM mcp_api_keys WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC')) {
+      const [userId] = args as [string];
+      const rows = this.mcpApiKeys
+        .filter((k) => k.user_id === userId && k.revoked_at === null)
+        .sort((a, b) => b.created_at - a.created_at)
+        .map(({ id, name, key_prefix, scopes_json, created_at, last_used_at }) => ({
+          id,
+          name,
+          key_prefix,
+          scopes_json,
+          created_at,
+          last_used_at,
+        }));
+      return this.ok(rows as unknown as T[]);
+    }
+
+    if (sql.includes('FROM mcp_api_keys k INNER JOIN users u ON u.id = k.user_id WHERE k.key_hash = ? AND k.revoked_at IS NULL')) {
+      const [keyHash] = args as [string];
+      const key = this.mcpApiKeys.find((k) => k.key_hash === keyHash && k.revoked_at === null);
+      if (!key) return this.ok([]);
+      const user = this.users.find((u) => u.id === key.user_id);
+      if (!user) return this.ok([]);
+      return this.ok([
+        {
+          id: key.id,
+          user_id: key.user_id,
+          scopes_json: key.scopes_json,
+          username: user.username,
+          display_name: user.display_name,
+        } as unknown as T,
+      ]);
+    }
+
+    if (sql.startsWith('UPDATE mcp_api_keys SET last_used_at = ? WHERE id = ?')) {
+      const [lastUsedAt, id] = args as [number, string];
+      const key = this.mcpApiKeys.find((k) => k.id === id);
+      if (key) {
+        key.last_used_at = lastUsedAt;
+        return this.ok([], 1);
+      }
+      return this.ok([], 0);
+    }
+
+    if (sql.startsWith('UPDATE mcp_api_keys SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL')) {
+      const [revokedAt, id, userId] = args as [number, string, string];
+      const key = this.mcpApiKeys.find(
+        (k) => k.id === id && k.user_id === userId && k.revoked_at === null,
+      );
+      if (key) {
+        key.revoked_at = revokedAt;
+        return this.ok([], 1);
+      }
+      return this.ok([], 0);
     }
 
     throw new Error(`Unhandled mock SQL query: ${sql}`);
