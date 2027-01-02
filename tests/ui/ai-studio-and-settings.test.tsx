@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import aiDrawerRaw from '../../src/ui/components/AiStudioDrawer.tsx?raw';
 import aiMcpTabRaw from '../../src/ui/components/AiMcpSettingsTab.tsx?raw';
+import appRaw from '../../src/App.tsx?raw';
 import { EventBus } from '../../src/engine/core/EventBus';
 import {
   createDefaultEngineSnapshot,
@@ -112,6 +113,7 @@ describe('Task 6: Gurat AI Studio Drawer, TopBar Entry & AI/MCP Settings Tab', (
       handedness: 'right',
       locale: 'en',
       aiDrawerOpen: false,
+      aiRunning: false,
       aiProviderId: 'gurat-free',
       mcpBridgeEnabled: false,
       mcpBridgeStatus: 'disconnected',
@@ -184,12 +186,30 @@ describe('Task 6: Gurat AI Studio Drawer, TopBar Entry & AI/MCP Settings Tab', (
     });
     expect(screen.getByTestId('ai-bridge-status-dot')).toBeTruthy();
 
+    act(() => {
+      useGuratStore.getState().setMcpBridgeStatus('disconnected');
+      useGuratStore.getState().setAiRunning(true);
+    });
+    expect(screen.getByTestId('ai-bridge-status-dot')).toBeTruthy();
+
+    act(() => {
+      useGuratStore.getState().setAiRunning(false);
+    });
+    expect(screen.queryByTestId('ai-bridge-status-dot')).toBeNull();
+
+    // Prevented Escape (simulating a higher modal in App.tsx) keeps AiStudioDrawer open
+    const blockedEscape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    blockedEscape.preventDefault();
+    window.dispatchEvent(blockedEscape);
+    expect(useGuratStore.getState().aiDrawerOpen).toBe(true);
+
+    // Un-prevented Escape closes standalone AiStudioDrawer
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(useGuratStore.getState().aiDrawerOpen).toBe(false);
   });
 
   it('AiStudioDrawer renders 3 starter prompts in empty state, runs streaming turn with Stop, shows trace + Undo AI Step, handles FREE_QUOTA_EXCEEDED switch, and runs offline recipes', async () => {
-    const { engine } = createMockEngine();
+    const { engine, emitSnapshot } = createMockEngine();
     detach = useGuratStore.getState().attachEngine(engine);
     const executor = createMockExecutor();
 
@@ -284,12 +304,16 @@ describe('Task 6: Gurat AI Studio Drawer, TopBar Entry & AI/MCP Settings Tab', (
     fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
 
     const stopBtn = await screen.findByRole('button', { name: /^stop$/i });
+    expect(useGuratStore.getState().aiRunning).toBe(true);
     fireEvent.click(stopBtn);
     await waitFor(() => {
       expect(abortSignalSeen?.aborted).toBe(true);
     });
+    await waitFor(() => {
+      expect(useGuratStore.getState().aiRunning).toBe(false);
+    });
 
-    // Completed turn with tool trace and Undo AI Step
+    // Completed turn with tool trace and Undo AI Step (disabled when !canUndo, enabled when canUndo)
     fireEvent.change(input, { target: { value: 'Add one stroke' } });
     fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
 
@@ -297,8 +321,22 @@ describe('Task 6: Gurat AI Studio Drawer, TopBar Entry & AI/MCP Settings Tab', (
       expect(screen.getByText(/done adding strokes/i)).toBeTruthy();
     });
     expect(screen.getByText('draw_strokes', { selector: 'code' })).toBeTruthy();
-    const undoBtn = screen.getByRole('button', { name: /undo last ai turn/i });
+    const undoBtn = screen.getByRole('button', { name: /undo last ai turn/i }) as HTMLButtonElement;
+    expect(undoBtn.disabled).toBe(true);
     fireEvent.click(undoBtn);
+    expect(engine.undo).not.toHaveBeenCalled();
+
+    act(() => {
+      emitSnapshot({ canUndo: true });
+    });
+    expect(undoBtn.disabled).toBe(false);
+    fireEvent.click(undoBtn);
+    expect(engine.undo).toHaveBeenCalledTimes(1);
+
+    // After undo, the message is marked undone and cannot be double-undone
+    const undoneBtn = screen.getByRole('button', { name: /^undone$/i }) as HTMLButtonElement;
+    expect(undoneBtn.disabled).toBe(true);
+    fireEvent.click(undoneBtn);
     expect(engine.undo).toHaveBeenCalledTimes(1);
 
     // FREE_QUOTA_EXCEEDED shows 1-click provider switch
@@ -539,7 +577,7 @@ describe('Task 6: Gurat AI Studio Drawer, TopBar Entry & AI/MCP Settings Tab', (
     });
   });
 
-  it('passes static Antislop hygiene gates on AiStudioDrawer.tsx and AiMcpSettingsTab.tsx', () => {
+  it('passes static Antislop hygiene gates, touch targets, Repo CLI URL, Escape precedence, and liveProjectActions safety contracts', () => {
     const forbiddenColorRe = /\b(?:slate|emerald|amber|blue|red)-\d{2,3}\b|\bdark:/;
     const forbiddenIconRe = /\b(?:Sparkles|Bot|Wand2?|Cpu|Brain|Zap|Star)\b/;
     const forbiddenCopyRe = /npx\s+gurat-mcp|\bpro plan\b|\bupgrade to pro\b|\bsubscribe now\b/i;
@@ -557,5 +595,130 @@ describe('Task 6: Gurat AI Studio Drawer, TopBar Entry & AI/MCP Settings Tab', (
         false,
       );
     }
+
+    // Repo CLI uses real repository URL instead of placeholder
+    expect(aiMcpTabRaw).toContain('https://github.com/VarianRasa/gurat.git');
+    expect(aiMcpTabRaw).not.toContain('your-org/gurat');
+
+    // Drag handle is native button (no div role="button")
+    expect(aiDrawerRaw).not.toContain('role="button"');
+
+    // App.tsx Escape precedence handles local modals before aiDrawerOpen and stops propagation
+    expect(appRaw.indexOf('if (galleryOpen)')).toBeLessThan(appRaw.indexOf('if (aiDrawerOpen)'));
+    expect(appRaw).toContain('e.stopPropagation();');
+    expect(appRaw).toContain("throw new Error('Failed to save current project before switching.');");
+    expect(appRaw).toContain('return await handleRenameProject(projectId, name);');
+    expect(appRaw).toContain('Promise<{ ok: boolean; error?: string }>');
+    expect(aiDrawerRaw).toContain('if (e.key !== \'Escape\' || e.defaultPrevented || e.isComposing) return;');
+  });
+
+  it('enforces 44px mobile touch targets on quota refresh, Live Bridge switch, and Workspace language select, and gates Undo to latest mutating turn', async () => {
+    const { engine, emitSnapshot } = createMockEngine({ canUndo: true });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    const executor = createMockExecutor();
+    let step = 0;
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url === '/api/ai/status') {
+        return new Response(
+          JSON.stringify({
+            freeTierAvailable: true,
+            model: 'workers-ai',
+            remainingToday: 5,
+            dailyLimit: 10,
+            resetAt: '2027-01-03T00:00:00.000Z',
+            globalRemainingToday: 50,
+            globalDailyLimit: 100,
+            fallbackConfigured: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/ai/chat') {
+        step++;
+        if (step % 2 === 1) {
+          return new Response(
+            JSON.stringify({
+              text: `Mutate ${step}`,
+              toolCalls: [
+                {
+                  id: `tc-${step}`,
+                  name: 'draw_strokes',
+                  arguments: { strokes: [{ points: [[0, 0, 0], [1, 0, 0]] }] },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ text: `Finished turn ${step}`, toolCalls: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    act(() => {
+      useGuratStore.setState({
+        aiDrawerOpen: true,
+        aiProviderId: 'gurat-free',
+        settingsOpen: true,
+        settingsTab: 'workspace',
+      });
+    });
+
+    render(
+      <>
+        <AiStudioDrawer executor={executor} />
+        <SettingsModal onCreateFromTemplate={vi.fn()} />
+      </>,
+    );
+
+    // 44px mobile touch targets
+    const refreshBtn = screen.getByRole('button', { name: /refresh quota/i });
+    expect(refreshBtn.className).toContain('min-h-11');
+    expect(refreshBtn.className).toContain('min-w-11');
+
+    const langSelect = screen.getByLabelText(/interface language/i);
+    expect(langSelect.className).toContain('min-h-11');
+
+    fireEvent.click(screen.getByRole('tab', { name: /ai & mcp/i }));
+    const bridgeSwitch = screen.getByRole('switch', { name: /enable live tab bridge/i });
+    expect(bridgeSwitch.className).toContain('min-h-11');
+
+    // Drag handle is native <button>
+    const dragHandle = screen.getByRole('button', { name: /move assistant drawer/i });
+    expect(dragHandle.tagName).toBe('BUTTON');
+
+    // Only the latest mutating AI turn displays the Undo button
+    const promptInput = screen.getByLabelText(/prompt/i);
+    fireEvent.change(promptInput, { target: { value: 'First edit' } });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/finished turn 2/i)).toBeTruthy();
+    });
+    expect(screen.getAllByRole('button', { name: /undo last ai turn/i })).toHaveLength(1);
+
+    fireEvent.change(promptInput, { target: { value: 'Second edit' } });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/finished turn 4/i)).toBeTruthy();
+    });
+    expect(screen.getAllByRole('button', { name: /undo last ai turn/i })).toHaveLength(1);
+
+    // Clicking Undo marks turn 2 undone and prevents double-undo (and turn 1 stays hidden)
+    act(() => {
+      emitSnapshot({ canUndo: true });
+    });
+    const latestUndo = screen.getByRole('button', { name: /undo last ai turn/i }) as HTMLButtonElement;
+    fireEvent.click(latestUndo);
+    expect(engine.undo).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: /undo last ai turn/i })).toBeNull();
+    const undoneBtn = screen.getByRole('button', { name: /^undone$/i }) as HTMLButtonElement;
+    expect(undoneBtn.disabled).toBe(true);
+    fireEvent.click(undoneBtn);
+    expect(engine.undo).toHaveBeenCalledTimes(1);
   });
 });

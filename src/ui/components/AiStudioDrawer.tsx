@@ -133,11 +133,13 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
   const idPrefix = useId();
 
   const engine = useGuratStore((s) => s.engine);
+  const canUndo = useGuratStore((s) => s.snapshot.canUndo);
   const handedness = useGuratStore((s) => s.handedness);
   const aiProviderId = useGuratStore((s) => s.aiProviderId);
   const settingsOpen = useGuratStore((s) => s.settingsOpen);
   const mcpBridgeStatus = useGuratStore((s) => s.mcpBridgeStatus);
   const setAiDrawerOpen = useGuratStore((s) => s.setAiDrawerOpen);
+  const setAiRunning = useGuratStore((s) => s.setAiRunning);
   const setAiProviderId = useGuratStore((s) => s.setAiProviderId);
   const openSettings = useGuratStore((s) => s.openSettings);
   const showToast = useGuratStore((s) => s.showToast);
@@ -145,6 +147,7 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
   const isLeftHanded = handedness === 'left';
 
   const [messages, setMessages] = useState<DrawerMessage[]>([]);
+  const [undoneMessageIds, setUndoneMessageIds] = useState<ReadonlySet<string>>(() => new Set());
   const [draft, setDraft] = useState('');
   const [includeViewport, setIncludeViewport] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
@@ -188,17 +191,28 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
     }
   }, [visionSupported, includeViewport]);
 
+  const latestMutatingMsgId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msg = messages[i];
+      if (msg.role === 'assistant' && (msg.undoableMutations ?? 0) > 0) {
+        return msg.id;
+      }
+    }
+    return null;
+  }, [messages]);
+
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
       abortRef.current = null;
+      setAiRunning(false);
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
-  }, []);
+  }, [setAiRunning]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.isComposing) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
       const st = useGuratStore.getState();
       if (
         st.settingsOpen ||
@@ -346,15 +360,24 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
     copyTimerRef.current = setTimeout(() => setCopiedId(null), 1600);
   };
 
-  const handleUndoTurn = () => {
+  const handleUndoTurn = (msgId: string) => {
     if (!engine) return;
+    if (msgId !== latestMutatingMsgId) return;
+    if (undoneMessageIds.has(msgId)) return;
+    if (!useGuratStore.getState().snapshot.canUndo) return;
     engine.undo();
+    setUndoneMessageIds((prev) => {
+      const next = new Set(prev);
+      next.add(msgId);
+      return next;
+    });
     showToast(t('ai.drawer.undoDone'));
   };
 
   const handleApplyOfflineRecipe = async (recipeId: OfflineArtRecipeId, title: string) => {
     if (!executor || isRunning) return;
     setIsRunning(true);
+    setAiRunning(true);
     try {
       const result = await runOfflineArtRecipe(executor, recipeId);
       const replyText = result.ok
@@ -382,6 +405,7 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
       ]);
     } finally {
       setIsRunning(false);
+      setAiRunning(false);
     }
   };
 
@@ -449,6 +473,7 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
       setActiveSteps([]);
       setActiveStepTool(null);
       setIsRunning(true);
+      setAiRunning(true);
 
       const controller = new AbortController();
       abortRef.current = controller;
@@ -524,6 +549,7 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
         setActiveSteps([]);
         setActiveStepTool(null);
         setIsRunning(false);
+        setAiRunning(false);
       }
     },
     [
@@ -535,6 +561,7 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
       loadFreeStatus,
       locale,
       messages,
+      setAiRunning,
       t,
       visionSupported,
     ],
@@ -571,9 +598,8 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
       }`}
     >
       {/* Drag handle */}
-      <div
-        role="button"
-        tabIndex={0}
+      <button
+        type="button"
         aria-label={t('ai.drawer.dragHandle')}
         title={t('ai.drawer.dragHandle')}
         onPointerDown={handlePanelDragStart}
@@ -600,12 +626,12 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
             setPanelOffset({ x: 0, y: 0 });
           }
         }}
-        className={`hidden touch-none items-center justify-center border-b border-[var(--studio-divider)]/60 py-1 text-[var(--studio-fg-muted)] transition-colors hover:bg-[var(--studio-hover)] hover:text-[var(--studio-fg)] sm:flex ${
+        className={`hidden w-full touch-none items-center justify-center border-b border-[var(--studio-divider)]/60 py-1 text-[var(--studio-fg-muted)] transition-colors hover:bg-[var(--studio-hover)] hover:text-[var(--studio-fg)] sm:flex ${
           isDraggingPanel ? 'cursor-grabbing bg-[var(--studio-hover)]' : 'cursor-grab'
         }`}
       >
         <GripHorizontal className="h-3.5 w-3.5 opacity-70" strokeWidth={1.75} aria-hidden="true" />
-      </div>
+      </button>
 
       {/* Header */}
       <div className="flex flex-col gap-2 border-b border-[var(--studio-divider)] px-3 py-2.5">
@@ -639,7 +665,10 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
             <button
               type="button"
               disabled={messages.length === 0 || isRunning}
-              onClick={() => setMessages([])}
+              onClick={() => {
+                setMessages([]);
+                setUndoneMessageIds(new Set());
+              }}
               aria-label={t('ai.drawer.clear')}
               title={t('ai.drawer.clear')}
               className="studio-btn min-h-11 min-w-11 sm:min-h-10 sm:min-w-10"
@@ -728,7 +757,7 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
               onClick={() => void loadFreeStatus()}
               aria-label={t('ai.quota.refresh')}
               title={t('ai.quota.refresh')}
-              className="studio-btn min-h-10 min-w-10 shrink-0 text-[var(--studio-fg-muted)]"
+              className="studio-btn min-h-11 min-w-11 shrink-0 text-[var(--studio-fg-muted)] sm:min-h-10 sm:min-w-10"
             >
               <RefreshCw
                 className={`h-3.5 w-3.5 ${freeStatusLoading ? 'animate-spin' : ''}`}
@@ -946,15 +975,19 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
                     <span>{copiedId === msg.id ? t('ai.drawer.copied') : t('ai.drawer.copyMessage')}</span>
                   </button>
                 ) : null}
-                {(msg.undoableMutations ?? 0) > 0 ? (
+                {msg.id === latestMutatingMsgId ? (
                   <button
                     type="button"
-                    disabled={!engine}
-                    onClick={handleUndoTurn}
+                    disabled={!engine || !canUndo || undoneMessageIds.has(msg.id)}
+                    onClick={() => handleUndoTurn(msg.id)}
                     className="studio-chip min-h-11 gap-1 px-2.5 text-[11px] sm:min-h-10"
                   >
                     <Undo2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
-                    <span>{t('ai.drawer.undoBatch')}</span>
+                    <span>
+                      {undoneMessageIds.has(msg.id)
+                        ? t('ai.drawer.undoneLabel')
+                        : t('ai.drawer.undoBatch')}
+                    </span>
                   </button>
                 ) : null}
               </div>

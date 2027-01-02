@@ -572,7 +572,7 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
                     id={`${idPrefix}-ui-locale`}
                     value={locale}
                     onChange={(e) => setLocale(e.target.value as Locale)}
-                    className="min-h-10 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-3 text-[12px] font-medium text-[var(--studio-fg)]"
+                    className="min-h-11 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-3 text-[12px] font-medium text-[var(--studio-fg)] sm:min-h-10"
                   >
                     {SUPPORTED_LOCALES.map((opt) => (
                       <option key={opt.id} value={opt.id} className="bg-[var(--studio-surface-elevated)]">

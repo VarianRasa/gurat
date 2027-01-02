@@ -1691,10 +1691,10 @@ export default function App() {
   );
 
   const handleRenameProject = useCallback(
-    async (id: string, rawName: string) => {
-      if (!engine) return;
+    async (id: string, rawName: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!engine) return { ok: false, error: 'Studio engine is not ready.' };
       const name = rawName.trim();
-      if (!name) return;
+      if (!name) return { ok: false, error: 'Project name cannot be empty.' };
       const store = projectStoreRef.current;
 
       if (id === engine.getSnapshot().projectId) {
@@ -1713,29 +1713,39 @@ export default function App() {
             }
             await refreshProjects(store);
             void pushSingleProjectToCloud(serialized, thumb);
-          } catch {
+          } catch (err) {
             if (hadPending) {
               scheduleEngineAutoSave(store, engine);
             }
             setSaveStatus('Save failed');
+            return {
+              ok: false,
+              error: err instanceof Error ? err.message : 'Failed to save renamed project.',
+            };
           }
         }
-        return;
+        return { ok: true };
       }
 
-      if (!store || !storageAvailableRef.current) return;
+      if (!store || !storageAvailableRef.current) {
+        return { ok: false, error: 'Project storage is unavailable.' };
+      }
       try {
         const existing = await store.loadProject(id);
         if (!existing) {
-          setImportError('Could not rename project because its saved data could not be loaded.');
-          return;
+          const message = 'Could not rename project because its saved data could not be loaded.';
+          setImportError(message);
+          return { ok: false, error: message };
         }
         const renamed = { ...existing, name, updatedAt: Date.now() };
         await store.saveProject(renamed);
         await refreshProjects(store);
         void pushSingleProjectToCloud(renamed, null);
+        return { ok: true };
       } catch (err) {
-        setImportError(err instanceof Error ? err.message : 'Failed to rename project.');
+        const message = err instanceof Error ? err.message : 'Failed to rename project.';
+        setImportError(message);
+        return { ok: false, error: message };
       }
     },
     [engine, pushSingleProjectToCloud, refreshProjects, scheduleEngineAutoSave],
@@ -2979,56 +2989,84 @@ export default function App() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (comicOpen) {
-        if (e.key === 'Escape') setComicOpen(false);
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          setComicOpen(false);
+        }
         return;
       }
       if (e.key === 'Escape') {
         if (pendingExternalImport) {
+          e.preventDefault();
+          e.stopPropagation();
           handleCloseExternalImport();
           return;
         }
         if (aiImageTo3DOpen) {
+          e.preventDefault();
+          e.stopPropagation();
           setAiImageTo3DOpen(false);
           return;
         }
         if (authModalOpen) {
+          e.preventDefault();
+          e.stopPropagation();
           closeAuthModal();
           return;
         }
         if (collabModalOpen) {
+          e.preventDefault();
+          e.stopPropagation();
           setCollabModalOpen(false);
           return;
         }
         if (publishModalOpen) {
+          e.preventDefault();
+          e.stopPropagation();
           closePublishModal();
           return;
         }
         if (communityOpen) {
+          e.preventDefault();
+          e.stopPropagation();
           closeCommunity();
           return;
         }
         if (customBrushModalOpen) {
+          e.preventDefault();
+          e.stopPropagation();
           closeCustomBrushStudio();
           return;
         }
         if (exportOpen) {
+          e.preventDefault();
+          e.stopPropagation();
           handleCloseExport();
           return;
         }
         if (studioHubOpen) {
+          e.preventDefault();
+          e.stopPropagation();
           setStudioHubOpen(false);
           return;
         }
         if (settingsOpen) {
+          e.preventDefault();
+          e.stopPropagation();
           setSettingsOpen(false);
           return;
         }
-        if (aiDrawerOpen) {
-          setAiDrawerOpen(false);
+        if (galleryOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          setGalleryOpen(false);
           return;
         }
-        if (galleryOpen) {
-          setGalleryOpen(false);
+        if (aiDrawerOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          setAiDrawerOpen(false);
           return;
         }
         const activeSnap = engine.getSnapshot();
@@ -3316,7 +3354,10 @@ export default function App() {
         const activeEngine = engineRef.current;
         const store = projectStoreRef.current;
         if (store) {
-          await flushAutoSaveNow(store);
+          const flushed = await flushAutoSaveNow(store);
+          if (!flushed) {
+            throw new Error('Failed to save current project before switching.');
+          }
         }
         const matchedTemplate = templateId
           ? STARTER_TEMPLATES.find((tpl) => tpl.id === templateId)
@@ -3325,6 +3366,8 @@ export default function App() {
         const project = matchedTemplate
           ? createProjectFromTemplate(createProjectId(), cleanName, matchedTemplate.id)
           : createDefaultProject(createProjectId(), cleanName);
+        setLayersCanvasId(null);
+        setOpenPopover('none');
         if (activeEngine) {
           activeEngine.hydrateProject(project);
         }
@@ -3340,9 +3383,14 @@ export default function App() {
         const store = projectStoreRef.current;
         const activeEngine = engineRef.current;
         if (!store || !storageAvailableRef.current) return null;
-        await flushAutoSaveNow(store);
+        const flushed = await flushAutoSaveNow(store);
+        if (!flushed) {
+          throw new Error('Failed to save current project before switching.');
+        }
         const loaded = await store.loadProject(projectId);
         if (!loaded) return null;
+        setLayersCanvasId(null);
+        setOpenPopover('none');
         if (activeEngine) {
           activeEngine.hydrateProject(loaded);
         }
@@ -3369,18 +3417,10 @@ export default function App() {
         }
       },
       async renameProject(projectId: string, name: string) {
-        try {
-          await handleRenameProject(projectId, name);
-          return { ok: true };
-        } catch (err) {
-          return {
-            ok: false,
-            error: err instanceof Error ? err.message : 'Failed to rename project.',
-          };
-        }
+        return await handleRenameProject(projectId, name);
       },
     }),
-    [flushAutoSaveNow, handleRenameProject, refreshProjects],
+    [flushAutoSaveNow, handleRenameProject, refreshProjects, setLayersCanvasId, setOpenPopover],
   );
 
   const aiExecutor = useMemo(

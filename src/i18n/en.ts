@@ -59,6 +59,7 @@ export const EN_MESSAGES = {
   'ai.drawer.offlineRecipesTitle': 'Offline starter recipes',
   'ai.drawer.applyRecipe': 'Apply',
   'ai.drawer.undoDone': 'Undid last AI turn.',
+  'ai.drawer.undoneLabel': 'Undone',
   'ai.drawer.openRouterConnectedToast': 'OpenRouter connected.',
   'ai.drawer.openRouterNotConfigured': 'Connect OpenRouter in AI & MCP settings before sending a message.',
   'ai.drawer.stepsUndoHint': '{{count}} scene change(s)',

@@ -159,6 +159,7 @@ export interface GuratStoreState {
   settingsOpen: boolean;
   settingsTab: SettingsTab;
   aiDrawerOpen: boolean;
+  aiRunning: boolean;
   aiProviderId: AiProviderId;
   mcpBridgeEnabled: boolean;
   mcpBridgeStatus: McpBridgeStatus;
@@ -226,6 +227,7 @@ export interface GuratStoreState {
   setLocale(locale: Locale): void;
   setAiDrawerOpen(open: boolean): void;
   toggleAiDrawer(): void;
+  setAiRunning(running: boolean): void;
   setAiProviderId(id: AiProviderId): void;
   setMcpBridgeEnabled(enabled: boolean): void;
   setMcpBridgeStatus(status: McpBridgeStatus): void;
@@ -334,6 +336,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   settingsOpen: false,
   settingsTab: 'workspace',
   aiDrawerOpen: false,
+  aiRunning: false,
   aiProviderId: 'gurat-free',
   mcpBridgeEnabled: false,
   mcpBridgeStatus: 'disconnected',
@@ -608,6 +611,10 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
 
   toggleAiDrawer() {
     get().setAiDrawerOpen(!get().aiDrawerOpen);
+  },
+
+  setAiRunning(aiRunning) {
+    set({ aiRunning });
   },
 
   setAiProviderId(aiProviderId) {

@@ -61,6 +61,7 @@ export const ID_MESSAGES: Record<keyof typeof EN_MESSAGES, string> = {
   'ai.drawer.offlineRecipesTitle': 'Resep awal luring',
   'ai.drawer.applyRecipe': 'Terapkan',
   'ai.drawer.undoDone': 'Giliran AI terakhir dibatalkan.',
+  'ai.drawer.undoneLabel': 'Dibatalkan',
   'ai.drawer.openRouterConnectedToast': 'OpenRouter terhubung.',
   'ai.drawer.openRouterNotConfigured': 'Hubungkan OpenRouter di pengaturan AI & MCP sebelum mengirim pesan.',
   'ai.drawer.stepsUndoHint': '{{count}} perubahan adegan',

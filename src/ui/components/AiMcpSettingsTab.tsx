@@ -171,7 +171,7 @@ function buildAgentSnippet(agent: AgentSnippetId, origin: string): string {
       );
     case 'repo-cli':
       return [
-        'git clone https://github.com/your-org/gurat.git',
+        'git clone https://github.com/VarianRasa/gurat.git',
         'cd gurat',
         'npm --prefix packages/gurat-mcp install',
         `GURAT_MCP_URL="${mcpUrl}" npm --prefix packages/gurat-mcp run mcp:install`,
@@ -1048,7 +1048,7 @@ export function AiMcpSettingsTab() {
             aria-checked={mcpBridgeEnabled}
             aria-label={t('settings.aiMcp.mcpEnable')}
             onClick={() => setMcpBridgeEnabled(!mcpBridgeEnabled)}
-            className={`relative inline-flex h-10 w-[52px] shrink-0 items-center rounded-full px-1 transition-colors ${
+            className={`relative inline-flex min-h-11 h-11 w-[52px] shrink-0 items-center rounded-full px-1 transition-colors sm:min-h-10 sm:h-10 ${
               mcpBridgeEnabled ? 'bg-[var(--studio-active-bg)]' : 'bg-[var(--studio-track)]'
             }`}
           >

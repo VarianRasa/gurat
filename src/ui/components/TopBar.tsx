@@ -134,6 +134,7 @@ export function TopBar({
   const openReleaseModal = useGuratStore((s) => s.openReleaseModal);
   const aiDrawerOpen = useGuratStore((s) => s.aiDrawerOpen);
   const toggleAiDrawer = useGuratStore((s) => s.toggleAiDrawer);
+  const aiRunning = useGuratStore((s) => s.aiRunning);
   const mcpBridgeStatus = useGuratStore((s) => s.mcpBridgeStatus);
   const { t } = useI18n();
 
@@ -870,14 +871,16 @@ export function TopBar({
               <span className="hidden text-[11.5px] font-medium tracking-tight lg:inline">
                 {t('ai.topbar.label')}
               </span>
-              {mcpBridgeStatus === 'connected' || mcpBridgeStatus === 'connecting' ? (
+              {aiRunning || mcpBridgeStatus === 'connected' || mcpBridgeStatus === 'connecting' ? (
                 <span
                   data-testid="ai-bridge-status-dot"
                   aria-hidden="true"
                   className={`absolute right-2 top-2 h-2 w-2 rounded-full ring-2 ring-[var(--studio-surface-elevated)] ${
-                    mcpBridgeStatus === 'connected'
-                      ? 'bg-[var(--studio-success)]'
-                      : 'bg-[var(--studio-warning)]'
+                    aiRunning
+                      ? 'bg-[var(--studio-accent)]'
+                      : mcpBridgeStatus === 'connected'
+                        ? 'bg-[var(--studio-success)]'
+                        : 'bg-[var(--studio-warning)]'
                   }`}
                 />
               ) : null}
