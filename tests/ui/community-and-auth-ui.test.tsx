@@ -373,6 +373,16 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
           },
         });
       }
+      if (url === '/api/payments/currency') {
+        return jsonResponse({
+          country: 'SG',
+          currency: 'SGD',
+          base: 'USD',
+          rates: { USD: 1, IDR: 16000, SGD: 1.35 },
+          source: 'live',
+          updatedAt: '2027-01-02T00:00:00.000Z',
+        });
+      }
       if (url === '/api/creators/budi3d') {
         return jsonResponse({
           creator: {
@@ -464,8 +474,9 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
     expect(await screen.findByText('Paid Dragon Study')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /unlock via creator pass/i }));
 
-    // Creator Profile loads with Follow + Midtrans + Stripe + honest Sandbox button
+    // Creator Profile loads with Follow + local SGD estimate + Midtrans + Stripe + honest Sandbox button
     expect(await screen.findByText('Budi Studio Pass')).toBeTruthy();
+    expect(await screen.findByText(/region: singapore \(sgd\)/i)).toBeTruthy();
     expect(screen.getByRole('button', { name: /pay with midtrans \(idr\)/i })).toBeTruthy();
     expect(screen.getByRole('button', { name: /pay with stripe \(usd\)/i })).toBeTruthy();
     const sandboxBtn = screen.getByRole('button', {
@@ -549,14 +560,25 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
     });
 
     let putTierPayload: unknown = null;
+    let persistedTier: Record<string, unknown> | null = null;
     let deletedArtworkId: string | null = null;
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url === '/api/payments/currency') {
+        return jsonResponse({
+          country: 'ID',
+          currency: 'IDR',
+          base: 'USD',
+          rates: { USD: 1, IDR: 16000 },
+          source: 'live',
+          updatedAt: '2027-01-02T00:00:00.000Z',
+        });
+      }
       if (url === `/api/creators/${user.username}`) {
         return jsonResponse({
           creator: user,
-          tier: null,
+          tier: persistedTier,
           followersCount: 2,
           activeSubscribersCount: 1,
           isFollowing: false,
@@ -569,9 +591,18 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
       if (url === '/api/payments/memberships') {
         return jsonResponse({ memberships: [] });
       }
+      if (url.startsWith('/api/community/artworks') && (!init?.method || init.method === 'GET')) {
+        return jsonResponse({ artworks: [myArt], limit: 36, offset: 0, hasMore: false });
+      }
       if (url === '/api/creators/tier' && init?.method === 'PUT') {
         putTierPayload = JSON.parse(String(init.body));
-        return jsonResponse({ tier: { id: 't-1', creatorId: user.id, ...(putTierPayload as object), updatedAt: '2026-12-30T00:00:00.000Z' } });
+        persistedTier = {
+          id: 't-1',
+          creatorId: user.id,
+          ...(putTierPayload as object),
+          updatedAt: '2027-01-02T00:00:00.000Z',
+        };
+        return jsonResponse({ tier: persistedTier });
       }
       if (url === '/api/community/artworks/my-art-1' && init?.method === 'DELETE') {
         deletedArtworkId = 'my-art-1';
@@ -594,18 +625,32 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
     );
 
     expect(await screen.findByLabelText(/tier title/i)).toBeTruthy();
+
+    // Unsaved tier starts honestly as Disabled (not falsely Enabled)
+    const enableSwitch = screen.getByRole('switch', { name: /enable tier/i });
+    expect(enableSwitch.getAttribute('aria-checked')).toBe('false');
+
     fireEvent.change(screen.getByLabelText(/tier title/i), {
       target: { value: 'Sketch Club Pass' },
     });
+
+    // Auto-convert IDR -> USD works automatically
+    fireEvent.change(screen.getByLabelText(/monthly price \(idr\)/i), {
+      target: { value: '32000' },
+    });
+    expect((screen.getByLabelText(/monthly price \(usd\)/i) as HTMLInputElement).value).toBe('2');
+
+    // Turning off Auto-convert allows independent custom IDR and USD prices
+    fireEvent.click(screen.getByLabelText(/auto-convert idr \/ usd/i));
     fireEvent.change(screen.getByLabelText(/monthly price \(idr\)/i), {
       target: { value: '35000' },
     });
     fireEvent.change(screen.getByLabelText(/monthly price \(usd\)/i), {
       target: { value: '4.5' },
     });
-    fireEvent.click(screen.getByRole('button', { name: /save tier/i }));
 
-    // Confirmation popup appears before saving active Creator Pass
+    // Clicking the Enable switch opens confirmation popup before activating
+    fireEvent.click(enableSwitch);
     expect(await screen.findByText(/confirm creator pass activation/i)).toBeTruthy();
     expect(putTierPayload).toBeNull();
 
@@ -614,9 +659,10 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
     expect(screen.queryByText(/confirm creator pass activation/i)).toBeNull();
     expect(useGuratStore.getState().communityOpen).toBe(true);
     expect(putTierPayload).toBeNull();
+    expect(enableSwitch.getAttribute('aria-checked')).toBe('false');
 
-    // Re-submit and click Yes to confirm activation
-    fireEvent.click(screen.getByRole('button', { name: /save tier/i }));
+    // Re-click Enable switch and click Yes to confirm activation
+    fireEvent.click(enableSwitch);
     expect(await screen.findByText(/confirm creator pass activation/i)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /yes, activate creator pass/i }));
 
@@ -628,6 +674,23 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
         priceUsdCents: 450,
         isActive: true,
       });
+    });
+    expect(enableSwitch.getAttribute('aria-checked')).toBe('true');
+
+    // Switch away to Artworks tab and return to My Studio: Enabled state persists!
+    fireEvent.click(screen.getByRole('tab', { name: /artworks/i }));
+    expect(await screen.findByText('My Temple Study')).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: /my studio/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: /enable tier/i }).getAttribute('aria-checked')).toBe('true');
+    });
+
+    // Clicking Enabled switch prompts disable confirmation and persists Disabled
+    fireEvent.click(screen.getByRole('switch', { name: /enable tier/i }));
+    expect(await screen.findByText(/confirm disable creator pass/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /yes, disable creator pass/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('switch', { name: /enable tier/i }).getAttribute('aria-checked')).toBe('false');
     });
 
     // Inline confirmed delete

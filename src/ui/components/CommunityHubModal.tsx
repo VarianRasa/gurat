@@ -38,6 +38,7 @@ import {
   downloadCommunityArtwork,
   downloadCommunityBrush,
   fetchCreatorProfile,
+  fetchCurrencyContext,
   formatIdr,
   formatShortDate,
   formatUsdCents,
@@ -60,10 +61,20 @@ import {
   type CommunityTab,
   type ContentReportReason,
   type CreatorProfileResponse,
+  type CreatorTier,
   type CurrencyCode,
   type MembershipItem,
   type PaymentProvider,
 } from '../../services/communityApi';
+import {
+  convertIdrToUsd,
+  convertUsdToIdr,
+  createFallbackCurrencyContext,
+  getCountryName,
+  getUsdToIdrRate,
+  resolveViewerLocalPrice,
+  type CurrencyContext,
+} from '../../services/currency';
 import { useGuratStore } from '../store/useGuratStore';
 import { Community3DPreviewModal } from './Community3DPreviewModal';
 
@@ -328,16 +339,22 @@ export function CommunityHubModal({
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileStatus, setProfileStatus] = useState<string | null>(null);
+  const [savedTier, setSavedTier] = useState<CreatorTier | null>(null);
   const [tierTitle, setTierTitle] = useState('');
   const [tierDescription, setTierDescription] = useState('');
   const [tierPriceIdr, setTierPriceIdr] = useState('0');
   const [tierPriceUsd, setTierPriceUsd] = useState('0');
-  const [tierActive, setTierActive] = useState(true);
+  const [tierActive, setTierActive] = useState(false);
+  const [autoConvertPrice, setAutoConvertPrice] = useState(true);
+  const [currencyCtx, setCurrencyCtx] = useState<CurrencyContext>(() =>
+    createFallbackCurrencyContext(authProviders?.viewerCountry),
+  );
   const [tierSaving, setTierSaving] = useState(false);
   const [tierError, setTierError] = useState<string | null>(null);
   const [passConfirm, setPassConfirm] = useState<
     | {
         kind: 'save-tier';
+        intent: 'enable' | 'disable' | 'update';
         payload: {
           title: string;
           description: string;
@@ -405,6 +422,18 @@ export function CommunityHubModal({
     setProfileError(null);
     setProfileStatus(null);
   }, [open, initialTab, initialCreatorUsername]);
+
+  // Load detected country and exchange rates when viewing Creator Pass pricing or My Studio
+  useEffect(() => {
+    if (!open || (activeTab !== 'creator' && activeTab !== 'dashboard')) return;
+    let active = true;
+    void fetchCurrencyContext(authProviders?.viewerCountry).then((ctx) => {
+      if (active) setCurrencyCtx(ctx);
+    });
+    return () => {
+      active = false;
+    };
+  }, [open, activeTab, authProviders?.viewerCountry]);
 
   // Debounce search query
   useEffect(() => {
@@ -524,6 +553,7 @@ export function CommunityHubModal({
         setProfileWebsiteUrl(profileRes.creator.websiteUrl ?? '');
       }
       if (profileRes.tier) {
+        setSavedTier(profileRes.tier);
         setTierTitle(profileRes.tier.title);
         setTierDescription(profileRes.tier.description);
         setTierPriceIdr(String(profileRes.tier.priceIdr));
@@ -536,11 +566,12 @@ export function CommunityHubModal({
         );
         setTierActive(profileRes.tier.isActive);
       } else {
+        setSavedTier(null);
         setTierTitle('Creator Pass');
         setTierDescription('');
         setTierPriceIdr('25000');
-        setTierPriceUsd('3');
-        setTierActive(true);
+        setTierPriceUsd(String(convertIdrToUsd(25000)));
+        setTierActive(false);
       }
     } catch (err) {
       setDashOffline(isOfflinePreviewError(err));
@@ -1071,22 +1102,66 @@ export function CommunityHubModal({
     }
   };
 
-  const commitSaveTier = async (payload: {
-    title: string;
-    description: string;
-    priceIdr: number;
-    priceUsdCents: number;
-    isActive: boolean;
-  }) => {
+  const buildTierPayload = (nextActive: boolean) => {
+    setTierError(null);
+    const trimmedTitle = tierTitle.trim();
+    if (!trimmedTitle) {
+      setTierError('Enter a title for your 30-Day Creator Pass tier.');
+      return null;
+    }
+    const priceIdr = Math.max(0, Math.round(Number(tierPriceIdr) || 0));
+    const usdFloat = Number(tierPriceUsd);
+    const priceUsdCents =
+      Number.isFinite(usdFloat) && usdFloat > 0 ? Math.round(usdFloat * 100) : 0;
+
+    if (nextActive && priceIdr === 0 && priceUsdCents === 0) {
+      setTierError('Enable at least IDR or USD pricing when the tier is active.');
+      return null;
+    }
+
+    return {
+      title: trimmedTitle,
+      description: tierDescription.trim(),
+      priceIdr,
+      priceUsdCents,
+      isActive: nextActive,
+    };
+  };
+
+  const commitSaveTier = async (
+    payload: {
+      title: string;
+      description: string;
+      priceIdr: number;
+      priceUsdCents: number;
+      isActive: boolean;
+    },
+    intent: 'enable' | 'disable' | 'update',
+  ) => {
     setTierSaving(true);
     setTierError(null);
     try {
-      await upsertMyCreatorTier(payload);
+      const res = await upsertMyCreatorTier(payload);
+      const nextTier = res.tier;
+      setSavedTier(nextTier);
+      setTierActive(nextTier.isActive);
+      setTierTitle(nextTier.title);
+      setTierDescription(nextTier.description);
+      setTierPriceIdr(String(nextTier.priceIdr));
+      setTierPriceUsd(
+        nextTier.priceUsdCents > 0
+          ? (nextTier.priceUsdCents / 100).toFixed(
+              nextTier.priceUsdCents % 100 === 0 ? 0 : 2,
+            )
+          : '0',
+      );
       setPassConfirm(null);
       showToast(
-        payload.isActive
-          ? 'Creator Pass activated and saved'
-          : 'Creator Pass tier saved',
+        intent === 'enable'
+          ? 'Creator Pass activated'
+          : intent === 'disable'
+            ? 'Creator Pass disabled'
+            : 'Creator Pass tier saved',
       );
     } catch (err) {
       setPassConfirm(null);
@@ -1096,38 +1171,55 @@ export function CommunityHubModal({
     }
   };
 
+  const handleToggleTierActive = () => {
+    const nextActive = !tierActive;
+    const payload = buildTierPayload(nextActive);
+    if (!payload) return;
+    setPassConfirm({
+      kind: 'save-tier',
+      intent: nextActive ? 'enable' : 'disable',
+      payload,
+    });
+  };
+
+  const handleTierPriceIdrChange = (raw: string) => {
+    setTierPriceIdr(raw);
+    if (!autoConvertPrice) return;
+    const idrNum = Number(raw);
+    if (!raw.trim() || !Number.isFinite(idrNum) || idrNum <= 0) {
+      setTierPriceUsd('0');
+      return;
+    }
+    setTierPriceUsd(String(convertIdrToUsd(idrNum, currencyCtx.rates)));
+  };
+
+  const handleTierPriceUsdChange = (raw: string) => {
+    setTierPriceUsd(raw);
+    if (!autoConvertPrice) return;
+    const usdNum = Number(raw);
+    if (!raw.trim() || !Number.isFinite(usdNum) || usdNum <= 0) {
+      setTierPriceIdr('0');
+      return;
+    }
+    setTierPriceIdr(String(convertUsdToIdr(usdNum, currencyCtx.rates)));
+  };
+
   const handleSaveTier = async (e: FormEvent) => {
     e.preventDefault();
-    setTierError(null);
-    const trimmedTitle = tierTitle.trim();
-    if (!trimmedTitle) {
-      setTierError('Enter a title for your 30-Day Creator Pass tier.');
+    const shouldActivate = !savedTier && !tierActive;
+    const nextActive = shouldActivate ? true : tierActive;
+    const payload = buildTierPayload(nextActive);
+    if (!payload) return;
+
+    if (shouldActivate) {
+      setPassConfirm({ kind: 'save-tier', intent: 'enable', payload });
       return;
     }
-    const priceIdr = Math.max(0, Math.round(Number(tierPriceIdr) || 0));
-    const usdFloat = Number(tierPriceUsd);
-    const priceUsdCents =
-      Number.isFinite(usdFloat) && usdFloat > 0 ? Math.round(usdFloat * 100) : 0;
-
-    if (tierActive && priceIdr === 0 && priceUsdCents === 0) {
-      setTierError('Enable at least IDR or USD pricing when the tier is active.');
+    if (nextActive) {
+      setPassConfirm({ kind: 'save-tier', intent: 'update', payload });
       return;
     }
-
-    const payload = {
-      title: trimmedTitle,
-      description: tierDescription.trim(),
-      priceIdr,
-      priceUsdCents,
-      isActive: tierActive,
-    };
-
-    if (tierActive) {
-      setPassConfirm({ kind: 'save-tier', payload });
-      return;
-    }
-
-    await commitSaveTier(payload);
+    await commitSaveTier(payload, 'update');
   };
 
   const handleToggleItemAccess = async (kind: 'artwork' | 'brush', id: string, current: AccessLevel) => {
@@ -1734,22 +1826,73 @@ export function CommunityHubModal({
               </div>
 
               <div className="flex shrink-0 flex-wrap items-baseline gap-2.5 tabular-nums sm:flex-col sm:items-end sm:gap-0.5">
-                {tier.priceIdr > 0 ? (
-                  <span className="text-[15px] font-semibold text-[var(--studio-fg)]">
-                    {formatIdr(tier.priceIdr)}
-                    <span className="text-[11.5px] font-normal text-[var(--studio-fg-muted)]">
-                      {' '}/ 30 days
-                    </span>
-                  </span>
-                ) : null}
-                {tier.priceUsdCents > 0 ? (
-                  <span className="text-[14px] font-semibold text-[var(--studio-fg)]">
-                    {formatUsdCents(tier.priceUsdCents)}
-                    <span className="text-[11.5px] font-normal text-[var(--studio-fg-muted)]">
-                      {' '}/ 30 days
-                    </span>
-                  </span>
-                ) : null}
+                {(() => {
+                  const localEstimate = resolveViewerLocalPrice(tier, currencyCtx);
+                  const countryLabel = getCountryName(currencyCtx.country);
+                  const preferUsdFirst = currencyCtx.currency !== 'IDR';
+                  return (
+                    <>
+                      {localEstimate && !localEstimate.isExactBillingCurrency ? (
+                        <span className="text-[15.5px] font-semibold text-[var(--studio-fg)]">
+                          ≈ {localEstimate.formatted}
+                          <span className="text-[11.5px] font-normal text-[var(--studio-fg-muted)]">
+                            {' '}/ 30 days{countryLabel ? ` (${currencyCtx.currency})` : ''}
+                          </span>
+                        </span>
+                      ) : null}
+                      {preferUsdFirst ? (
+                        <>
+                          {tier.priceUsdCents > 0 ? (
+                            <span
+                              className={
+                                localEstimate && !localEstimate.isExactBillingCurrency
+                                  ? 'text-[12px] font-medium text-[var(--studio-fg-muted)]'
+                                  : 'text-[15px] font-semibold text-[var(--studio-fg)]'
+                              }
+                            >
+                              {formatUsdCents(tier.priceUsdCents)}
+                              <span className="text-[11.5px] font-normal text-[var(--studio-fg-muted)]">
+                                {' '}/ 30 days
+                              </span>
+                            </span>
+                          ) : null}
+                          {tier.priceIdr > 0 ? (
+                            <span className="text-[12.5px] font-medium text-[var(--studio-fg-muted)]">
+                              {formatIdr(tier.priceIdr)}
+                              <span className="text-[11.5px] font-normal text-[var(--studio-fg-muted)]">
+                                {' '}/ 30 days
+                              </span>
+                            </span>
+                          ) : null}
+                        </>
+                      ) : (
+                        <>
+                          {tier.priceIdr > 0 ? (
+                            <span className="text-[15px] font-semibold text-[var(--studio-fg)]">
+                              {formatIdr(tier.priceIdr)}
+                              <span className="text-[11.5px] font-normal text-[var(--studio-fg-muted)]">
+                                {' '}/ 30 days
+                              </span>
+                            </span>
+                          ) : null}
+                          {tier.priceUsdCents > 0 ? (
+                            <span className="text-[13px] font-medium text-[var(--studio-fg-muted)]">
+                              {formatUsdCents(tier.priceUsdCents)}
+                              <span className="text-[11.5px] font-normal text-[var(--studio-fg-muted)]">
+                                {' '}/ 30 days
+                              </span>
+                            </span>
+                          ) : null}
+                        </>
+                      )}
+                      {countryLabel ? (
+                        <span className="text-[11px] font-normal text-[var(--studio-fg-muted)]">
+                          Region: {countryLabel} ({currencyCtx.currency})
+                        </span>
+                      ) : null}
+                    </>
+                  );
+                })()}
               </div>
             </div>
 
@@ -2059,17 +2202,27 @@ export function CommunityHubModal({
             onSubmit={(e) => void handleSaveTier(e)}
             className="flex flex-col gap-3 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] p-5"
           >
-            <div className="flex items-center justify-between gap-2">
-              <h4 className="text-[15px] font-semibold tracking-tight text-[var(--studio-fg)]">
-                30-Day Creator Pass Tier
-              </h4>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h4 className="text-[15px] font-semibold tracking-tight text-[var(--studio-fg)]">
+                  30-Day Creator Pass Tier
+                </h4>
+                <p className="mt-0.5 text-[11.5px] text-[var(--studio-fg-muted)]">
+                  {tierActive
+                    ? 'Active on your profile. Click Enabled to turn off or save updates below.'
+                    : savedTier
+                      ? 'Disabled on your profile. Click Disabled to re-enable with confirmation.'
+                      : 'Not active yet. Set your price below, then enable or save to activate.'}
+                </p>
+              </div>
               <button
                 type="button"
                 role="switch"
+                disabled={tierSaving}
                 aria-checked={tierActive}
                 aria-label="Enable Tier"
-                onClick={() => setTierActive((v) => !v)}
-                className={`studio-chip min-h-10 gap-2 px-3 ${
+                onClick={handleToggleTierActive}
+                className={`studio-chip min-h-10 shrink-0 gap-2 px-3 ${
                   tierActive ? 'studio-chip-active' : 'border border-[var(--studio-border)]'
                 }`}
               >
@@ -2123,6 +2276,22 @@ export function CommunityHubModal({
               />
             </div>
 
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 py-2 text-[11.5px]">
+              <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-[var(--studio-fg)]">
+                <input
+                  type="checkbox"
+                  checked={autoConvertPrice}
+                  onChange={(e) => setAutoConvertPrice(e.target.checked)}
+                  className="h-4 w-4 cursor-pointer accent-[var(--studio-accent)]"
+                />
+                <span>Auto-convert IDR / USD</span>
+              </label>
+              <span className="tabular-nums text-[var(--studio-fg-muted)]">
+                1 USD ≈ {formatIdr(Math.round(getUsdToIdrRate(currencyCtx.rates)))}
+                {currencyCtx.source === 'live' ? ' (live)' : ' (est.)'}
+              </span>
+            </div>
+
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <label
@@ -2137,7 +2306,7 @@ export function CommunityHubModal({
                   min={0}
                   step={1000}
                   value={tierPriceIdr}
-                  onChange={(e) => setTierPriceIdr(e.target.value)}
+                  onChange={(e) => handleTierPriceIdrChange(e.target.value)}
                   className="min-h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 text-[13px] tabular-nums text-[var(--studio-fg)] focus:border-[var(--studio-accent)] focus:outline-none"
                 />
               </div>
@@ -2154,11 +2323,31 @@ export function CommunityHubModal({
                   min={0}
                   step={0.5}
                   value={tierPriceUsd}
-                  onChange={(e) => setTierPriceUsd(e.target.value)}
+                  onChange={(e) => handleTierPriceUsdChange(e.target.value)}
                   className="min-h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 text-[13px] tabular-nums text-[var(--studio-fg)] focus:border-[var(--studio-accent)] focus:outline-none"
                 />
               </div>
             </div>
+
+            {(() => {
+              if (currencyCtx.currency === 'IDR' || currencyCtx.currency === 'USD') return null;
+              const previewTier = {
+                priceIdr: Math.max(0, Math.round(Number(tierPriceIdr) || 0)),
+                priceUsdCents: Math.max(0, Math.round((Number(tierPriceUsd) || 0) * 100)),
+              };
+              const localPreview = resolveViewerLocalPrice(previewTier, currencyCtx);
+              if (!localPreview) return null;
+              const countryLabel = getCountryName(currencyCtx.country);
+              return (
+                <p className="text-[11.5px] tabular-nums text-[var(--studio-fg-muted)]">
+                  Local estimate{countryLabel ? ` (${countryLabel})` : ''}: ≈{' '}
+                  <strong className="font-semibold text-[var(--studio-fg)]">
+                    {localPreview.formatted}
+                  </strong>{' '}
+                  / 30 days
+                </p>
+              );
+            })()}
 
             <button
               type="submit"
@@ -2800,6 +2989,7 @@ export function CommunityHubModal({
     {passConfirm !== null ? (() => {
       const isBusy = tierSaving || creatorBusyAction !== null;
       const isTierSave = passConfirm.kind === 'save-tier';
+      const tierIntent = isTierSave ? passConfirm.intent : null;
       const tierForCheckout = !isTierSave ? passConfirm.profile.tier : null;
       const formattedPrices = isTierSave
         ? [
@@ -2809,7 +2999,7 @@ export function CommunityHubModal({
               : null,
           ]
             .filter(Boolean)
-            .join(' / ')
+            .join(' / ') || 'Rp0'
         : passConfirm.provider === 'midtrans'
           ? formatIdr(tierForCheckout?.priceIdr ?? 0)
           : passConfirm.provider === 'stripe'
@@ -2825,16 +3015,45 @@ export function CommunityHubModal({
                 .filter(Boolean)
                 .join(' / ') || 'Rp0';
 
+      const checkoutLocalEstimate =
+        !isTierSave && tierForCheckout
+          ? resolveViewerLocalPrice(tierForCheckout, currencyCtx)
+          : null;
+      const checkoutBillingCurrency =
+        !isTierSave
+          ? passConfirm.provider === 'midtrans'
+            ? 'IDR'
+            : passConfirm.provider === 'stripe'
+              ? 'USD'
+              : null
+          : null;
+      const showLocalEstimateInConfirm =
+        checkoutLocalEstimate !== null &&
+        checkoutBillingCurrency !== null &&
+        checkoutLocalEstimate.currency !== checkoutBillingCurrency;
+
       const confirmHeading = isTierSave
-        ? 'Confirm Creator Pass Activation'
+        ? tierIntent === 'disable'
+          ? 'Confirm Disable Creator Pass'
+          : tierIntent === 'update'
+            ? 'Confirm Creator Pass Update'
+            : 'Confirm Creator Pass Activation'
         : passConfirm.provider === 'sandbox'
           ? 'Confirm 30-Day Test Pass Activation'
           : 'Confirm Creator Pass Purchase';
 
       const confirmActionLabel = isTierSave
-        ? tierSaving
-          ? 'Activating...'
-          : 'Yes, Activate Creator Pass'
+        ? tierIntent === 'disable'
+          ? tierSaving
+            ? 'Disabling...'
+            : 'Yes, Disable Creator Pass'
+          : tierIntent === 'update'
+            ? tierSaving
+              ? 'Saving...'
+              : 'Yes, Save Changes'
+            : tierSaving
+              ? 'Activating...'
+              : 'Yes, Activate Creator Pass'
         : passConfirm.provider === 'sandbox'
           ? creatorBusyAction !== null
             ? 'Activating...'
@@ -2885,7 +3104,9 @@ export function CommunityHubModal({
 
             <p className="text-[13px] leading-relaxed text-[var(--studio-fg-muted)]">
               {isTierSave
-                ? 'Please review your 30-Day Creator Pass details carefully before making it active.'
+                ? tierIntent === 'disable'
+                  ? 'Please review what happens when you disable your 30-Day Creator Pass tier.'
+                  : 'Please review your 30-Day Creator Pass details carefully before saving.'
                 : 'Please review the pass summary below before proceeding.'}
             </p>
 
@@ -2896,6 +3117,12 @@ export function CommunityHubModal({
                     <dt className="text-[var(--studio-fg-muted)]">Tier Title</dt>
                     <dd className="text-right font-semibold text-[var(--studio-fg)]">
                       {passConfirm.payload.title}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-[var(--studio-fg-muted)]">Status</dt>
+                    <dd className="text-right font-semibold text-[var(--studio-fg)]">
+                      {passConfirm.payload.isActive ? 'Enabled (Public)' : 'Disabled (Hidden)'}
                     </dd>
                   </div>
                   <div className="flex items-baseline justify-between gap-3">
@@ -2931,8 +3158,20 @@ export function CommunityHubModal({
                     <dt className="text-[var(--studio-fg-muted)]">Duration</dt>
                     <dd className="text-right font-medium text-[var(--studio-fg)]">30 days</dd>
                   </div>
+                  {showLocalEstimateInConfirm && checkoutLocalEstimate ? (
+                    <div className="flex items-baseline justify-between gap-3">
+                      <dt className="text-[var(--studio-fg-muted)]">
+                        Estimated ({checkoutLocalEstimate.currency})
+                      </dt>
+                      <dd className="text-right font-semibold tabular-nums text-[var(--studio-fg)]">
+                        ≈ {checkoutLocalEstimate.formatted}
+                      </dd>
+                    </div>
+                  ) : null}
                   <div className="flex items-baseline justify-between gap-3">
-                    <dt className="text-[var(--studio-fg-muted)]">Amount</dt>
+                    <dt className="text-[var(--studio-fg-muted)]">
+                      {showLocalEstimateInConfirm ? 'Billed Amount' : 'Amount'}
+                    </dt>
                     <dd className="text-right font-semibold tabular-nums text-[var(--studio-fg)]">
                       {formattedPrices}
                     </dd>
@@ -2952,7 +3191,19 @@ export function CommunityHubModal({
             </dl>
 
             <ul className="flex list-disc flex-col gap-1.5 pl-4 text-[12px] leading-relaxed text-[var(--studio-fg-muted)]">
-              {isTierSave ? (
+              {isTierSave && tierIntent === 'disable' ? (
+                <>
+                  <li>
+                    New supporters will no longer see or purchase your Creator Pass on Community Hub or Gurat Hub.
+                  </li>
+                  <li>
+                    Existing active subscribers keep access until their current 30-day period ends.
+                  </li>
+                  <li>
+                    You can re-enable your Creator Pass anytime from My Studio.
+                  </li>
+                </>
+              ) : isTierSave ? (
                 <>
                   <li>
                     Your Creator Pass price will be publicly visible on Community Hub and Gurat Hub.
@@ -3011,7 +3262,7 @@ export function CommunityHubModal({
                 disabled={isBusy}
                 onClick={() => {
                   if (passConfirm.kind === 'save-tier') {
-                    void commitSaveTier(passConfirm.payload);
+                    void commitSaveTier(passConfirm.payload, passConfirm.intent);
                   } else {
                     void handleCheckout(
                       passConfirm.profile,
@@ -3020,7 +3271,11 @@ export function CommunityHubModal({
                     );
                   }
                 }}
-                className="studio-chip studio-chip-active min-h-[44px] gap-2 px-4 font-semibold"
+                className={`studio-chip min-h-[44px] gap-2 px-4 font-semibold ${
+                  isTierSave && tierIntent === 'disable'
+                    ? 'studio-btn-danger border border-[var(--studio-border)]'
+                    : 'studio-chip-active'
+                }`}
               >
                 {isBusy ? (
                   <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} aria-hidden="true" />

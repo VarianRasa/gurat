@@ -4,6 +4,12 @@ import {
   type CustomBrushDefinition,
   type GrainTextureId,
 } from '../engine/core/types';
+import {
+  createFallbackCurrencyContext,
+  currencyForCountry,
+  FALLBACK_USD_RATES,
+  type CurrencyContext,
+} from './currency';
 
 export type AccessLevel = 'free' | 'subscribers';
 export type UserRole = 'user' | 'admin';
@@ -37,6 +43,7 @@ export interface AuthProvidersInfo {
     midtrans: boolean;
     sandbox: boolean;
   };
+  viewerCountry?: string | null;
   backendReady: boolean;
   storageReady: boolean;
 }
@@ -398,6 +405,36 @@ export function isValidBrushCategory(value: string): value is BrushCategory {
 // Auth API
 export function fetchAuthProviders(): Promise<AuthProvidersInfo> {
   return apiFetch<AuthProvidersInfo>('/api/auth/providers');
+}
+
+export async function fetchCurrencyContext(
+  countryHint?: string | null,
+): Promise<CurrencyContext> {
+  try {
+    const data = await apiFetch<Partial<CurrencyContext>>('/api/payments/currency');
+    const country =
+      typeof data.country === 'string' && data.country.length === 2
+        ? data.country.toUpperCase()
+        : countryHint ?? createFallbackCurrencyContext().country;
+    const rates: Record<string, number> =
+      data.rates && typeof data.rates === 'object'
+        ? { ...FALLBACK_USD_RATES, ...data.rates, USD: 1 }
+        : { ...FALLBACK_USD_RATES };
+    const currency =
+      typeof data.currency === 'string' && rates[data.currency.toUpperCase()]
+        ? data.currency.toUpperCase()
+        : currencyForCountry(country);
+    return {
+      country,
+      currency,
+      base: 'USD',
+      rates,
+      source: data.source === 'live' ? 'live' : 'fallback',
+      updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
+    };
+  } catch {
+    return createFallbackCurrencyContext(countryHint);
+  }
 }
 
 export function fetchMe(): Promise<{ user: AuthUser | null }> {
