@@ -173,8 +173,8 @@ function buildAgentSnippet(agent: AgentSnippetId, origin: string): string {
       return [
         'git clone https://github.com/VarianRasa/gurat.git',
         'cd gurat',
-        'npm --prefix packages/gurat-mcp install',
-        `GURAT_MCP_URL="${mcpUrl}" npm --prefix packages/gurat-mcp run mcp:install`,
+        'npm install',
+        `GURAT_MCP_URL="${origin}" npm run mcp:install`,
       ].join('\n');
     case 'other':
       return [
@@ -194,11 +194,11 @@ function buildAgentSnippet(agent: AgentSnippetId, origin: string): string {
           2,
         ),
         '',
-        '# Local stdio binary from repo build',
+        '# Local stdio binary from repo build (npm run mcp:build)',
         '[mcp_servers.gurat]',
         'command = "node"',
-        'args = ["packages/gurat-mcp/dist/index.js"]',
-        `env = { GURAT_MCP_URL = "${mcpUrl}", GURAT_API_KEY = "grt_pat_YOUR_KEY" }`,
+        `args = ["packages/gurat-mcp/dist/cli.mjs", "serve", "--url", "${origin}"]`,
+        'env = { GURAT_API_KEY = "grt_pat_YOUR_KEY" }',
       ].join('\n');
   }
 }
