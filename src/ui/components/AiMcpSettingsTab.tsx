@@ -20,6 +20,7 @@ import {
 import { useI18n, type TranslationKey } from '../../i18n';
 import {
   BYOK_VENDOR_PRESETS,
+  CURATED_VENDOR_MODELS,
   DEFAULT_OPENROUTER_MODEL,
   clearByokApiKey,
   detectOllamaModels,
@@ -34,6 +35,7 @@ import {
   type AiProviderId,
   type ByokVendorId,
   type FreeAiStatusResponse,
+  type ProviderModelInfo,
 } from '../../services/guratAi';
 import {
   clearStoredOpenRouterKey,
@@ -268,9 +270,12 @@ export function AiMcpSettingsTab() {
   const [byokTestState, setByokTestState] = useState<
     | { status: 'idle' }
     | { status: 'testing' }
-    | { status: 'ok'; ms: number }
+    | { status: 'ok'; ms: number; models: ProviderModelInfo[] }
     | { status: 'error'; message: string }
   >({ status: 'idle' });
+  const [byokDiscoveredModels, setByokDiscoveredModels] = useState<ProviderModelInfo[]>(
+    () => [...(CURATED_VENDOR_MODELS[initialByok.vendor] ?? [])],
+  );
 
   // Local Ollama
   const initialOllama = useMemo(() => readOllamaConfig(), []);
@@ -421,6 +426,7 @@ export function AiMcpSettingsTab() {
     const preset = BYOK_VENDOR_PRESETS[nextVendor];
     setByokModel(preset.defaultModel);
     setByokSupportsVision(preset.defaultVision);
+    setByokDiscoveredModels([...(CURATED_VENDOR_MODELS[nextVendor] ?? [])]);
     setByokTestState({ status: 'idle' });
   };
 
@@ -452,7 +458,11 @@ export function AiMcpSettingsTab() {
     setByokTestState({ status: 'testing' });
     const result = await testByokConnection(currentByokConfig(), candidateKey);
     if (result.ok) {
-      setByokTestState({ status: 'ok', ms: result.latencyMs ?? 1 });
+      const models = result.models && result.models.length > 0
+        ? result.models
+        : [...(CURATED_VENDOR_MODELS[byokVendor] ?? [])];
+      setByokDiscoveredModels(models);
+      setByokTestState({ status: 'ok', ms: result.latencyMs ?? 1, models });
     } else {
       setByokTestState({ status: 'error', message: result.error ?? 'Unknown error' });
     }
@@ -904,10 +914,49 @@ export function AiMcpSettingsTab() {
         </div>
 
         {byokTestState.status === 'ok' ? (
-          <p className="flex items-center gap-1.5 text-[12px] text-[var(--studio-success)]">
-            <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
-            <span>{t('settings.aiMcp.byokTestOk', { ms: byokTestState.ms })}</span>
-          </p>
+          <div className="flex flex-col gap-2">
+            <p className="flex items-center gap-1.5 text-[12px] text-[var(--studio-success)]">
+              <CheckCircle2 className="h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+              <span>{t('settings.aiMcp.byokTestOk', { ms: byokTestState.ms })}</span>
+            </p>
+            {byokDiscoveredModels.length > 0 ? (
+              <div className="flex flex-col gap-1.5 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] p-2.5">
+                <span className="text-[11px] font-medium text-[var(--studio-fg-muted)]">
+                  {t('settings.aiMcp.byokDiscoveredModels', { count: byokDiscoveredModels.length })}
+                </span>
+                <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto">
+                  {byokDiscoveredModels.slice(0, 20).map((m) => {
+                    const selected = byokModel.trim() === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setByokModel(m.id);
+                          setByokSupportsVision(m.supportsVision);
+                        }}
+                        className={`studio-chip min-h-9 px-2.5 text-[11px] ${
+                          selected ? 'studio-chip-active' : ''
+                        }`}
+                      >
+                        <span className="max-w-[180px] truncate">{m.id}</span>
+                        {m.supportsVision ? (
+                          <span className="ml-1 text-[10px] opacity-75">
+                            {t('ai.drawer.capBadge.vision')}
+                          </span>
+                        ) : null}
+                        {m.supportsReasoning ? (
+                          <span className="ml-1 text-[10px] opacity-75">
+                            {t('ai.drawer.capBadge.reasoning')}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+          </div>
         ) : byokTestState.status === 'error' ? (
           <p role="alert" className="flex items-start gap-1.5 text-[12px] text-[var(--studio-danger)]">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />

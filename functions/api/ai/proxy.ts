@@ -13,9 +13,10 @@ import {
 import type { PagesContext } from '../_lib/types.ts';
 
 const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
+const ANTHROPIC_MODELS_URL = 'https://api.anthropic.com/v1/models';
 const DEFAULT_ANTHROPIC_VERSION = '2023-06-01';
 const ANTHROPIC_VERSION_RE = /^\d{4}-\d{2}-\d{2}$/;
-export const MAX_PROXY_REQUEST_BYTES = 512 * 1024;
+export const MAX_PROXY_REQUEST_BYTES = 1536 * 1024;
 export const MAX_PROXY_RESPONSE_BYTES = 4 * 1024 * 1024;
 export const MAX_PROXY_REQUESTS_PER_WINDOW = 60;
 export const PROXY_RATE_LIMIT_WINDOW_SEC = 600;
@@ -51,6 +52,7 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
 
   const parsedBody = await readBoundedJsonBody<{
     provider?: unknown;
+    action?: unknown;
     targetUrl?: unknown;
     apiKey?: unknown;
     payload?: unknown;
@@ -69,6 +71,7 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
     );
   }
   const provider = body.provider;
+  const action: 'chat' | 'list_models' = body.action === 'list_models' ? 'list_models' : 'chat';
 
   if (typeof body.apiKey !== 'string') {
     return errorResponse('apiKey is required.', 400);
@@ -82,20 +85,26 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
     return errorResponse('apiKey is invalid.', 400);
   }
 
-  if (!isPlainObject(body.payload)) {
-    return errorResponse('payload must be a JSON object.', 400);
+  let serializedPayload: string | undefined;
+  let wantsSse = false;
+  if (action === 'chat') {
+    if (!isPlainObject(body.payload)) {
+      return errorResponse('payload must be a JSON object.', 400);
+    }
+    serializedPayload = JSON.stringify(body.payload);
+    wantsSse = body.payload.stream === true;
   }
-
-  const serializedPayload = JSON.stringify(body.payload);
 
   let upstreamUrl: string;
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: body.payload.stream === true ? 'text/event-stream, application/json' : 'application/json',
+    Accept: wantsSse ? 'text/event-stream, application/json' : 'application/json',
   };
+  if (action === 'chat') {
+    headers['Content-Type'] = 'application/json';
+  }
 
   if (provider === 'anthropic') {
-    upstreamUrl = ANTHROPIC_MESSAGES_URL;
+    upstreamUrl = action === 'list_models' ? ANTHROPIC_MODELS_URL : ANTHROPIC_MESSAGES_URL;
     const requestedVersion =
       typeof body.anthropicVersion === 'string' &&
       ANTHROPIC_VERSION_RE.test(body.anthropicVersion.trim())
@@ -118,9 +127,9 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
   let upstream: Response;
   try {
     upstream = await fetch(upstreamUrl, {
-      method: 'POST',
+      method: action === 'list_models' ? 'GET' : 'POST',
       headers,
-      body: serializedPayload,
+      ...(serializedPayload !== undefined ? { body: serializedPayload } : {}),
       redirect: 'error',
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
@@ -134,7 +143,7 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
 
   const upstreamContentType = upstream.headers.get('content-type') ?? '';
   const isSse =
-    body.payload.stream === true &&
+    wantsSse &&
     upstream.ok &&
     upstreamContentType.toLowerCase().includes('text/event-stream') &&
     upstream.body !== null;

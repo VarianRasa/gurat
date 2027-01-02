@@ -6,11 +6,73 @@ export const DEFAULT_DAILY_GLOBAL_LIMIT = 200;
 export const DEFAULT_USER_DAILY_LIMIT = 30;
 export const DEFAULT_GUEST_DAILY_LIMIT = 10;
 
+export interface FreeAiModelDescriptor {
+  id: string;
+  label: string;
+  supportsVision: boolean;
+  supportsTools: boolean;
+  supportsReasoning: boolean;
+  reasoningLevels: Array<'off' | 'low' | 'medium' | 'high'>;
+}
+
+export const FREE_AI_AVAILABLE_MODELS: readonly FreeAiModelDescriptor[] = Object.freeze([
+  {
+    id: '@cf/meta/llama-4-scout-17b-16e-instruct',
+    label: 'Llama 4 Scout 17B (Vision + 3D Tools)',
+    supportsVision: true,
+    supportsTools: true,
+    supportsReasoning: false,
+    reasoningLevels: ['off'],
+  },
+  {
+    id: '@cf/mistralai/mistral-small-3.1-24b-instruct',
+    label: 'Mistral Small 3.1 24B (Vision + 3D Tools)',
+    supportsVision: true,
+    supportsTools: true,
+    supportsReasoning: false,
+    reasoningLevels: ['off'],
+  },
+  {
+    id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+    label: 'Llama 3.3 70B Fast (3D Tools)',
+    supportsVision: false,
+    supportsTools: true,
+    supportsReasoning: false,
+    reasoningLevels: ['off'],
+  },
+  {
+    id: '@cf/qwen/qwq-32b',
+    label: 'QwQ 32B (Reasoning + 3D Tools)',
+    supportsVision: false,
+    supportsTools: true,
+    supportsReasoning: true,
+    reasoningLevels: ['off', 'low', 'medium', 'high'],
+  },
+]);
+
 const FREE_AI_VISION_MODEL_RE =
   /(?:llama-4|llama-3\.2-\d+b-vision|mistral-small-3\.1|gemma-3|llava|qwen2\.?5?-vl|pixtral|vision|multimodal)/i;
 
+const FREE_AI_REASONING_MODEL_RE = /(?:qwq|deepseek-r1|qwen3|thinking|reasoner)/i;
+
 export function inferFreeAiModelSupportsVision(model: string): boolean {
   return FREE_AI_VISION_MODEL_RE.test(model);
+}
+
+export function inferFreeAiModelSupportsReasoning(model: string): boolean {
+  return FREE_AI_REASONING_MODEL_RE.test(model);
+}
+
+export function resolveAllowedFreeAiModel(env: PagesEnv, requestedModel?: unknown): string {
+  const defaultModel = resolveFreeAiModel(env);
+  if (typeof requestedModel !== 'string') return defaultModel;
+  const trimmed = requestedModel.trim();
+  if (!trimmed) return defaultModel;
+  if (trimmed === defaultModel) return trimmed;
+  if (FREE_AI_AVAILABLE_MODELS.some((m) => m.id === trimmed)) {
+    return trimmed;
+  }
+  return defaultModel;
 }
 
 const BLOCKED_HOSTS = new Set([
@@ -135,6 +197,7 @@ export interface FreeAiQuotaStatus {
   freeTierAvailable: boolean;
   model: string;
   supportsVision: boolean;
+  availableModels: FreeAiModelDescriptor[];
   remainingToday: number;
   dailyLimit: number;
   resetAt: string;
@@ -363,6 +426,21 @@ export async function getFreeAiQuotaStatus(
   const fallbackConfigured = isFallbackConfigured(env);
   const model = resolveFreeAiModel(env);
   const supportsVision = inferFreeAiModelSupportsVision(model);
+  const availableModels: FreeAiModelDescriptor[] = FREE_AI_AVAILABLE_MODELS.some((m) => m.id === model)
+    ? [...FREE_AI_AVAILABLE_MODELS]
+    : [
+        {
+          id: model,
+          label: model,
+          supportsVision,
+          supportsTools: true,
+          supportsReasoning: inferFreeAiModelSupportsReasoning(model),
+          reasoningLevels: inferFreeAiModelSupportsReasoning(model)
+            ? ['off', 'low', 'medium', 'high']
+            : ['off'],
+        },
+        ...FREE_AI_AVAILABLE_MODELS,
+      ];
   const hasEngine = Boolean(env.AI || fallbackConfigured);
 
   if (!db) {
@@ -370,6 +448,7 @@ export async function getFreeAiQuotaStatus(
       freeTierAvailable: false,
       model,
       supportsVision,
+      availableModels,
       remainingToday: 0,
       dailyLimit,
       resetAt: resetAtIso,
@@ -392,6 +471,7 @@ export async function getFreeAiQuotaStatus(
     freeTierAvailable: hasEngine,
     model,
     supportsVision,
+    availableModels,
     remainingToday,
     dailyLimit,
     resetAt: resetAtIso,

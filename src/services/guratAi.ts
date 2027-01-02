@@ -9,95 +9,61 @@ import type {
   GuratCommandExecutor,
   ToolImagePayload,
 } from '../engine/ai/types';
+import {
+  CURATED_FREE_MODELS,
+  CURATED_VENDOR_MODELS,
+  discoverProviderModels,
+  inferModelInfo,
+  resolveProviderCapabilities,
+  type AIProviderAdapter,
+  type AiBillingMode,
+  type AiChatMessage,
+  type AiFileAttachment,
+  type AiModelDiscoveryResult,
+  type AiPermissionMode,
+  type AiProviderAdapter,
+  type AiProviderId,
+  type AiProviderStepRequest,
+  type AiProviderStepResponse,
+  type AiToolCallRequest,
+  type ByokConfig,
+  type ByokVendorId,
+  type FreeAiModelDescriptor,
+  type FreeAiStatusResponse,
+  type LocalOllamaConfig,
+  type ProviderCapabilities,
+  type ProviderModelInfo,
+  type ReasoningLevel,
+} from '../engine/ai/providers';
 import { translate, type Locale } from '../i18n';
 import { readStoredOpenRouterKey } from './openRouterOAuth';
 
-export type AiProviderId =
-  | 'gurat-free'
-  | 'openrouter-oauth'
-  | 'byok'
-  | 'local-ollama'
-  | 'offline-helper';
-
-export type ByokVendorId =
-  | 'openai'
-  | 'anthropic'
-  | 'gemini'
-  | 'openrouter'
-  | 'groq'
-  | 'deepseek'
-  | 'together'
-  | 'custom';
-
-export type AiBillingMode = 'free' | 'byok' | 'metered';
-
-export interface ByokConfig {
-  vendor: ByokVendorId;
-  model: string;
-  baseUrl?: string;
-  rememberKeyLocally: boolean;
-  supportsVision?: boolean;
-}
-
-export interface LocalOllamaConfig {
-  baseUrl: string;
-  model: string;
-  supportsVision?: boolean;
-}
-
-export interface FreeAiStatusResponse {
-  freeTierAvailable: boolean;
-  model: string;
-  supportsVision?: boolean;
-  remainingToday: number;
-  dailyLimit: number;
-  resetAt: string;
-  globalRemainingToday: number;
-  globalDailyLimit: number;
-  fallbackConfigured: boolean;
-}
-
-export interface AiChatMessage {
-  role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string;
-  toolCallId?: string;
-  name?: string;
-  toolCalls?: AiToolCallRequest[];
-  images?: ToolImagePayload[];
-}
-
-export interface AiToolCallRequest {
-  id: string;
-  name: string;
-  arguments: Record<string, unknown>;
-}
-
-export interface AiProviderStepRequest {
-  messages: AiChatMessage[];
-  tools: ToolJsonSchema[];
-  signal?: AbortSignal;
-  onTextDelta?: (delta: string) => void;
-}
-
-export type AiProviderStepResponse =
-  | {
-      ok: true;
-      text: string;
-      toolCalls: AiToolCallRequest[];
-    }
-  | {
-      ok: false;
-      errorCode: string;
-      error: string;
-      resetAt?: string;
-    };
-
-export interface AiProviderAdapter {
-  readonly id: AiProviderId;
-  readonly billingMode: AiBillingMode;
-  readonly supportsVision: boolean;
-  chatStep(req: AiProviderStepRequest): Promise<AiProviderStepResponse>;
-}
+export {
+  CURATED_FREE_MODELS,
+  CURATED_VENDOR_MODELS,
+  discoverProviderModels,
+  inferModelInfo,
+  resolveProviderCapabilities,
+  type AIProviderAdapter,
+  type AiBillingMode,
+  type AiChatMessage,
+  type AiFileAttachment,
+  type AiModelDiscoveryResult,
+  type AiPermissionMode,
+  type AiProviderAdapter,
+  type AiProviderId,
+  type AiProviderStepRequest,
+  type AiProviderStepResponse,
+  type AiToolCallRequest,
+  type ByokConfig,
+  type ByokVendorId,
+  type FreeAiModelDescriptor,
+  type FreeAiStatusResponse,
+  type LocalOllamaConfig,
+  type ProviderCapabilities,
+  type ProviderModelInfo,
+  type ReasoningLevel,
+};
 
 export interface AiLoopStepInfo {
   stepIndex: number;
@@ -106,6 +72,12 @@ export interface AiLoopStepInfo {
   ok?: boolean;
   summary?: string;
   error?: string;
+}
+
+export interface ToolApprovalRequest {
+  tool: GuratAiToolName;
+  args: Record<string, unknown>;
+  reason: string;
 }
 
 export interface GuratAiTurnOptions {
@@ -118,10 +90,16 @@ export interface GuratAiTurnOptions {
   onTextDelta?: (delta: string) => void;
   onStepStart?: (step: AiLoopStepInfo) => void;
   onStepComplete?: (step: AiLoopStepInfo) => void;
+  onToolApprovalRequest?: (req: ToolApprovalRequest) => Promise<boolean>;
   signal?: AbortSignal;
   includeViewportImage?: boolean;
   referenceImages?: ToolImagePayload[];
+  attachments?: AiFileAttachment[];
   autoFitCamera?: boolean;
+  permissionMode?: AiPermissionMode;
+  reasoningLevel?: ReasoningLevel;
+  temperature?: number;
+  webSearch?: boolean;
   maxSteps?: number;
   toolSchemaMode?: 'full' | 'compact';
   enforceToolCallForEdits?: boolean;
@@ -130,6 +108,7 @@ export interface GuratAiTurnOptions {
   openRouterApiKey?: string;
   openRouterModel?: string;
   openRouterSupportsVision?: boolean;
+  freeModel?: string;
   freeSupportsVision?: boolean;
   ollamaConfig?: LocalOllamaConfig;
   fetchImpl?: typeof fetch;
@@ -604,6 +583,86 @@ function formatToolsForAnthropic(tools: ToolJsonSchema[]): Record<string, unknow
   }));
 }
 
+function buildTextAttachmentSuffix(attachments?: AiFileAttachment[]): string {
+  if (!attachments || attachments.length === 0) return '';
+  const blocks: string[] = [];
+  for (const att of attachments) {
+    if (att.kind === 'text' && att.textContent) {
+      const clipped =
+        att.textContent.length > 24_000
+          ? `${att.textContent.slice(0, 24_000)}\n...[truncated]`
+          : att.textContent;
+      blocks.push(`\n\n--- Attached file: ${att.name} (${att.mimeType || 'text/plain'}) ---\n${clipped}\n--- End of ${att.name} ---`);
+    } else if (att.kind === 'document' && !att.base64) {
+      blocks.push(`\n\n[Attached document: ${att.name} (${att.mimeType})]`);
+    }
+  }
+  return blocks.join('');
+}
+
+function classifyHttpProviderError(status: number, message: string): { errorCode: string; message: string } {
+  const lower = message.toLowerCase();
+  if (status === 401 || status === 403 || /invalid api key|unauthorized|authentication|incorrect api key/i.test(lower)) {
+    return {
+      errorCode: 'INVALID_API_KEY',
+      message: `Authentication failed (HTTP ${status}): ${message}. Check your API key in AI & MCP settings.`,
+    };
+  }
+  if (status === 429 || /rate limit|quota|insufficient_quota|credit|billing/i.test(lower)) {
+    return {
+      errorCode: 'QUOTA_EXCEEDED',
+      message: `Provider quota or rate limit reached (HTTP ${status}): ${message}`,
+    };
+  }
+  if (/does not support tools|tool.?use.*not supported|function.?call.*not supported/i.test(lower)) {
+    return {
+      errorCode: 'TOOLS_UNSUPPORTED',
+      message: `Selected model does not support tool calling: ${message}. Switch to a tool-capable model.`,
+    };
+  }
+  return { errorCode: 'PROVIDER_ERROR', message };
+}
+
+export function requiresToolApproval(
+  tool: GuratAiToolName,
+  args: Record<string, unknown>,
+  permissionMode: AiPermissionMode,
+): { required: boolean; reason: string } {
+  if (permissionMode === 'full-access') {
+    return { required: false, reason: '' };
+  }
+  const spec = getToolSpec(tool);
+  if (spec?.category === 'read') {
+    return { required: false, reason: '' };
+  }
+  if (permissionMode === 'ask') {
+    return {
+      required: true,
+      reason: `Approve tool "${tool}" to modify the Gurat scene or project.`,
+    };
+  }
+  // Default 'auto' mode: auto-run drawing/camera/light tools; ask for destructive or project-level actions
+  if (tool === 'manage_projects' && args.action !== 'list_cloud') {
+    return {
+      required: true,
+      reason: `Approve project action "${String(args.action ?? 'modify')}" via manage_projects.`,
+    };
+  }
+  if (tool === 'export_artwork') {
+    return {
+      required: true,
+      reason: `Approve exporting artwork (${String(args.format ?? 'file')}).`,
+    };
+  }
+  if (tool === 'transform_objects' && args.action === 'delete') {
+    return {
+      required: true,
+      reason: 'Approve deleting selected scene objects.',
+    };
+  }
+  return { required: false, reason: '' };
+}
+
 function formatMessagesForOpenAi(
   messages: AiChatMessage[],
   includeImages: boolean,
@@ -657,16 +716,37 @@ function formatMessagesForOpenAi(
       continue;
     }
 
-    if (msg.role === 'user' && includeImages && msg.images && msg.images.length > 0) {
+    if (msg.role === 'user') {
+      const fullText = `${msg.content}${buildTextAttachmentSuffix(msg.attachments)}`;
+      const imageUrls: string[] = [];
+      if (includeImages && msg.images && msg.images.length > 0) {
+        for (const img of msg.images) {
+          imageUrls.push(`data:${img.mimeType};base64,${img.base64}`);
+        }
+      }
+      if (includeImages && msg.attachments && msg.attachments.length > 0) {
+        for (const att of msg.attachments) {
+          if (att.kind === 'image' && att.base64) {
+            imageUrls.push(`data:${att.mimeType};base64,${att.base64}`);
+          }
+        }
+      }
+      if (imageUrls.length > 0) {
+        out.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: fullText },
+            ...imageUrls.map((url) => ({
+              type: 'image_url',
+              image_url: { url },
+            })),
+          ],
+        });
+        continue;
+      }
       out.push({
         role: 'user',
-        content: [
-          { type: 'text', text: msg.content },
-          ...msg.images.map((img) => ({
-            type: 'image_url',
-            image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
-          })),
-        ],
+        content: fullText,
       });
       continue;
     }
@@ -739,23 +819,47 @@ function formatMessagesForAnthropic(
       continue;
     }
 
+    const fullText = `${msg.content}${buildTextAttachmentSuffix(msg.attachments)}`;
+    const blocks: Record<string, unknown>[] = [{ type: 'text', text: fullText }];
     if (includeImages && msg.images && msg.images.length > 0) {
-      out.push({
-        role: 'user',
-        content: [
-          { type: 'text', text: msg.content },
-          ...msg.images.map((img) => ({
+      for (const img of msg.images) {
+        blocks.push({
+          type: 'image',
+          source: {
+            type: 'base64',
+            media_type: img.mimeType,
+            data: img.base64,
+          },
+        });
+      }
+    }
+    if (msg.attachments && msg.attachments.length > 0) {
+      for (const att of msg.attachments) {
+        if (includeImages && att.kind === 'image' && att.base64) {
+          blocks.push({
             type: 'image',
             source: {
               type: 'base64',
-              media_type: img.mimeType,
-              data: img.base64,
+              media_type: att.mimeType,
+              data: att.base64,
             },
-          })),
-        ],
-      });
+          });
+        } else if (att.kind === 'document' && att.base64 && att.mimeType === 'application/pdf') {
+          blocks.push({
+            type: 'document',
+            source: {
+              type: 'base64',
+              media_type: 'application/pdf',
+              data: att.base64,
+            },
+          });
+        }
+      }
+    }
+    if (blocks.length > 1) {
+      out.push({ role: 'user', content: blocks });
     } else {
-      out.push({ role: 'user', content: msg.content });
+      out.push({ role: 'user', content: fullText });
     }
   }
 
@@ -908,13 +1012,19 @@ async function readFreeChatSse(
 function createGuratFreeAdapter(
   fetchImpl: typeof fetch,
   supportsVision = true,
+  freeModel?: string,
 ): AiProviderAdapter {
+  const caps = resolveProviderCapabilities('gurat-free', {
+    selectedFreeModel: freeModel,
+  });
+  const effectiveVision = freeModel ? caps.supportsVision : supportsVision;
   return {
     id: 'gurat-free',
     billingMode: 'free',
-    supportsVision,
+    supportsVision: effectiveVision,
+    capabilities: caps,
     async chatStep(req) {
-      const messagesPayload = formatMessagesForOpenAi(req.messages, supportsVision);
+      const messagesPayload = formatMessagesForOpenAi(req.messages, effectiveVision);
       let res: Response;
       try {
         res = await fetchImpl('/api/ai/chat', {
@@ -927,6 +1037,11 @@ function createGuratFreeAdapter(
             messages: messagesPayload,
             tools: formatToolsForOpenAi(req.tools),
             max_tokens: DEFAULT_MAX_TOKENS,
+            ...(freeModel ? { model: freeModel } : {}),
+            ...(typeof req.temperature === 'number' ? { temperature: req.temperature } : {}),
+            ...(req.reasoningLevel && req.reasoningLevel !== 'off' && caps.supportsReasoning
+              ? { reasoning_effort: req.reasoningLevel }
+              : {}),
             stream: true,
           }),
           signal: req.signal,
@@ -1003,12 +1118,21 @@ function createByokAdapter(
   fetchImpl: typeof fetch,
 ): AiProviderAdapter {
   const preset = BYOK_VENDOR_PRESETS[cfg.vendor];
-  const supportsVision = inferSupportsVision(cfg.model, cfg.supportsVision, preset.defaultVision);
+  const modelId = cfg.model || preset.defaultModel;
+  const modelInfo = inferModelInfo(modelId, cfg.vendor, {
+    ...(typeof cfg.supportsVision === 'boolean' ? { supportsVision: cfg.supportsVision } : {}),
+  });
+  const supportsVision = inferSupportsVision(modelId, cfg.supportsVision, preset.defaultVision);
+  const capabilities = resolveProviderCapabilities(id, {
+    byokConfig: cfg,
+    openRouterModel: id === 'openrouter-oauth' ? modelId : undefined,
+  });
 
   return {
     id,
     billingMode: 'byok',
     supportsVision,
+    capabilities,
     async chatStep(req) {
       const trimmedKey = apiKey.trim();
       if (!trimmedKey) {
@@ -1019,23 +1143,36 @@ function createByokAdapter(
         };
       }
 
+      const effort =
+        req.reasoningLevel && req.reasoningLevel !== 'off' && modelInfo.supportsReasoning
+          ? req.reasoningLevel
+          : undefined;
+
       try {
         let res: Response;
         if (preset.transport === 'proxy-anthropic') {
           const { system, messages } = formatMessagesForAnthropic(req.messages, supportsVision);
+          const thinkingBudget =
+            effort === 'high' ? 8192 : effort === 'medium' ? 4096 : effort === 'low' ? 1536 : 0;
+          const anthropicPayload: Record<string, unknown> = {
+            model: modelId,
+            max_tokens: thinkingBudget > 0 ? Math.max(DEFAULT_MAX_TOKENS, thinkingBudget + 2048) : DEFAULT_MAX_TOKENS,
+            ...(system ? { system } : {}),
+            messages,
+            tools: formatToolsForAnthropic(req.tools),
+          };
+          if (thinkingBudget > 0) {
+            anthropicPayload.thinking = { type: 'enabled', budget_tokens: thinkingBudget };
+          } else if (typeof req.temperature === 'number') {
+            anthropicPayload.temperature = req.temperature;
+          }
           res = await fetchImpl('/api/ai/proxy', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               provider: 'anthropic',
               apiKey: trimmedKey,
-              payload: {
-                model: cfg.model || preset.defaultModel,
-                max_tokens: DEFAULT_MAX_TOKENS,
-                ...(system ? { system } : {}),
-                messages,
-                tools: formatToolsForAnthropic(req.tools),
-              },
+              payload: anthropicPayload,
             }),
             signal: req.signal,
           });
@@ -1048,13 +1185,27 @@ function createByokAdapter(
               error: 'Enter a valid Base URL for the custom provider.',
             };
           }
-          const payload = {
-            model: cfg.model || preset.defaultModel,
+          const effectiveModel =
+            cfg.vendor === 'openrouter' && req.webSearch && !modelId.endsWith(':online')
+              ? `${modelId}:online`
+              : modelId;
+          const payload: Record<string, unknown> = {
+            model: effectiveModel,
             messages: formatMessagesForOpenAi(req.messages, supportsVision),
             tools: formatToolsForOpenAi(req.tools),
             max_tokens: DEFAULT_MAX_TOKENS,
             stream: false,
           };
+          if (typeof req.temperature === 'number' && !/^o[134]/i.test(modelId)) {
+            payload.temperature = req.temperature;
+          }
+          if (effort) {
+            if (cfg.vendor === 'openrouter') {
+              payload.reasoning = { effort };
+            } else {
+              payload.reasoning_effort = effort;
+            }
+          }
 
           const shouldProxy = preset.transport === 'proxy-openai' && !isLocalHttpUrl(endpoint);
           if (shouldProxy) {
@@ -1095,10 +1246,12 @@ function createByokAdapter(
         }
 
         if (!res.ok) {
+          const rawErr = redactSecret(extractErrorMessage(parsed, `HTTP ${res.status}`), trimmedKey);
+          const classified = classifyHttpProviderError(res.status, rawErr);
           return {
             ok: false,
-            errorCode: 'PROVIDER_ERROR',
-            error: redactSecret(extractErrorMessage(parsed, `HTTP ${res.status}`), trimmedKey),
+            errorCode: classified.errorCode,
+            error: classified.message,
           };
         }
 
@@ -1115,7 +1268,7 @@ function createByokAdapter(
         const msg = err instanceof Error ? err.message : 'Network request failed.';
         return {
           ok: false,
-          errorCode: 'NETWORK_ERROR',
+          errorCode: 'CORS_OR_NETWORK',
           error: redactSecret(msg, trimmedKey),
         };
       }
@@ -1151,6 +1304,8 @@ function createOllamaAdapter(
             model,
             messages: formatMessagesForOpenAi(req.messages, supportsVision),
             tools: formatToolsForOpenAi(req.tools),
+            ...(typeof req.temperature === 'number' ? { temperature: req.temperature } : {}),
+            ...(req.reasoningLevel && req.reasoningLevel !== 'off' ? { reasoning_effort: req.reasoningLevel } : {}),
             stream: false,
           }),
           signal: req.signal,
@@ -1192,7 +1347,7 @@ export async function testByokConnection(
   cfg: ByokConfig,
   apiKey: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ ok: boolean; error?: string; latencyMs?: number }> {
+): Promise<{ ok: boolean; error?: string; latencyMs?: number; models?: ProviderModelInfo[] }> {
   const trimmedKey = apiKey.trim();
   if (!trimmedKey) {
     return { ok: false, error: 'Enter an API key first.' };
@@ -1264,7 +1419,12 @@ export async function testByokConnection(
       );
       return { ok: false, error: errText, latencyMs };
     }
-    return { ok: true, latencyMs };
+    const discovery = await discoverProviderModels('byok', {
+      byokConfig: cfg,
+      apiKey: trimmedKey,
+      fetchImpl,
+    }).catch(() => ({ ok: false, models: [...(CURATED_VENDOR_MODELS[cfg.vendor] ?? [])], source: 'fallback' as const }));
+    return { ok: true, latencyMs, models: discovery.models };
   } catch (err) {
     const latencyMs = Math.max(1, Date.now() - started);
     const errText = redactSecret(
@@ -1369,7 +1529,7 @@ function resolveAdapter(opts: GuratAiTurnOptions): AiProviderAdapter | null {
   const fetchImpl = opts.fetchImpl ?? fetch;
   switch (opts.providerId) {
     case 'gurat-free':
-      return createGuratFreeAdapter(fetchImpl, opts.freeSupportsVision ?? true);
+      return createGuratFreeAdapter(fetchImpl, opts.freeSupportsVision ?? true, opts.freeModel);
     case 'openrouter-oauth': {
       const key = opts.openRouterApiKey ?? readStoredOpenRouterKey() ?? '';
       const model = opts.openRouterModel || DEFAULT_OPENROUTER_MODEL;
@@ -1467,13 +1627,19 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
         ? `${opts.userMessage}\n\n[Attached image: user's reference image to recreate in 3D.]`
         : opts.userMessage;
 
+  const attachments = opts.attachments && opts.attachments.length > 0 ? opts.attachments : undefined;
+  const hasImageAttachment = Boolean(
+    hasReferenceImages || (adapter.supportsVision && attachments?.some((a) => a.kind === 'image')),
+  );
+
   const messages: AiChatMessage[] = [
-    { role: 'system', content: buildGuratSystemPrompt(opts.locale, sceneSummary, hasReferenceImages) },
+    { role: 'system', content: buildGuratSystemPrompt(opts.locale, sceneSummary, hasImageAttachment) },
     ...(opts.history ?? []),
     {
       role: 'user',
       content: userContent,
       ...(initialImages ? { images: initialImages } : {}),
+      ...(attachments ? { attachments } : {}),
     },
   ];
 
@@ -1519,6 +1685,9 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
       messages,
       tools,
       signal: opts.signal,
+      ...(opts.reasoningLevel ? { reasoningLevel: opts.reasoningLevel } : {}),
+      ...(typeof opts.temperature === 'number' ? { temperature: opts.temperature } : {}),
+      ...(opts.webSearch ? { webSearch: true } : {}),
       onTextDelta: (delta) => {
         if (!delta) return;
         if (bufferDeltasThisTurn) {
@@ -1621,15 +1790,40 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
       opts.onStepStart?.(stepInfo);
 
       const spec = getToolSpec(call.name);
-      const execRes = spec
-        ? await opts.executor.execute(call.name as GuratAiToolName, call.arguments)
-        : {
+      const permMode: AiPermissionMode = opts.permissionMode ?? 'auto';
+      const approvalCheck = spec
+        ? requiresToolApproval(call.name as GuratAiToolName, call.arguments, permMode)
+        : { required: false, reason: '' };
+
+      let execRes;
+      if (approvalCheck.required && opts.onToolApprovalRequest) {
+        const approved = await opts.onToolApprovalRequest({
+          tool: call.name as GuratAiToolName,
+          args: call.arguments,
+          reason: approvalCheck.reason,
+        });
+        if (!approved) {
+          execRes = {
             ok: false,
             tool: call.name as GuratAiToolName,
-            summary: `Unknown tool "${call.name}".`,
-            errorCode: 'INVALID_ARGS' as const,
-            error: `Unknown tool "${call.name}".`,
+            summary: `User denied tool "${call.name}".`,
+            errorCode: 'FORBIDDEN' as const,
+            error: `User denied execution of "${call.name}".`,
           };
+        } else {
+          execRes = await opts.executor.execute(call.name as GuratAiToolName, call.arguments);
+        }
+      } else {
+        execRes = spec
+          ? await opts.executor.execute(call.name as GuratAiToolName, call.arguments)
+          : {
+              ok: false,
+              tool: call.name as GuratAiToolName,
+              summary: `Unknown tool "${call.name}".`,
+              errorCode: 'INVALID_ARGS' as const,
+              error: `Unknown tool "${call.name}".`,
+            };
+      }
 
       const pushedSteps =
         typeof execRes.undoStepsPushed === 'number' && Number.isFinite(execRes.undoStepsPushed)

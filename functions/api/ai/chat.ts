@@ -1,10 +1,11 @@
 import {
   consumeFreeAiQuota,
+  inferFreeAiModelSupportsReasoning,
   inferFreeAiModelSupportsVision,
   isFallbackConfigured,
   readBoundedJsonBody,
   redactSecret,
-  resolveFreeAiModel,
+  resolveAllowedFreeAiModel,
   validateSafeAiProxyUrl,
 } from '../_lib/aiGuard.ts';
 import { getSessionUser } from '../_lib/auth.ts';
@@ -553,6 +554,8 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
     maxTokens?: unknown;
     temperature?: unknown;
     stream?: unknown;
+    model?: unknown;
+    reasoning_effort?: unknown;
   }>(request, MAX_CHAT_PAYLOAD_BYTES, 'Chat payload');
 
   if (!parsedBody.ok) {
@@ -620,7 +623,10 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
   const provider: 'workers-ai' | 'fallback' = shouldUseFallback ? 'fallback' : 'workers-ai';
   const model = shouldUseFallback
     ? env.GURAT_FREE_AI_FALLBACK_MODEL!.trim()
-    : resolveFreeAiModel(env);
+    : resolveAllowedFreeAiModel(env, body.model);
+  const rawEffort = typeof body.reasoning_effort === 'string' ? body.reasoning_effort.trim().toLowerCase() : '';
+  const reasoningEffort =
+    rawEffort === 'low' || rawEffort === 'medium' || rawEffort === 'high' ? rawEffort : undefined;
 
   let normalized: NormalizedAiResult;
   const allowedToolNames = extractAllowedToolNames(tools);
@@ -632,6 +638,9 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
         max_tokens: maxTokens,
         temperature,
       };
+      if (reasoningEffort && inferFreeAiModelSupportsReasoning(model)) {
+        aiInput.reasoning_effort = reasoningEffort;
+      }
       if (tools && tools.length > 0) {
         aiInput.tools = tools;
       }

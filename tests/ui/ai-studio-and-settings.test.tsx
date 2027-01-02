@@ -952,4 +952,85 @@ describe('Task 6: Gurat AI Studio Drawer, TopBar Entry & AI/MCP Settings Tab', (
       true,
     );
   });
+
+  it('adapts dynamic capability controls per model (Thinking on QwQ 32B) and enforces Ask-first Approve/Deny tool confirmation', async () => {
+    const { engine } = createMockEngine({ canUndo: true });
+    detach = useGuratStore.getState().attachEngine(engine);
+    const executor = createMockExecutor();
+    let chatCall = 0;
+
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url === '/api/ai/status') {
+        return new Response(
+          JSON.stringify({
+            freeTierAvailable: true,
+            model: '@cf/meta/llama-4-scout-17b-16e-instruct',
+            supportsVision: true,
+            remainingToday: 10,
+            dailyLimit: 10,
+            resetAt: '2027-01-03T00:00:00.000Z',
+            globalRemainingToday: 200,
+            globalDailyLimit: 200,
+            fallbackConfigured: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/ai/chat') {
+        chatCall++;
+        if (chatCall === 1) {
+          return new Response(
+            JSON.stringify({
+              text: '',
+              toolCalls: [{ id: 'tc-ask-1', name: 'add_house', arguments: { roofStyle: 'gable' } }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ text: 'Built the approved 3D house.', toolCalls: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    act(() => {
+      useGuratStore.setState({ aiDrawerOpen: true, aiProviderId: 'gurat-free' });
+    });
+
+    render(<AiStudioDrawer executor={executor} />);
+
+    // Default Llama 4 Scout supports vision, does NOT show Thinking level dropdown
+    const modelSelect = screen.getByLabelText(/^model$/i) as HTMLSelectElement;
+    expect(modelSelect.value).toBe('@cf/meta/llama-4-scout-17b-16e-instruct');
+    expect(screen.queryByLabelText(/^thinking$/i)).toBeNull();
+
+    // Switch Free AI model to QwQ 32B (Reasoning) -> Thinking dropdown appears dynamically!
+    fireEvent.change(modelSelect, { target: { value: '@cf/qwen/qwq-32b' } });
+    const thinkingSelect = await screen.findByLabelText(/^thinking$/i) as HTMLSelectElement;
+    expect(thinkingSelect).toBeTruthy();
+    fireEvent.change(thinkingSelect, { target: { value: 'high' } });
+    expect(thinkingSelect.value).toBe('high');
+
+    // Switch permission mode to Ask first -> triggers Approve/Deny card before executing add_house
+    const permissionSelect = screen.getByLabelText(/^access$/i) as HTMLSelectElement;
+    fireEvent.change(permissionSelect, { target: { value: 'ask' } });
+
+    const input = screen.getByLabelText(/prompt/i);
+    fireEvent.change(input, { target: { value: 'Build a house' } });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+
+    const approveBtn = await screen.findByRole('button', { name: /^approve$/i });
+    expect(screen.getByRole('button', { name: /^deny$/i })).toBeTruthy();
+    expect(executor.execute).not.toHaveBeenCalledWith('add_house', expect.anything());
+
+    fireEvent.click(approveBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/built the approved 3d house\./i)).toBeTruthy();
+    });
+    expect(executor.execute).toHaveBeenCalledWith('add_house', expect.objectContaining({ roofStyle: 'gable' }));
+  });
 });

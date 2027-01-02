@@ -893,7 +893,7 @@ describe('BYOK AI CORS Proxy (/api/ai/proxy)', () => {
       headers: {
         'Content-Type': 'application/json',
         Origin: 'https://gurat.pages.dev',
-        'Content-Length': String(512 * 1024 + 1),
+        'Content-Length': String(1536 * 1024 + 1),
       },
       body: 'not-valid-json',
     });
@@ -919,7 +919,7 @@ describe('BYOK AI CORS Proxy (/api/ai/proxy)', () => {
       targetUrl: 'https://openrouter.ai/api/v1/chat/completions',
       apiKey: 'sk-ok',
       payload: { model: 'gpt-4o-mini', messages: [] },
-      extraPadding: 'p'.repeat(512 * 1024 + 128),
+      extraPadding: 'p'.repeat(1536 * 1024 + 128),
     });
     const proxyStreamReq = new Request('https://gurat.pages.dev/api/ai/proxy', {
       method: 'POST',
@@ -1094,5 +1094,73 @@ describe('CSP headers and wrangler.jsonc configuration', () => {
       visible: true,
     });
     expect(json.toolCalls[3].arguments).toEqual({ preset: 'iso' });
+  });
+
+  it('supports allowlisted Free AI model selection, reasoning_effort, and proxy action=list_models', async () => {
+    const ai = new MockWorkersAi(() => ({ response: 'Done.' }));
+    const { env } = createTestEnv({ AI: ai });
+
+    // Allowlisted reasoning model works and receives reasoning_effort
+    const qwqResp = await aiChatPost({
+      request: makeJsonRequest(
+        '/api/ai/chat',
+        'POST',
+        {
+          model: '@cf/qwen/qwq-32b',
+          reasoning_effort: 'high',
+          messages: [{ role: 'user', content: 'Plan a 3D house' }],
+          stream: false,
+        },
+        { ip: '198.51.100.81' },
+      ),
+      env,
+      params: {},
+    });
+    expect(qwqResp.status).toBe(200);
+    expect(ai.calls[0].model).toBe('@cf/qwen/qwq-32b');
+    expect((ai.calls[0].input as { reasoning_effort?: string }).reasoning_effort).toBe('high');
+
+    // Unlisted model falls back strictly to default server model
+    const unlistedResp = await aiChatPost({
+      request: makeJsonRequest(
+        '/api/ai/chat',
+        'POST',
+        {
+          model: '@cf/unapproved/arbitrary-model',
+          messages: [{ role: 'user', content: 'Hi' }],
+          stream: false,
+        },
+        { ip: '198.51.100.82' },
+      ),
+      env,
+      params: {},
+    });
+    expect(unlistedResp.status).toBe(200);
+    expect(ai.calls[1].model).toBe('@cf/meta/llama-4-scout-17b-16e-instruct');
+
+    // Proxy list_models calls Anthropic GET /v1/models cleanly
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(input)).toBe('https://api.anthropic.com/v1/models');
+      expect(init?.method).toBe('GET');
+      return new Response(JSON.stringify({ data: [{ id: 'claude-sonnet-4-20250514' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const listResp = await aiProxyPost({
+      request: makeJsonRequest(
+        '/api/ai/proxy',
+        'POST',
+        { provider: 'anthropic', action: 'list_models', apiKey: 'sk-ant-key' },
+        { ip: '198.51.100.83' },
+      ),
+      env,
+      params: {},
+    });
+    expect(listResp.status).toBe(200);
+    expect(((await listResp.json()) as { data: Array<{ id: string }> }).data[0].id).toBe(
+      'claude-sonnet-4-20250514',
+    );
   });
 });
