@@ -12,6 +12,7 @@ import {
   Orbit,
   Palette,
   PenTool,
+  Plug,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
@@ -53,6 +54,8 @@ import {
   type AppearanceLogoStyle,
   type AppearanceSurfaceStyle,
 } from '../appearance/AppearanceSettings';
+import { SUPPORTED_LOCALES, useI18n, type Locale } from '../../i18n';
+import { AiMcpSettingsTab } from './AiMcpSettingsTab';
 import { GuratLogo } from './GuratLogo';
 import { ShadcnThemeWorkbench } from './ShadcnThemeWorkbench';
 
@@ -442,8 +445,17 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
   const setTheme = useGuratStore((s) => s.setTheme);
   const setHandedness = useGuratStore((s) => s.setHandedness);
   const setSyncBackdropWithTheme = useGuratStore((s) => s.setSyncBackdropWithTheme);
+  const { locale, setLocale, t } = useI18n();
 
   const idPrefix = useId();
+  const tabs: Array<{ id: SettingsTab; label: string; icon: ReactNode }> = [
+    ...TABS,
+    {
+      id: 'ai-mcp',
+      label: t('settings.tab.aiMcp'),
+      icon: <Plug className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />,
+    },
+  ];
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -496,14 +508,14 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
           </button>
         </div>
 
-        {/* 4 Tabs */}
+        {/* Tabs */}
         <div className="border-b border-[var(--studio-divider)] px-4 py-2.5 sm:px-5">
           <div
             role="tablist"
             aria-label="Settings sections"
-            className="grid grid-cols-2 gap-1 rounded-2xl bg-[var(--studio-surface-subtle)] p-1 sm:grid-cols-4"
+            className="grid grid-cols-2 gap-1 rounded-2xl bg-[var(--studio-surface-subtle)] p-1 sm:grid-cols-4 md:grid-cols-5"
           >
-            {TABS.map((tab) => {
+            {tabs.map((tab) => {
               const active = settingsTab === tab.id;
               return (
                 <button
@@ -515,6 +527,8 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
                   aria-controls={`${idPrefix}-panel-${tab.id}`}
                   onClick={() => setSettingsTab(tab.id)}
                   className={`flex min-h-10 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-[12px] font-medium tracking-tight transition-colors ${
+                    tab.id === 'ai-mcp' ? 'col-span-2 sm:col-span-4 md:col-span-1' : ''
+                  } ${
                     active
                       ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)] shadow-xs'
                       : 'text-[var(--studio-fg-muted)] hover:text-[var(--studio-fg)]'
@@ -537,6 +551,40 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
               aria-labelledby={`${idPrefix}-tab-workspace`}
               className="flex flex-col gap-4"
             >
+              {/* Handedness */}
+              <div className="flex flex-col gap-2">
+                <div>
+                  <h3 className="text-[13px] font-semibold tracking-tight">
+                    {t('language.sectionTitle')}
+                  </h3>
+                  <p className="text-[11.5px] text-[var(--studio-fg-muted)]">
+                    {t('language.description')}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3.5 py-2.5">
+                  <label
+                    htmlFor={`${idPrefix}-ui-locale`}
+                    className="text-[12.5px] font-medium text-[var(--studio-fg)]"
+                  >
+                    {t('language.label')}
+                  </label>
+                  <select
+                    id={`${idPrefix}-ui-locale`}
+                    value={locale}
+                    onChange={(e) => setLocale(e.target.value as Locale)}
+                    className="min-h-10 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-3 text-[12px] font-medium text-[var(--studio-fg)]"
+                  >
+                    {SUPPORTED_LOCALES.map((opt) => (
+                      <option key={opt.id} value={opt.id} className="bg-[var(--studio-surface-elevated)]">
+                        {opt.nativeLabel}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="studio-divider-x" aria-hidden="true" />
+
               {/* Handedness */}
               <div className="flex flex-col gap-2">
                 <div>
@@ -2163,6 +2211,14 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
                   ))}
                 </div>
               </div>
+            </div>
+          ) : settingsTab === 'ai-mcp' ? (
+            <div
+              role="tabpanel"
+              id={`${idPrefix}-panel-ai-mcp`}
+              aria-labelledby={`${idPrefix}-tab-ai-mcp`}
+            >
+              <AiMcpSettingsTab />
             </div>
           ) : (
             <div

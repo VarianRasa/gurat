@@ -51,6 +51,7 @@ import type { MirrorPlaneConfig, ShapeKind } from '../../engine/core/types';
 import { useGuratStore } from '../store/useGuratStore';
 import { studios, type StudioId } from '../../engine/core/StudioController';
 import { CURRENT_VERSION } from '../../data/releases';
+import { useI18n } from '../../i18n';
 import { GuratLogo } from './GuratLogo';
 
 export interface TopBarProps {
@@ -131,6 +132,10 @@ export function TopBar({
   const toggleCollabDrawer = useGuratStore((s) => s.toggleCollabDrawer);
   const availableUpdateManifest = useGuratStore((s) => s.availableUpdateManifest);
   const openReleaseModal = useGuratStore((s) => s.openReleaseModal);
+  const aiDrawerOpen = useGuratStore((s) => s.aiDrawerOpen);
+  const toggleAiDrawer = useGuratStore((s) => s.toggleAiDrawer);
+  const mcpBridgeStatus = useGuratStore((s) => s.mcpBridgeStatus);
+  const { t } = useI18n();
 
   const isLeftHanded = handedness === 'left';
   const idPrefix = useId();
@@ -849,6 +854,33 @@ export function TopBar({
               <span className="hidden text-[11.5px] font-medium tracking-tight lg:inline">
                 Stage
               </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleAiDrawer}
+              aria-label={t('ai.topbar.label')}
+              aria-pressed={aiDrawerOpen}
+              title={t('ai.topbar.title')}
+              className={`studio-btn relative min-h-10 shrink-0 gap-1.5 lg:px-2.5 ${
+                aiDrawerOpen ? 'studio-btn-active' : ''
+              }`}
+            >
+              <PenTool className="h-4 w-4 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <span className="hidden text-[11.5px] font-medium tracking-tight lg:inline">
+                {t('ai.topbar.label')}
+              </span>
+              {mcpBridgeStatus === 'connected' || mcpBridgeStatus === 'connecting' ? (
+                <span
+                  data-testid="ai-bridge-status-dot"
+                  aria-hidden="true"
+                  className={`absolute right-2 top-2 h-2 w-2 rounded-full ring-2 ring-[var(--studio-surface-elevated)] ${
+                    mcpBridgeStatus === 'connected'
+                      ? 'bg-[var(--studio-success)]'
+                      : 'bg-[var(--studio-warning)]'
+                  }`}
+                />
+              ) : null}
             </button>
 
             <button

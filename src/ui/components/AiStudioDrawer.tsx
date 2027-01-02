@@ -1,0 +1,1104 @@
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  GripHorizontal,
+  Image as ImageIcon,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  PenTool,
+  Plug,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Square,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
+import type { LiveEngineExecutor } from '../../engine/ai/LiveEngineExecutor';
+import { useI18n, type TranslationKey } from '../../i18n';
+import {
+  BYOK_VENDOR_PRESETS,
+  DEFAULT_OPENROUTER_MODEL,
+  fetchFreeAiStatus,
+  readByokApiKey,
+  readByokConfig,
+  readOllamaConfig,
+  runGuratAiTurn,
+  type AiChatMessage,
+  type AiLoopStepInfo,
+  type AiProviderId,
+  type FreeAiStatusResponse,
+} from '../../services/guratAi';
+import {
+  OFFLINE_ART_RECIPES,
+  runOfflineArtRecipe,
+  type OfflineArtRecipeId,
+} from '../../services/offlineArtHelper';
+import { readStoredOpenRouterKey } from '../../services/openRouterOAuth';
+import { useGuratStore } from '../store/useGuratStore';
+
+export interface AiStudioDrawerProps {
+  executor: LiveEngineExecutor | null;
+}
+
+interface DrawerMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  steps?: AiLoopStepInfo[];
+  undoableMutations?: number;
+  errorCode?: string;
+  error?: string;
+  resetAt?: string;
+  retryPrompt?: string;
+}
+
+const OPENROUTER_MODEL_KEY = 'gurat-ai-openrouter-model-v1';
+const VISION_HINT_RE = /(gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|gemini|llava|pixtral|qwen.*vl|vision|gemma-3)/i;
+
+const PROVIDER_OPTIONS: ReadonlyArray<{ id: AiProviderId; labelKey: TranslationKey }> = [
+  { id: 'gurat-free', labelKey: 'ai.drawer.provider.gurat-free' },
+  { id: 'openrouter-oauth', labelKey: 'ai.drawer.provider.openrouter-oauth' },
+  { id: 'byok', labelKey: 'ai.drawer.provider.byok' },
+  { id: 'local-ollama', labelKey: 'ai.drawer.provider.local-ollama' },
+  { id: 'offline-helper', labelKey: 'ai.drawer.provider.offline-helper' },
+];
+
+const SWITCH_ALTERNATIVES: ReadonlyArray<{ id: AiProviderId; labelKey: TranslationKey }> = [
+  { id: 'openrouter-oauth', labelKey: 'ai.drawer.provider.openrouter-oauth' },
+  { id: 'byok', labelKey: 'ai.drawer.provider.byok' },
+  { id: 'local-ollama', labelKey: 'ai.drawer.provider.local-ollama' },
+  { id: 'offline-helper', labelKey: 'ai.drawer.provider.offline-helper' },
+];
+
+const STARTER_PROMPTS: ReadonlyArray<{ labelKey: TranslationKey; promptKey: TranslationKey }> = [
+  { labelKey: 'ai.starter.isoRoom.label', promptKey: 'ai.starter.isoRoom.prompt' },
+  { labelKey: 'ai.starter.layered2d.label', promptKey: 'ai.starter.layered2d.prompt' },
+  { labelKey: 'ai.starter.lighting.label', promptKey: 'ai.starter.lighting.prompt' },
+];
+
+function createMessageId(): string {
+  return `ai-msg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function readOpenRouterModel(): string {
+  try {
+    const val = window.localStorage.getItem(OPENROUTER_MODEL_KEY);
+    return val && val.trim().length > 0 ? val.trim() : DEFAULT_OPENROUTER_MODEL;
+  } catch {
+    return DEFAULT_OPENROUTER_MODEL;
+  }
+}
+
+function formatResetTime(raw?: string): string {
+  if (!raw) return 'UTC 00:00';
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) return raw;
+  return parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function providerSupportsVision(providerId: AiProviderId): boolean {
+  if (providerId === 'gurat-free' || providerId === 'offline-helper') return false;
+  if (providerId === 'openrouter-oauth') {
+    const model = readOpenRouterModel();
+    return VISION_HINT_RE.test(model);
+  }
+  if (providerId === 'byok') {
+    const cfg = readByokConfig();
+    if (typeof cfg.supportsVision === 'boolean') return cfg.supportsVision;
+    return BYOK_VENDOR_PRESETS[cfg.vendor].defaultVision || VISION_HINT_RE.test(cfg.model);
+  }
+  const ollama = readOllamaConfig();
+  return Boolean(ollama.supportsVision) || VISION_HINT_RE.test(ollama.model);
+}
+
+async function copyToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  return false;
+}
+
+export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
+  const { locale, t } = useI18n();
+  const idPrefix = useId();
+
+  const engine = useGuratStore((s) => s.engine);
+  const handedness = useGuratStore((s) => s.handedness);
+  const aiProviderId = useGuratStore((s) => s.aiProviderId);
+  const settingsOpen = useGuratStore((s) => s.settingsOpen);
+  const mcpBridgeStatus = useGuratStore((s) => s.mcpBridgeStatus);
+  const setAiDrawerOpen = useGuratStore((s) => s.setAiDrawerOpen);
+  const setAiProviderId = useGuratStore((s) => s.setAiProviderId);
+  const openSettings = useGuratStore((s) => s.openSettings);
+  const showToast = useGuratStore((s) => s.showToast);
+
+  const isLeftHanded = handedness === 'left';
+
+  const [messages, setMessages] = useState<DrawerMessage[]>([]);
+  const [draft, setDraft] = useState('');
+  const [includeViewport, setIncludeViewport] = useState(false);
+  const [isRunning, setIsRunning] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
+  const [activeSteps, setActiveSteps] = useState<AiLoopStepInfo[]>([]);
+  const [activeStepTool, setActiveStepTool] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [freeStatus, setFreeStatus] = useState<FreeAiStatusResponse | null>(null);
+  const [freeStatusError, setFreeStatusError] = useState(false);
+  const [freeStatusLoading, setFreeStatusLoading] = useState(false);
+  const [mobileExpanded, setMobileExpanded] = useState(false);
+
+  const [panelOffset, setPanelOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDraggingPanel, setIsDraggingPanel] = useState(false);
+
+  const panelRef = useRef<HTMLElement | null>(null);
+  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const panelDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    baseRect: { left: number; top: number; width: number; height: number };
+  } | null>(null);
+
+  const visionSupported = useMemo(
+    () => providerSupportsVision(aiProviderId),
+    [aiProviderId, settingsOpen],
+  );
+
+  useEffect(() => {
+    setPanelOffset({ x: 0, y: 0 });
+  }, [handedness]);
+
+  useEffect(() => {
+    if (!visionSupported && includeViewport) {
+      setIncludeViewport(false);
+    }
+  }, [visionSupported, includeViewport]);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      const st = useGuratStore.getState();
+      if (
+        st.settingsOpen ||
+        st.studioHubOpen ||
+        st.authModalOpen ||
+        st.communityOpen ||
+        st.publishModalOpen ||
+        st.collabModalOpen ||
+        st.customBrushModalOpen ||
+        st.aiImageTo3DOpen ||
+        st.releaseModalOpen ||
+        st.externalImportOpen
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setAiDrawerOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [setAiDrawerOpen]);
+
+  const loadFreeStatus = useCallback(async () => {
+    setFreeStatusLoading(true);
+    setFreeStatusError(false);
+    try {
+      const next = await fetchFreeAiStatus();
+      setFreeStatus(next);
+    } catch {
+      setFreeStatus(null);
+      setFreeStatusError(true);
+    } finally {
+      setFreeStatusLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (aiProviderId !== 'gurat-free') return;
+    let active = true;
+    setFreeStatusLoading(true);
+    setFreeStatusError(false);
+    fetchFreeAiStatus()
+      .then((next) => {
+        if (active) setFreeStatus(next);
+      })
+      .catch(() => {
+        if (active) {
+          setFreeStatus(null);
+          setFreeStatusError(true);
+        }
+      })
+      .finally(() => {
+        if (active) setFreeStatusLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [aiProviderId]);
+
+  useEffect(() => {
+    scrollEndRef.current?.scrollIntoView?.({ block: 'end' });
+  }, [messages.length, streamingText, activeSteps.length]);
+
+  const handlePanelDragStart = (e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const panelEl = panelRef.current;
+    if (!panelEl) return;
+    const rect = panelEl.getBoundingClientRect();
+    panelDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: panelOffset.x,
+      originY: panelOffset.y,
+      baseRect: {
+        left: rect.left - panelOffset.x,
+        top: rect.top - panelOffset.y,
+        width: rect.width,
+        height: rect.height,
+      },
+    };
+    setIsDraggingPanel(true);
+    if (typeof e.currentTarget.setPointerCapture === 'function') {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore in jsdom
+      }
+    }
+  };
+
+  const handlePanelDragMove = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = panelDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const rawX = drag.originX + (e.clientX - drag.startX);
+    const rawY = drag.originY + (e.clientY - drag.startY);
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
+    const margin = 8;
+    const minX = margin - drag.baseRect.left;
+    const maxX = Math.max(minX, vw - margin - drag.baseRect.width - drag.baseRect.left);
+    const minY = margin - drag.baseRect.top;
+    const maxY = Math.max(minY, vh - margin - Math.min(drag.baseRect.height, 140) - drag.baseRect.top);
+    setPanelOffset({
+      x: Math.round(Math.max(minX, Math.min(maxX, rawX))),
+      y: Math.round(Math.max(minY, Math.min(maxY, rawY))),
+    });
+  };
+
+  const handlePanelDragEnd = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = panelDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    panelDragRef.current = null;
+    setIsDraggingPanel(false);
+    if (typeof e.currentTarget.releasePointerCapture === 'function') {
+      try {
+        if (!e.currentTarget.hasPointerCapture || e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore
+      }
+    }
+  };
+
+  const buildHistory = useCallback((items: DrawerMessage[]): AiChatMessage[] => {
+    return items
+      .filter((m) => !m.error && m.text.trim().length > 0)
+      .slice(-8)
+      .map((m) => ({
+        role: m.role,
+        content: m.text,
+      }));
+  }, []);
+
+  const handleStop = () => {
+    abortRef.current?.abort();
+  };
+
+  const handleCopy = async (id: string, text: string) => {
+    const ok = await copyToClipboard(text);
+    if (!ok) return;
+    setCopiedId(id);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedId(null), 1600);
+  };
+
+  const handleUndoTurn = () => {
+    if (!engine) return;
+    engine.undo();
+    showToast(t('ai.drawer.undoDone'));
+  };
+
+  const handleApplyOfflineRecipe = async (recipeId: OfflineArtRecipeId, title: string) => {
+    if (!executor || isRunning) return;
+    setIsRunning(true);
+    try {
+      const result = await runOfflineArtRecipe(executor, recipeId);
+      const replyText = result.ok
+        ? t('ai.drawer.recipeApplied', { title })
+        : t('ai.drawer.errorGeneric', { message: result.error ?? result.summary });
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: createMessageId(),
+          role: 'assistant',
+          text: replyText,
+          steps: [
+            {
+              stepIndex: 0,
+              tool: 'run_studio_batch',
+              args: { label: title },
+              ok: result.ok,
+              summary: result.summary,
+              ...(result.error ? { error: result.error } : {}),
+            },
+          ],
+          undoableMutations: result.ok ? 1 : 0,
+          ...(!result.ok ? { errorCode: result.errorCode ?? 'EXECUTION_FAILED', error: replyText } : {}),
+        },
+      ]);
+    } finally {
+      setIsRunning(false);
+    }
+  };
+
+  const submitPrompt = useCallback(
+    async (rawPrompt: string) => {
+      const trimmed = rawPrompt.trim();
+      if (!trimmed || !executor || isRunning) return;
+
+      if (aiProviderId === 'byok' && !readByokApiKey()) {
+        setMessages((prev) => [
+          ...prev,
+          { id: createMessageId(), role: 'user', text: trimmed },
+          {
+            id: createMessageId(),
+            role: 'assistant',
+            text: '',
+            errorCode: 'MISSING_API_KEY',
+            error: t('ai.drawer.missingApiKey'),
+            retryPrompt: trimmed,
+          },
+        ]);
+        setDraft('');
+        return;
+      }
+
+      if (aiProviderId === 'openrouter-oauth' && !readStoredOpenRouterKey()) {
+        setMessages((prev) => [
+          ...prev,
+          { id: createMessageId(), role: 'user', text: trimmed },
+          {
+            id: createMessageId(),
+            role: 'assistant',
+            text: '',
+            errorCode: 'MISSING_API_KEY',
+            error: t('ai.drawer.openRouterNotConfigured'),
+            retryPrompt: trimmed,
+          },
+        ]);
+        setDraft('');
+        return;
+      }
+
+      if (aiProviderId === 'local-ollama' && !readOllamaConfig().model.trim()) {
+        setMessages((prev) => [
+          ...prev,
+          { id: createMessageId(), role: 'user', text: trimmed },
+          {
+            id: createMessageId(),
+            role: 'assistant',
+            text: '',
+            errorCode: 'MISSING_MODEL',
+            error: t('ai.drawer.missingOllamaModel'),
+            retryPrompt: trimmed,
+          },
+        ]);
+        setDraft('');
+        return;
+      }
+
+      const history = buildHistory(messages);
+      const userMsg: DrawerMessage = { id: createMessageId(), role: 'user', text: trimmed };
+      setMessages((prev) => [...prev, userMsg]);
+      setDraft('');
+      setStreamingText('');
+      setActiveSteps([]);
+      setActiveStepTool(null);
+      setIsRunning(true);
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      try {
+        const result = await runGuratAiTurn({
+          providerId: aiProviderId,
+          userMessage: trimmed,
+          history,
+          locale,
+          executor,
+          signal: controller.signal,
+          includeViewportImage: visionSupported && includeViewport,
+          openRouterModel: readOpenRouterModel(),
+          onTextDelta: (delta) => {
+            setStreamingText((prev) => prev + delta);
+          },
+          onStepStart: (step) => {
+            setActiveStepTool(step.tool);
+            setActiveSteps((prev) => [...prev, step]);
+          },
+          onStepComplete: (step) => {
+            setActiveStepTool(null);
+            setActiveSteps((prev) =>
+              prev.map((item) => (item.stepIndex === step.stepIndex ? step : item)),
+            );
+          },
+        });
+
+        const formattedError = result.ok
+          ? undefined
+          : result.errorCode === 'FREE_QUOTA_EXCEEDED'
+            ? t('ai.quota.exceeded', { resetAt: formatResetTime(result.resetAt) })
+            : result.errorCode === 'ABORTED'
+              ? t('ai.drawer.aborted')
+              : result.error || t('ai.drawer.networkError');
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: createMessageId(),
+            role: 'assistant',
+            text: result.text,
+            steps: result.steps,
+            undoableMutations: result.undoableMutations,
+            ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+            ...(formattedError ? { error: formattedError, retryPrompt: trimmed } : {}),
+            ...(result.resetAt ? { resetAt: result.resetAt } : {}),
+          },
+        ]);
+
+        if (aiProviderId === 'gurat-free' && result.errorCode !== 'ABORTED') {
+          void loadFreeStatus();
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : t('ai.drawer.networkError');
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: createMessageId(),
+            role: 'assistant',
+            text: '',
+            errorCode: 'NETWORK_ERROR',
+            error: t('ai.drawer.errorGeneric', { message }),
+            retryPrompt: trimmed,
+          },
+        ]);
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        setStreamingText('');
+        setActiveSteps([]);
+        setActiveStepTool(null);
+        setIsRunning(false);
+      }
+    },
+    [
+      aiProviderId,
+      buildHistory,
+      executor,
+      includeViewport,
+      isRunning,
+      loadFreeStatus,
+      locale,
+      messages,
+      t,
+      visionSupported,
+    ],
+  );
+
+  const hasMovedPanel = panelOffset.x !== 0 || panelOffset.y !== 0;
+
+  const bridgeDotClass =
+    mcpBridgeStatus === 'connected'
+      ? 'bg-[var(--studio-success)]'
+      : mcpBridgeStatus === 'connecting'
+        ? 'bg-[var(--studio-warning)]'
+        : mcpBridgeStatus === 'error'
+          ? 'bg-[var(--studio-danger)]'
+          : 'bg-[var(--studio-fg-muted)]/45';
+
+  return (
+    <aside
+      ref={panelRef}
+      aria-label={t('ai.drawer.title')}
+      style={
+        hasMovedPanel
+          ? { transform: `translate3d(${panelOffset.x}px, ${panelOffset.y}px, 0)` }
+          : undefined
+      }
+      className={`studio-popover studio-drawer-panel fixed bottom-2 left-2 right-2 z-30 flex max-w-[calc(100vw-16px)] flex-col overflow-hidden rounded-[20px] sm:bottom-[104px] sm:top-[calc(var(--gurat-topbar-h,68px)+8px)] sm:h-auto sm:max-h-[calc(100vh-var(--gurat-topbar-h,68px)-24px)] sm:w-[360px] ${
+        isDraggingPanel ? 'select-none' : ''
+      } ${
+        mobileExpanded
+          ? 'top-[calc(var(--gurat-topbar-h,68px)+8px)]'
+          : 'top-auto h-[58vh] max-h-[520px]'
+      } ${
+        isLeftHanded ? 'sm:left-4 sm:right-auto' : 'sm:left-auto sm:right-4'
+      }`}
+    >
+      {/* Drag handle */}
+      <div
+        role="button"
+        tabIndex={0}
+        aria-label={t('ai.drawer.dragHandle')}
+        title={t('ai.drawer.dragHandle')}
+        onPointerDown={handlePanelDragStart}
+        onPointerMove={handlePanelDragMove}
+        onPointerUp={handlePanelDragEnd}
+        onPointerCancel={handlePanelDragEnd}
+        onDoubleClick={() => setPanelOffset({ x: 0, y: 0 })}
+        onKeyDown={(e) => {
+          const step = e.shiftKey ? 32 : 12;
+          if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            setPanelOffset((p) => ({ x: p.x - step, y: p.y }));
+          } else if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            setPanelOffset((p) => ({ x: p.x + step, y: p.y }));
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            setPanelOffset((p) => ({ x: p.x, y: p.y - step }));
+          } else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            setPanelOffset((p) => ({ x: p.x, y: p.y + step }));
+          } else if (e.key === '0' || e.key === 'Home') {
+            e.preventDefault();
+            setPanelOffset({ x: 0, y: 0 });
+          }
+        }}
+        className={`hidden touch-none items-center justify-center border-b border-[var(--studio-divider)]/60 py-1 text-[var(--studio-fg-muted)] transition-colors hover:bg-[var(--studio-hover)] hover:text-[var(--studio-fg)] sm:flex ${
+          isDraggingPanel ? 'cursor-grabbing bg-[var(--studio-hover)]' : 'cursor-grab'
+        }`}
+      >
+        <GripHorizontal className="h-3.5 w-3.5 opacity-70" strokeWidth={1.75} aria-hidden="true" />
+      </div>
+
+      {/* Header */}
+      <div className="flex flex-col gap-2 border-b border-[var(--studio-divider)] px-3 py-2.5">
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <PenTool
+              className="h-4 w-4 shrink-0 text-[var(--studio-fg)]"
+              strokeWidth={1.8}
+              aria-hidden="true"
+            />
+            <h2 className="truncate text-[13.5px] font-semibold tracking-tight text-[var(--studio-fg)]">
+              {t('ai.drawer.title')}
+            </h2>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => openSettings('ai-mcp')}
+              title={t('ai.drawer.openSettings')}
+              aria-label={`${t('ai.drawer.liveBridgeButton')}: ${t(`settings.aiMcp.mcpStatus.${mcpBridgeStatus}` as TranslationKey)}`}
+              className="studio-chip min-h-11 gap-1.5 px-2.5 text-[11px] sm:min-h-10"
+            >
+              <Plug className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+              <span
+                aria-hidden="true"
+                className={`h-2 w-2 shrink-0 rounded-full ${bridgeDotClass}`}
+              />
+            </button>
+
+            <button
+              type="button"
+              disabled={messages.length === 0 || isRunning}
+              onClick={() => setMessages([])}
+              aria-label={t('ai.drawer.clear')}
+              title={t('ai.drawer.clear')}
+              className="studio-btn min-h-11 min-w-11 sm:min-h-10 sm:min-w-10"
+            >
+              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+
+            {hasMovedPanel ? (
+              <button
+                type="button"
+                onClick={() => setPanelOffset({ x: 0, y: 0 })}
+                aria-label={t('ai.drawer.resetPosition')}
+                title={t('ai.drawer.resetPosition')}
+                className="studio-btn hidden min-h-10 min-w-10 sm:inline-flex"
+              >
+                <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => setMobileExpanded((prev) => !prev)}
+              aria-label={mobileExpanded ? t('ai.drawer.collapseHeight') : t('ai.drawer.expandHeight')}
+              aria-expanded={mobileExpanded}
+              className="studio-btn min-h-11 min-w-11 sm:hidden"
+            >
+              {mobileExpanded ? (
+                <Minimize2 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAiDrawerOpen(false)}
+              aria-label={t('ai.drawer.close')}
+              title={t('ai.drawer.close')}
+              className="studio-btn min-h-11 min-w-11 sm:min-h-10 sm:min-w-10"
+            >
+              <X className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {/* Provider selector */}
+        <div className="flex items-center gap-2">
+          <label
+            htmlFor={`${idPrefix}-provider`}
+            className="shrink-0 text-[11.5px] font-medium text-[var(--studio-fg-muted)]"
+          >
+            {t('ai.drawer.providerLabel')}
+          </label>
+          <select
+            id={`${idPrefix}-provider`}
+            value={aiProviderId}
+            disabled={isRunning}
+            onChange={(e) => setAiProviderId(e.target.value as AiProviderId)}
+            className="min-h-11 min-w-0 flex-1 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-2.5 text-[12px] font-medium text-[var(--studio-fg)] sm:min-h-10"
+          >
+            {PROVIDER_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id} className="bg-[var(--studio-surface-elevated)]">
+                {t(opt.labelKey)}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Quota or offline status strip */}
+        {aiProviderId === 'gurat-free' ? (
+          <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--studio-fg-muted)]">
+            <span className="truncate">
+              {freeStatusLoading
+                ? t('settings.aiMcp.providerCardFreeLoading')
+                : freeStatusError || !freeStatus
+                  ? t('ai.quota.unavailable')
+                  : !freeStatus.freeTierAvailable
+                    ? t('ai.quota.unavailable')
+                    : t('ai.quota.remaining', {
+                        remaining: freeStatus.remainingToday,
+                        limit: freeStatus.dailyLimit,
+                      })}
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadFreeStatus()}
+              aria-label={t('ai.quota.refresh')}
+              title={t('ai.quota.refresh')}
+              className="studio-btn min-h-10 min-w-10 shrink-0 text-[var(--studio-fg-muted)]"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${freeStatusLoading ? 'animate-spin' : ''}`}
+                strokeWidth={1.8}
+                aria-hidden="true"
+              />
+            </button>
+          </div>
+        ) : aiProviderId === 'offline-helper' ? (
+          <p className="text-[11px] leading-snug text-[var(--studio-fg-muted)]">
+            {t('ai.drawer.offlineNote')}
+          </p>
+        ) : null}
+      </div>
+
+      {/* Body / Message Log */}
+      <div
+        role="log"
+        aria-live="polite"
+        className="studio-scrollbar flex flex-1 flex-col gap-3 overflow-y-auto px-3 py-3"
+      >
+        {messages.length === 0 && !isRunning ? (
+          <div className="flex flex-col gap-3">
+            <div className="rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3">
+              <p className="text-[13px] font-semibold tracking-tight text-[var(--studio-fg)]">
+                {t('ai.drawer.emptyTitle')}
+              </p>
+              <p className="mt-1 text-[12px] leading-relaxed text-[var(--studio-fg-muted)]">
+                {t('ai.drawer.emptyBody')}
+              </p>
+            </div>
+
+            {aiProviderId === 'offline-helper' ? (
+              <div className="flex flex-col gap-1.5">
+                <p className="px-0.5 text-[11px] font-medium uppercase tracking-wider text-[var(--studio-fg-muted)]">
+                  {t('ai.drawer.offlineRecipesTitle')}
+                </p>
+                {OFFLINE_ART_RECIPES.map((recipe) => {
+                  const title = t(recipe.titleKey);
+                  return (
+                    <button
+                      key={recipe.id}
+                      type="button"
+                      disabled={!executor || isRunning}
+                      onClick={() => void handleApplyOfflineRecipe(recipe.id, title)}
+                      className="flex min-h-11 flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 py-2.5 text-left transition-colors hover:bg-[var(--studio-hover)] sm:min-h-10"
+                    >
+                      <span className="text-[12.5px] font-semibold text-[var(--studio-fg)]">
+                        {title}
+                      </span>
+                      <span className="text-[11px] leading-snug text-[var(--studio-fg-muted)]">
+                        {t(recipe.descriptionKey)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {STARTER_PROMPTS.map((starter) => {
+                  const label = t(starter.labelKey);
+                  const prompt = t(starter.promptKey);
+                  return (
+                    <button
+                      key={starter.labelKey}
+                      type="button"
+                      disabled={!executor || isRunning}
+                      onClick={() => void submitPrompt(prompt)}
+                      className="flex min-h-11 flex-col items-start gap-0.5 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 py-2.5 text-left transition-colors hover:bg-[var(--studio-hover)] sm:min-h-10"
+                    >
+                      <span className="text-[12.5px] font-semibold text-[var(--studio-fg)]">
+                        {label}
+                      </span>
+                      <span className="line-clamp-2 text-[11px] leading-snug text-[var(--studio-fg-muted)]">
+                        {prompt}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {messages.map((msg) => (
+          <div
+            key={msg.id}
+            className={`flex flex-col gap-1.5 ${
+              msg.role === 'user' ? 'items-end' : 'items-start'
+            }`}
+          >
+            <span className="px-1 text-[10.5px] font-medium text-[var(--studio-fg-muted)]">
+              {msg.role === 'user' ? t('ai.drawer.userLabel') : t('ai.drawer.assistantLabel')}
+            </span>
+
+            {msg.text ? (
+              <div
+                className={`max-w-full whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-[12.5px] leading-relaxed ${
+                  msg.role === 'user'
+                    ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]'
+                    : 'border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] text-[var(--studio-fg)]'
+                }`}
+              >
+                {msg.text}
+              </div>
+            ) : null}
+
+            {msg.steps && msg.steps.length > 0 ? (
+              <div className="w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-2">
+                <p className="mb-1 text-[11px] font-semibold text-[var(--studio-fg-muted)]">
+                  {t('ai.drawer.stepsTitle', { count: msg.steps.length })}
+                </p>
+                <ul className="flex flex-col gap-1">
+                  {msg.steps.map((step) => (
+                    <li
+                      key={`${msg.id}-step-${step.stepIndex}`}
+                      className="flex items-start gap-1.5 text-[11px] leading-snug"
+                    >
+                      {step.ok === false ? (
+                        <AlertCircle
+                          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--studio-danger)]"
+                          strokeWidth={1.8}
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Check
+                          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--studio-success)]"
+                          strokeWidth={1.8}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <code className="font-mono text-[10.5px] font-medium text-[var(--studio-fg)]">
+                          {step.tool}
+                        </code>
+                        {step.error || step.summary ? (
+                          <p className="break-words text-[var(--studio-fg-muted)]">
+                            {step.error ?? step.summary}
+                          </p>
+                        ) : null}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {msg.error ? (
+              <div
+                role="alert"
+                className="flex w-full flex-col gap-2 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-danger-bg)] p-2.5 text-[12px] text-[var(--studio-danger)]"
+              >
+                <div className="flex items-start gap-1.5">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+                  <p className="min-w-0 break-words leading-snug">{msg.error}</p>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {msg.retryPrompt ? (
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => void submitPrompt(msg.retryPrompt!)}
+                      className="studio-chip min-h-11 gap-1 bg-[var(--studio-surface-elevated)] px-2.5 text-[11px] text-[var(--studio-fg)] sm:min-h-10"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                      <span>{t('ai.drawer.retry')}</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => openSettings('ai-mcp')}
+                    className="studio-chip min-h-11 bg-[var(--studio-surface-elevated)] px-2.5 text-[11px] text-[var(--studio-fg)] sm:min-h-10"
+                  >
+                    {t('ai.drawer.configureProvider')}
+                  </button>
+                </div>
+
+                {msg.errorCode === 'FREE_QUOTA_EXCEEDED' ? (
+                  <div className="flex flex-col gap-1 border-t border-[var(--studio-border)] pt-2">
+                    <span className="text-[11px] font-medium text-[var(--studio-fg)]">
+                      {t('ai.drawer.providerSwitchLabel')}
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {SWITCH_ALTERNATIVES.map((alt) => (
+                        <button
+                          key={alt.id}
+                          type="button"
+                          onClick={() => setAiProviderId(alt.id)}
+                          className="studio-chip min-h-11 bg-[var(--studio-surface-elevated)] px-2.5 text-[11px] text-[var(--studio-fg)] sm:min-h-10"
+                        >
+                          {t(alt.labelKey)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {msg.role === 'assistant' && (msg.text || (msg.undoableMutations ?? 0) > 0) ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {msg.text ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy(msg.id, msg.text)}
+                    aria-label={t('ai.drawer.copyMessage')}
+                    className="studio-chip min-h-11 gap-1 px-2.5 text-[11px] sm:min-h-10"
+                  >
+                    {copiedId === msg.id ? (
+                      <Check className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                    )}
+                    <span>{copiedId === msg.id ? t('ai.drawer.copied') : t('ai.drawer.copyMessage')}</span>
+                  </button>
+                ) : null}
+                {(msg.undoableMutations ?? 0) > 0 ? (
+                  <button
+                    type="button"
+                    disabled={!engine}
+                    onClick={handleUndoTurn}
+                    className="studio-chip min-h-11 gap-1 px-2.5 text-[11px] sm:min-h-10"
+                  >
+                    <Undo2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                    <span>{t('ai.drawer.undoBatch')}</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ))}
+
+        {messages.length > 0 && aiProviderId === 'offline-helper' && !isRunning ? (
+          <div className="flex flex-col gap-1.5 border-t border-[var(--studio-divider)] pt-2">
+            <span className="text-[11px] font-medium text-[var(--studio-fg-muted)]">
+              {t('ai.drawer.offlineRecipesTitle')}
+            </span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {OFFLINE_ART_RECIPES.map((recipe) => {
+                const title = t(recipe.titleKey);
+                return (
+                  <button
+                    key={recipe.id}
+                    type="button"
+                    disabled={!executor}
+                    onClick={() => void handleApplyOfflineRecipe(recipe.id, title)}
+                    className="studio-chip min-h-11 justify-start truncate px-2.5 text-left text-[11px] sm:min-h-10"
+                  >
+                    <span className="truncate">{title}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+
+        {isRunning ? (
+          <div className="flex flex-col gap-2 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3">
+            <div className="flex items-center gap-2 text-[12px] font-medium text-[var(--studio-fg)]">
+              <Loader2 className="h-4 w-4 animate-spin shrink-0" strokeWidth={1.8} aria-hidden="true" />
+              <span className="truncate">
+                {activeStepTool
+                  ? t('ai.drawer.stepRunning', { tool: activeStepTool })
+                  : t('ai.drawer.thinking')}
+              </span>
+            </div>
+            {streamingText ? (
+              <p className="whitespace-pre-wrap break-words text-[12px] leading-relaxed text-[var(--studio-fg)]">
+                {streamingText}
+              </p>
+            ) : null}
+            {activeSteps.length > 0 ? (
+              <ul className="flex flex-col gap-1 border-t border-[var(--studio-divider)] pt-1.5">
+                {activeSteps.map((step) => (
+                  <li
+                    key={`active-${step.stepIndex}`}
+                    className="flex items-center gap-1.5 font-mono text-[10.5px] text-[var(--studio-fg-muted)]"
+                  >
+                    {step.ok === undefined ? (
+                      <Loader2 className="h-3 w-3 animate-spin shrink-0" strokeWidth={1.8} aria-hidden="true" />
+                    ) : step.ok ? (
+                      <Check className="h-3 w-3 shrink-0 text-[var(--studio-success)]" strokeWidth={2} aria-hidden="true" />
+                    ) : (
+                      <AlertCircle className="h-3 w-3 shrink-0 text-[var(--studio-danger)]" strokeWidth={1.8} aria-hidden="true" />
+                    )}
+                    <span className="truncate">{step.tool}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+
+        <div ref={scrollEndRef} />
+      </div>
+
+      {/* Composer */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submitPrompt(draft);
+        }}
+        className="flex flex-col gap-2 border-t border-[var(--studio-divider)] p-3"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <label
+            htmlFor={`${idPrefix}-prompt`}
+            className="text-[11px] font-medium text-[var(--studio-fg-muted)]"
+          >
+            {t('ai.drawer.promptLabel')}
+          </label>
+        </div>
+
+        <textarea
+          id={`${idPrefix}-prompt`}
+          rows={2}
+          value={draft}
+          disabled={!executor}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void submitPrompt(draft);
+            }
+          }}
+          placeholder={t('ai.drawer.inputPlaceholder')}
+          className="w-full resize-none rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 py-2 text-[12.5px] leading-snug text-[var(--studio-fg)] placeholder:text-[var(--studio-fg-muted)]"
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex min-h-11 cursor-pointer items-center gap-1.5 text-[11px] text-[var(--studio-fg-muted)] sm:min-h-10">
+            <input
+              type="checkbox"
+              checked={visionSupported && includeViewport}
+              disabled={!visionSupported || isRunning}
+              onChange={(e) => setIncludeViewport(e.target.checked)}
+              className="h-4 w-4 rounded border border-[var(--studio-border)] accent-[var(--studio-accent)]"
+            />
+            <ImageIcon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span>{t('ai.drawer.includeViewport')}</span>
+          </label>
+
+          {isRunning ? (
+            <button
+              type="button"
+              onClick={handleStop}
+              className="studio-chip min-h-11 gap-1.5 border-[var(--studio-border)] bg-[var(--studio-danger-bg)] px-3 text-[12px] font-semibold text-[var(--studio-danger)] sm:min-h-10"
+            >
+              <Square className="h-3.5 w-3.5 shrink-0" strokeWidth={2} aria-hidden="true" />
+              <span>{t('ai.drawer.stop')}</span>
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!executor || draft.trim().length === 0}
+              className="studio-chip studio-chip-active min-h-11 gap-1.5 px-3 text-[12px] font-semibold sm:min-h-10"
+            >
+              <Send className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} aria-hidden="true" />
+              <span>{t('ai.drawer.send')}</span>
+            </button>
+          )}
+        </div>
+
+        {!visionSupported ? (
+          <p className="text-[10.5px] leading-snug text-[var(--studio-fg-muted)]">
+            {t('ai.drawer.visionUnsupported')}
+          </p>
+        ) : null}
+      </form>
+    </aside>
+  );
+}

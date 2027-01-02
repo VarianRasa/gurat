@@ -1,0 +1,561 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import aiDrawerRaw from '../../src/ui/components/AiStudioDrawer.tsx?raw';
+import aiMcpTabRaw from '../../src/ui/components/AiMcpSettingsTab.tsx?raw';
+import { EventBus } from '../../src/engine/core/EventBus';
+import {
+  createDefaultEngineSnapshot,
+  type EngineSnapshot,
+  type GuratEngine,
+  type GuratEngineEvents,
+} from '../../src/engine/core/GuratEngine';
+import type { LiveEngineExecutor } from '../../src/engine/ai/LiveEngineExecutor';
+import { useGuratStore } from '../../src/ui/store/useGuratStore';
+import { TopBar } from '../../src/ui/components/TopBar';
+import { SettingsModal } from '../../src/ui/components/SettingsModal';
+import { AiStudioDrawer } from '../../src/ui/components/AiStudioDrawer';
+
+function createMockEngine(initial?: Partial<EngineSnapshot>) {
+  const events = new EventBus<GuratEngineEvents>();
+  let snapshot: EngineSnapshot = {
+    ...createDefaultEngineSnapshot(),
+    ...initial,
+  };
+
+  const emitSnapshot = (patch: Partial<EngineSnapshot>) => {
+    snapshot = { ...snapshot, ...patch };
+    events.emit('snapshot', snapshot);
+  };
+
+  const engine = {
+    events,
+    getSnapshot: () => snapshot,
+    setTool: vi.fn((activeTool: EngineSnapshot['activeTool']) => emitSnapshot({ activeTool })),
+    setShapeKind: vi.fn((shapeKind: EngineSnapshot['shapeKind']) => emitSnapshot({ shapeKind })),
+    setBrush: vi.fn((brushId: string) => emitSnapshot({ brushId })),
+    setBrushSize: vi.fn((brushSize: number) => emitSnapshot({ brushSize })),
+    setBrushOpacity: vi.fn((brushOpacity: number) => emitSnapshot({ brushOpacity })),
+    setMaterialConfig: vi.fn(),
+    setMirror: vi.fn(),
+    setNavigationMode: vi.fn(),
+    setTouchOrbitMode: vi.fn(),
+    setContextFade: vi.fn(),
+    updateEnvironment: vi.fn(),
+    applyEnvironmentPreset: vi.fn(),
+    setAdaptiveInputSettings: vi.fn(),
+    undo: vi.fn(() => true),
+    redo: vi.fn(() => true),
+  } as unknown as GuratEngine;
+
+  return { engine, events, emitSnapshot };
+}
+
+function createMockExecutor(
+  impl?: (tool: string, args: Record<string, unknown>) => Promise<{
+    ok: boolean;
+    tool: string;
+    executionMode: 'live';
+    summary: string;
+    data?: Record<string, unknown>;
+    errorCode?: string;
+    error?: string;
+  }>,
+) {
+  const execute = vi.fn(async (tool: string, args: Record<string, unknown>) => {
+    if (impl) return impl(tool, args);
+    if (tool === 'inspect_scene') {
+      return {
+        ok: true,
+        tool,
+        executionMode: 'live' as const,
+        summary: 'Scene overview ready.',
+        data: { strokeCount: 0, groups: [] },
+      };
+    }
+    return {
+      ok: true,
+      tool,
+      executionMode: 'live' as const,
+      summary: `Executed ${tool}.`,
+      data: { ok: true },
+    };
+  });
+
+  return {
+    mode: 'live' as const,
+    execute,
+  } as unknown as LiveEngineExecutor;
+}
+
+describe('Task 6: Gurat AI Studio Drawer, TopBar Entry & AI/MCP Settings Tab', () => {
+  let detach: (() => void) | null = null;
+  const originalFetch = globalThis.fetch;
+  const writeTextMock = vi.fn().mockResolvedValue(undefined);
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    writeTextMock.mockReset();
+    writeTextMock.mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+    useGuratStore.setState({
+      engine: null,
+      snapshot: createDefaultEngineSnapshot(),
+      openPopover: 'none',
+      stageOpen: false,
+      settingsOpen: false,
+      settingsTab: 'workspace',
+      theme: 'light',
+      handedness: 'right',
+      locale: 'en',
+      aiDrawerOpen: false,
+      aiProviderId: 'gurat-free',
+      mcpBridgeEnabled: false,
+      mcpBridgeStatus: 'disconnected',
+      mcpActivityLog: [],
+      currentUser: null,
+      toastMessage: null,
+    });
+    document.documentElement.dataset.theme = 'light';
+    document.documentElement.dataset.handedness = 'right';
+    document.documentElement.lang = 'en';
+  });
+
+  afterEach(() => {
+    detach?.();
+    detach = null;
+    globalThis.fetch = originalFetch;
+    cleanup();
+  });
+
+  it('TopBar Gurat AI button toggles AiStudioDrawer, mirrors in Left-Handed mode, and Escape closes drawer', () => {
+    const { engine } = createMockEngine();
+    detach = useGuratStore.getState().attachEngine(engine);
+    const executor = createMockExecutor();
+
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          freeTierAvailable: true,
+          model: 'workers-ai',
+          remainingToday: 12,
+          dailyLimit: 20,
+          resetAt: '2027-01-03T00:00:00.000Z',
+          globalRemainingToday: 500,
+          globalDailyLimit: 1000,
+          fallbackConfigured: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    act(() => {
+      useGuratStore.getState().setHandedness('left');
+    });
+
+    function Wrapper() {
+      const open = useGuratStore((s) => s.aiDrawerOpen);
+      return (
+        <>
+          <TopBar onOpenGallery={vi.fn()} onOpenExport={vi.fn()} onQuickSave={vi.fn()} />
+          {open ? <AiStudioDrawer executor={executor} /> : null}
+        </>
+      );
+    }
+
+    render(<Wrapper />);
+
+    const aiBtn = screen.getByRole('button', { name: /gurat ai/i });
+    expect(aiBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByTestId('ai-bridge-status-dot')).toBeNull();
+
+    fireEvent.click(aiBtn);
+    expect(useGuratStore.getState().aiDrawerOpen).toBe(true);
+    expect(aiBtn.getAttribute('aria-pressed')).toBe('true');
+
+    const drawer = screen.getByRole('complementary', { name: /gurat assistant/i });
+    expect(drawer.className).toContain('sm:left-4');
+
+    act(() => {
+      useGuratStore.getState().setMcpBridgeStatus('connected');
+    });
+    expect(screen.getByTestId('ai-bridge-status-dot')).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useGuratStore.getState().aiDrawerOpen).toBe(false);
+  });
+
+  it('AiStudioDrawer renders 3 starter prompts in empty state, runs streaming turn with Stop, shows trace + Undo AI Step, handles FREE_QUOTA_EXCEEDED switch, and runs offline recipes', async () => {
+    const { engine } = createMockEngine();
+    detach = useGuratStore.getState().attachEngine(engine);
+    const executor = createMockExecutor();
+
+    let abortSignalSeen: AbortSignal | undefined;
+    let callCount = 0;
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/ai/status') {
+        return new Response(
+          JSON.stringify({
+            freeTierAvailable: true,
+            model: 'llama-3.1',
+            remainingToday: 5,
+            dailyLimit: 10,
+            resetAt: '2027-01-03T00:00:00.000Z',
+            globalRemainingToday: 100,
+            globalDailyLimit: 500,
+            fallbackConfigured: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (url === '/api/ai/chat') {
+        callCount++;
+        if (callCount === 1) {
+          abortSignalSeen = init?.signal ?? undefined;
+          return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+          });
+        }
+        if (callCount === 2) {
+          return new Response(
+            JSON.stringify({
+              text: 'Drew a guide stroke.',
+              toolCalls: [
+                {
+                  id: 'tc-1',
+                  name: 'draw_strokes',
+                  arguments: {
+                    strokes: [
+                      {
+                        points: [
+                          [0, 0, 0],
+                          [1, 1, 0],
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (callCount === 3) {
+          return new Response(
+            JSON.stringify({ text: 'Done adding strokes.', toolCalls: [] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            code: 'FREE_QUOTA_EXCEEDED',
+            error: 'Daily free limit reached.',
+            resetAt: '2027-01-03T00:00:00.000Z',
+          }),
+          { status: 429, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      return new Response('{}', { status: 404 });
+    });
+
+    act(() => {
+      useGuratStore.setState({ aiDrawerOpen: true, aiProviderId: 'gurat-free' });
+    });
+
+    render(<AiStudioDrawer executor={executor} />);
+
+    // Empty state has 3 starter prompts
+    expect(screen.getByRole('button', { name: /isometric room/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /layered 2d poster/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /warm studio lighting/i })).toBeTruthy();
+
+    // Streaming / Stop state
+    const input = screen.getByLabelText(/describe what to draw|prompt/i);
+    fireEvent.change(input, { target: { value: 'Sketch a cube' } });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+
+    const stopBtn = await screen.findByRole('button', { name: /^stop$/i });
+    fireEvent.click(stopBtn);
+    await waitFor(() => {
+      expect(abortSignalSeen?.aborted).toBe(true);
+    });
+
+    // Completed turn with tool trace and Undo AI Step
+    fireEvent.change(input, { target: { value: 'Add one stroke' } });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/done adding strokes/i)).toBeTruthy();
+    });
+    expect(screen.getByText('draw_strokes', { selector: 'code' })).toBeTruthy();
+    const undoBtn = screen.getByRole('button', { name: /undo last ai turn/i });
+    fireEvent.click(undoBtn);
+    expect(engine.undo).toHaveBeenCalledTimes(1);
+
+    // FREE_QUOTA_EXCEEDED shows 1-click provider switch
+    fireEvent.change(input, { target: { value: 'One more' } });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/daily free limit reached/i)).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /offline helper/i }));
+    expect(useGuratStore.getState().aiProviderId).toBe('offline-helper');
+
+    // Offline helper executes recipe with zero fetch call
+    const fetchCallsBeforeOffline = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: /isometric room 3d/i }));
+    await waitFor(() => {
+      expect(executor.execute).toHaveBeenCalledWith(
+        'run_studio_batch',
+        expect.objectContaining({ label: expect.stringContaining('Isometric Room 3D') }),
+      );
+    });
+    expect((globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls.length).toBe(
+      fetchCallsBeforeOffline,
+    );
+  });
+
+  it('SettingsModal switches UI language live and AI & MCP tab handles snippets, BYOK test, Ollama detect, API keys, and OAuth grants', async () => {
+    const { engine } = createMockEngine();
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    const apiKeys: Array<{
+      id: string;
+      name: string;
+      keyPrefix: string;
+      createdAt: string;
+      lastUsedAt: string | null;
+    }> = [
+      {
+        id: 'key-1',
+        name: 'Studio CLI',
+        keyPrefix: 'grt_pat_abcd',
+        createdAt: '2027-01-01T00:00:00.000Z',
+        lastUsedAt: null,
+      },
+    ];
+
+    const grants: Array<{
+      id: string;
+      clientId: string;
+      clientName: string;
+      scopes: string[];
+      createdAt: string;
+    }> = [
+      {
+        id: 'grant-1',
+        clientId: 'claude-desktop',
+        clientName: 'Claude Desktop',
+        scopes: ['studio:read', 'studio:write'],
+        createdAt: '2027-01-01T10:00:00.000Z',
+      },
+    ];
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url === '/api/ai/status') {
+        return new Response(
+          JSON.stringify({
+            freeTierAvailable: true,
+            model: 'workers-ai',
+            remainingToday: 19,
+            dailyLimit: 20,
+            resetAt: '2027-01-03T00:00:00.000Z',
+            globalRemainingToday: 400,
+            globalDailyLimit: 500,
+            fallbackConfigured: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (url === 'https://api.openai.com/v1/chat/completions') {
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: 'OK' } }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (url === 'http://localhost:11434/api/tags') {
+        return new Response(
+          JSON.stringify({ models: [{ name: 'qwen2.5-coder:7b' }, { name: 'llava:7b' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (url === '/api/mcp/keys' && method === 'GET') {
+        return new Response(JSON.stringify({ keys: apiKeys }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url === '/api/mcp/keys' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { name?: string };
+        const created = {
+          id: 'key-2',
+          name: body.name ?? 'New Key',
+          keyPrefix: 'grt_pat_9999',
+          createdAt: '2027-01-02T12:00:00.000Z',
+          lastUsedAt: null,
+        };
+        apiKeys.push(created);
+        return new Response(
+          JSON.stringify({
+            key: created,
+            token: 'grt_pat_9999_secret_once',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+
+      if (url === '/api/mcp/keys/key-2' && method === 'DELETE') {
+        const idx = apiKeys.findIndex((k) => k.id === 'key-2');
+        if (idx >= 0) apiKeys.splice(idx, 1);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+
+      if (url === '/api/oauth/grants' && method === 'GET') {
+        return new Response(JSON.stringify({ grants }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+
+      if (url === '/api/oauth/revoke' && method === 'POST') {
+        grants.splice(0, grants.length);
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+
+      return new Response('{}', { status: 404 });
+    });
+
+    act(() => {
+      useGuratStore.setState({
+        settingsOpen: true,
+        settingsTab: 'workspace',
+        currentUser: {
+          id: 'user-1',
+          username: 'artist',
+          displayName: 'Artist',
+          email: 'artist@example.com',
+          emailVerified: true,
+          avatarUrl: null,
+          bio: '',
+          role: 'user',
+          createdAt: '2027-01-01T00:00:00.000Z',
+        },
+      });
+    });
+
+    render(<SettingsModal onCreateFromTemplate={vi.fn()} />);
+
+    // Workspace language switcher EN <-> ID updates labels live
+    const langSelect = screen.getByLabelText(/interface language/i);
+    fireEvent.change(langSelect, { target: { value: 'id' } });
+    expect(useGuratStore.getState().locale).toBe('id');
+    expect(document.documentElement.lang).toBe('id');
+    expect(screen.getByLabelText(/bahasa antarmuka/i)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText(/bahasa antarmuka/i), { target: { value: 'en' } });
+    expect(useGuratStore.getState().locale).toBe('en');
+
+    // Open AI & MCP tab
+    fireEvent.click(screen.getByRole('tab', { name: /ai & mcp/i }));
+
+    // Remote MCP URL shown
+    const expectedUrl = `${window.location.origin}/api/mcp`;
+    await waitFor(() => {
+      expect(screen.getByDisplayValue(expectedUrl)).toBeTruthy();
+    });
+
+    // All 7 agent tabs exist and Copy works
+    const agentNames = [
+      'Claude Code',
+      'Codex',
+      'Antigravity',
+      'OpenCode',
+      'Droid CLI',
+      'Repo CLI',
+      'Other (JSON/TOML)',
+    ];
+    for (const name of agentNames) {
+      const tab = screen.getByRole('tab', { name });
+      fireEvent.click(tab);
+      fireEvent.click(screen.getByRole('button', { name: /copy snippet/i }));
+    }
+    expect(writeTextMock).toHaveBeenCalledTimes(7);
+
+    // BYOK test connection
+    fireEvent.change(screen.getByLabelText(/^api key$/i), { target: { value: 'sk-test-12345' } });
+    fireEvent.click(screen.getByRole('button', { name: /test connection/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/connection succeeded/i)).toBeTruthy();
+    });
+
+    // Ollama detect models
+    fireEvent.click(screen.getByRole('button', { name: /detect models/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/found 2 model/i)).toBeTruthy();
+    });
+
+    // Personal API Keys create & revoke
+    await waitFor(() => {
+      expect(screen.getByText('Studio CLI')).toBeTruthy();
+    });
+    fireEvent.change(screen.getByLabelText(/key name/i), { target: { value: 'Laptop Agent' } });
+    fireEvent.click(screen.getByRole('button', { name: /create key/i }));
+    await waitFor(() => {
+      expect(screen.getByText('grt_pat_9999_secret_once')).toBeTruthy();
+    });
+    const laptopRow = screen.getByText('Laptop Agent').closest('li');
+    expect(laptopRow).toBeTruthy();
+    fireEvent.click(laptopRow!.querySelector('button')!);
+    await waitFor(() => {
+      expect(screen.queryByText('Laptop Agent')).toBeNull();
+    });
+
+    // OAuth Grants revoke
+    await waitFor(() => {
+      expect(screen.getByText('Claude Desktop')).toBeTruthy();
+    });
+    const grantRow = screen.getByText('Claude Desktop').closest('li');
+    expect(grantRow).toBeTruthy();
+    fireEvent.click(grantRow!.querySelector('button')!);
+    await waitFor(() => {
+      expect(screen.queryByText('Claude Desktop')).toBeNull();
+    });
+  });
+
+  it('passes static Antislop hygiene gates on AiStudioDrawer.tsx and AiMcpSettingsTab.tsx', () => {
+    const forbiddenColorRe = /\b(?:slate|emerald|amber|blue|red)-\d{2,3}\b|\bdark:/;
+    const forbiddenIconRe = /\b(?:Sparkles|Bot|Wand2?|Cpu|Brain|Zap|Star)\b/;
+    const forbiddenCopyRe = /npx\s+gurat-mcp|\bpro plan\b|\bupgrade to pro\b|\bsubscribe now\b/i;
+
+    for (const [name, src] of [
+      ['AiStudioDrawer.tsx', aiDrawerRaw],
+      ['AiMcpSettingsTab.tsx', aiMcpTabRaw],
+    ] as const) {
+      expect(src.includes('\u2014'), `${name} must not contain em dashes`).toBe(false);
+      expect(forbiddenColorRe.test(src), `${name} must not hardcode Tailwind palette colors`).toBe(
+        false,
+      );
+      expect(forbiddenIconRe.test(src), `${name} must not use forbidden AI icons`).toBe(false);
+      expect(forbiddenCopyRe.test(src), `${name} must not contain npx gurat-mcp or fake Pro copy`).toBe(
+        false,
+      );
+    }
+  });
+});

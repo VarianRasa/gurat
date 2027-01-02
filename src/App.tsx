@@ -1,5 +1,11 @@
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GuratEngine } from './engine/core/GuratEngine';
+import { LiveEngineExecutor, type LiveProjectActions } from './engine/ai/LiveEngineExecutor';
+import { translate } from './i18n';
+import {
+  completeOpenRouterPkceCallback,
+  saveStoredOpenRouterKey,
+} from './services/openRouterOAuth';
 import { brushRegistry } from './engine/brushes/BrushRegistry';
 import {
   createProjectFromTemplate,
@@ -166,6 +172,11 @@ const ProjectGalleryModal = lazy(() =>
     default: m.ProjectGalleryModal,
   })),
 );
+const AiStudioDrawer = lazy(() =>
+  import('./ui/components/AiStudioDrawer').then((m) => ({
+    default: m.AiStudioDrawer,
+  })),
+);
 const ReleaseNotesModal = lazy(() =>
   import('./ui/components/ReleaseNotesModal').then((m) => ({
     default: m.ReleaseNotesModal,
@@ -300,6 +311,8 @@ export default function App() {
   const snapshot = useGuratStore((s) => s.snapshot);
   const studioHubOpen = useGuratStore((s) => s.studioHubOpen);
   const settingsOpen = useGuratStore((s) => s.settingsOpen);
+  const aiDrawerOpen = useGuratStore((s) => s.aiDrawerOpen);
+  const setAiDrawerOpen = useGuratStore((s) => s.setAiDrawerOpen);
   const customBrushModalOpen = useGuratStore((s) => s.customBrushModalOpen);
   const authModalOpen = useGuratStore((s) => s.authModalOpen);
   const communityOpen = useGuratStore((s) => s.communityOpen);
@@ -391,6 +404,39 @@ export default function App() {
   const releaseWatcherRef = useRef<ReleaseUpdateWatcherHandle | null>(null);
   const activePointersRef = useRef<Set<number>>(new Set());
   const pendingLivePopupRef = useRef<ReleaseManifest | null>(null);
+  const openRouterCallbackHandledRef = useRef(false);
+
+  // Complete OpenRouter OAuth PKCE callback if redirected back with ?openrouter_oauth=1&code=...
+  useEffect(() => {
+    if (openRouterCallbackHandledRef.current || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('openrouter_oauth') !== '1') return;
+    const code = params.get('code')?.trim() ?? '';
+    openRouterCallbackHandledRef.current = true;
+    params.delete('openrouter_oauth');
+    params.delete('code');
+    const nextQuery = params.toString();
+    const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+    try {
+      window.history.replaceState(null, '', cleanUrl);
+    } catch {
+      // Ignore restricted history environments
+    }
+    if (!code) return;
+    completeOpenRouterPkceCallback(code)
+      .then(({ apiKey }) => {
+        saveStoredOpenRouterKey(apiKey, false);
+        const st = useGuratStore.getState();
+        st.setAiProviderId('openrouter-oauth');
+        st.setAiDrawerOpen(true);
+        st.showToast(translate(st.locale, 'ai.drawer.openRouterConnectedToast'));
+      })
+      .catch((err) => {
+        const st = useGuratStore.getState();
+        const message = err instanceof Error ? err.message : 'Unknown error';
+        st.showToast(translate(st.locale, 'settings.aiMcp.openRouterCallbackError', { message }));
+      });
+  }, []);
 
   // Show What's New pop-up on returning/new release visits, and watch for live deployed updates.
   useEffect(() => {
@@ -2977,6 +3023,10 @@ export default function App() {
           setSettingsOpen(false);
           return;
         }
+        if (aiDrawerOpen) {
+          setAiDrawerOpen(false);
+          return;
+        }
         if (galleryOpen) {
           setGalleryOpen(false);
           return;
@@ -3233,6 +3283,8 @@ export default function App() {
     galleryOpen,
     studioHubOpen,
     settingsOpen,
+    aiDrawerOpen,
+    setAiDrawerOpen,
     handleCloseExternalImport,
     closeAuthModal,
     closePublishModal,
@@ -3247,6 +3299,94 @@ export default function App() {
     setStudioHubOpen,
     setSettingsOpen,
   ]);
+
+  const liveProjectActions = useMemo<LiveProjectActions>(
+    () => ({
+      async listProjects() {
+        const store = projectStoreRef.current;
+        if (!store || !storageAvailableRef.current) return [];
+        const list = await store.listProjects();
+        return list.map((item) => ({
+          id: item.id,
+          name: item.name,
+          updatedAt: item.updatedAt,
+        }));
+      },
+      async createProject(name: string, templateId?: string) {
+        const activeEngine = engineRef.current;
+        const store = projectStoreRef.current;
+        if (store) {
+          await flushAutoSaveNow(store);
+        }
+        const matchedTemplate = templateId
+          ? STARTER_TEMPLATES.find((tpl) => tpl.id === templateId)
+          : undefined;
+        const cleanName = name.trim() || matchedTemplate?.name || 'Untitled Sketch';
+        const project = matchedTemplate
+          ? createProjectFromTemplate(createProjectId(), cleanName, matchedTemplate.id)
+          : createDefaultProject(createProjectId(), cleanName);
+        if (activeEngine) {
+          activeEngine.hydrateProject(project);
+        }
+        if (store && storageAvailableRef.current) {
+          const thumb = activeEngine ? activeEngine.captureThumbnail() : null;
+          await store.saveProject(project, thumb);
+          await refreshProjects(store);
+          setSaveStatus('Saved');
+        }
+        return project;
+      },
+      async openProject(projectId: string) {
+        const store = projectStoreRef.current;
+        const activeEngine = engineRef.current;
+        if (!store || !storageAvailableRef.current) return null;
+        await flushAutoSaveNow(store);
+        const loaded = await store.loadProject(projectId);
+        if (!loaded) return null;
+        if (activeEngine) {
+          activeEngine.hydrateProject(loaded);
+        }
+        await refreshProjects(store);
+        setSaveStatus('Saved');
+        return loaded;
+      },
+      async saveProject(project: GuratProject) {
+        const store = projectStoreRef.current;
+        if (!store || !storageAvailableRef.current) {
+          return { ok: false, error: 'Project storage is unavailable.' };
+        }
+        try {
+          const thumb = engineRef.current ? engineRef.current.captureThumbnail() : null;
+          await store.saveProject(project, thumb);
+          await refreshProjects(store);
+          setSaveStatus('Saved');
+          return { ok: true };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to save project.',
+          };
+        }
+      },
+      async renameProject(projectId: string, name: string) {
+        try {
+          await handleRenameProject(projectId, name);
+          return { ok: true };
+        } catch (err) {
+          return {
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to rename project.',
+          };
+        }
+      },
+    }),
+    [flushAutoSaveNow, handleRenameProject, refreshProjects],
+  );
+
+  const aiExecutor = useMemo(
+    () => (engine ? new LiveEngineExecutor(engine, liveProjectActions) : null),
+    [engine, liveProjectActions],
+  );
 
   const isCollabViewerMode =
     collabState.status === 'connected' && collabState.self?.role === 'viewer';
@@ -3505,6 +3645,8 @@ export default function App() {
             onCreateFromTemplate={(templateId) => handleCreateFromTemplate(templateId)}
           />
         ) : null}
+
+        {aiDrawerOpen ? <AiStudioDrawer executor={aiExecutor} /> : null}
 
         {customBrushModalOpen ? (
           <CustomBrushModal
