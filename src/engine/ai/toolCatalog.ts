@@ -140,7 +140,7 @@ export const GURAT_DRAWING_HANDBOOK = [
   `- Brush packs (${BRUSH_PACK_IDS.length} built-in packs): call list_brushes to search by category (${BRUSH_CATEGORIES.join(', ')}), geometry (${BRUSH_GEOMETRY_KINDS.join(', ')}), or shaderFx (${BRUSH_SHADER_FX_IDS.join(', ')}).`,
   '- Batching: group multi-step edits with run_studio_batch (up to 20 steps) so the user gets one clean Undo step and minimal round-trips.',
   '- Exact draw_shapes fields (no "points" key): line requires start:[x,y,z] and end:[x,y,z]; rectangle requires center:[x,y,z], normal:[nx,ny,nz], width, height (plus optional createFill:true, fillColor); circle/polygon require center, normal, radius (and sides for polygon).',
-  '- Custom paths and fills: use draw_strokes ({ strokes:[{ points:[[x,y,z],...], color, size }] }) for arbitrary polylines, create_filled_regions ({ regions:[{ points:[[x,y,z],...], color }] }) for arbitrary filled polygons, and manage_3d_guides for 3D primitives (cube, cylinder, sphere, cone, plane).',
+  '- Custom paths and fills: use draw_strokes ({ strokes:[{ points:[[x,y,z],...], color, size }] }) for arbitrary polylines, create_fill_regions ({ regions:[{ points:[[x,y,z],...], color }] }) for arbitrary filled polygons, and manage_3d_guides for 3D primitives (cube, cylinder, sphere, cone, plane).',
   '- Orientation: horizontal floor lies on XZ plane with normal:[0,1,0] at y=0; back wall uses normal:[0,0,1]; side wall uses normal:[1,0,0]. Always invoke tools through structured tool calls and never print raw function-call text.',
   '- Visual inspection: when running live in a browser tab, call capture_viewport after drawing key masses to inspect silhouette, proportion, depth, and lighting, then refine.',
   '- Headless cloud mode: capture_viewport and WebGL exports return REQUIRES_LIVE_BROWSER; continue authoring native strokes, fills, guides, planes, lights, and SVG/.gurat exports.',
@@ -953,7 +953,10 @@ const TOOL_SPECS: GuratAiToolSpec[] = [
       type: 'object',
       required: ['action'],
       properties: {
-        action: { type: 'string' },
+        action: {
+          type: 'string',
+          enum: ['add_primitive', 'update', 'delete', 'set_lock', 'set_isolate', 'loft', 'revolve', 'bend'],
+        },
         guideId: { type: 'string' },
         name: { type: 'string' },
         primitiveKind: { type: 'string', enum: PRIMITIVE_KINDS },

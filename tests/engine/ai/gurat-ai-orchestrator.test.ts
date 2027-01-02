@@ -847,3 +847,106 @@ describe('useGuratStore AI, MCP, and locale persistence', () => {
     expect(useGuratStore.getState().mcpActivityLog).toHaveLength(0);
   });
 });
+
+describe('anti-hallucination enforcement and model arg coercion', () => {
+  it('retries when an action prompt returns plain text without tool calls and executes the tool on retry', async () => {
+    let callCount = 0;
+    const adapter: AiProviderAdapter = {
+      id: 'gurat-free',
+      billingMode: 'free',
+      supportsVision: true,
+      async chatStep(req) {
+        callCount++;
+        if (callCount === 1) {
+          req.onTextDelta?.('I have built a cozy room.');
+          return { ok: true, text: 'I have built a cozy room.', toolCalls: [] };
+        }
+        if (callCount === 2) {
+          return {
+            ok: true,
+            text: '',
+            toolCalls: [
+              {
+                id: 'call_fix_1',
+                name: 'draw_shapes',
+                arguments: {
+                  shapes: [
+                    {
+                      kind: 'rectangle',
+                      points: [0, 0, 0],
+                      normal: [0, 1, 0],
+                      width: 4,
+                      height: 4,
+                      createFill: true,
+                      fillColor: '#F5DEB3',
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        return { ok: true, text: 'Built the room floor.', toolCalls: [] };
+      },
+    };
+
+    const executed: Array<{ tool: string; args: unknown }> = [];
+    const executor: GuratCommandExecutor = {
+      mode: 'live',
+      async execute(tool, args) {
+        executed.push({ tool, args });
+        if (tool === 'inspect_scene') {
+          return { ok: true, tool, summary: 'ok', data: { strokeCount: 0 } };
+        }
+        return { ok: true, tool, summary: 'Created 2 shape object(s).', undoStepsPushed: 1 };
+      },
+    };
+
+    const streamed: string[] = [];
+    const res = await runGuratAiTurn({
+      providerId: 'gurat-free',
+      adapter,
+      enforceToolCallForEdits: true,
+      userMessage: 'Build a cozy isometric study room',
+      locale: 'en',
+      executor,
+      onTextDelta: (d) => streamed.push(d),
+    });
+
+    expect(res.ok).toBe(true);
+    expect(callCount).toBe(3);
+    expect(res.steps).toHaveLength(1);
+    expect(res.undoableMutations).toBe(1);
+    expect(streamed.join('')).toBe('Built the room floor.');
+    expect(streamed.join('')).not.toContain('I have built a cozy room.');
+    expect(executed.some((e) => e.tool === 'draw_shapes')).toBe(true);
+  });
+
+  it('returns NO_TOOL_CALL_EXECUTED instead of silently claiming success when model refuses tools', async () => {
+    const adapter: AiProviderAdapter = {
+      id: 'gurat-free',
+      billingMode: 'free',
+      supportsVision: true,
+      async chatStep() {
+        return { ok: true, text: 'Done! I drew everything.', toolCalls: [] };
+      },
+    };
+    const executor: GuratCommandExecutor = {
+      mode: 'live',
+      async execute(tool) {
+        return { ok: true, tool, summary: 'ok', data: {} };
+      },
+    };
+    const res = await runGuratAiTurn({
+      providerId: 'gurat-free',
+      adapter,
+      enforceToolCallForEdits: true,
+      userMessage: 'Draw a red cube on the floor',
+      locale: 'en',
+      executor,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.errorCode).toBe('NO_TOOL_CALL_EXECUTED');
+    expect(res.undoableMutations).toBe(0);
+  });
+});

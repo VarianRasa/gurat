@@ -1046,4 +1046,53 @@ describe('CSP headers and wrangler.jsonc configuration', () => {
     expect(textInput.messages[1].content).toBe('Build a room');
     expect(textInput.messages[2].content).toBe('');
   });
+
+  it('extracts Meta Llama 4 pythonic tool calls emitted in response text when native tool_calls is empty', async () => {
+    const llama4Text =
+      '[configure_tool(studio="draw"), draw_shapes(shapes=[{\'kind\': \'rectangle\', \'center\': [0, 0, 0], \'normal\': [0, 1, 0], \'width\': 5, \'height\': 5, \'createFill\': True, \'fillColor\': \'#F5DEB3\'}]), manage_3d_guides(action="add", primitiveKind="cube", position=[1, 0.5, 0], scale=[1, 1, 1], visible=True), set_camera(preset="iso")]';
+    const ai = new MockWorkersAi(() => ({ response: llama4Text }));
+    const { env } = createTestEnv({ AI: ai });
+
+    const resp = await aiChatPost({
+      request: makeJsonRequest(
+        '/api/ai/chat',
+        'POST',
+        {
+          messages: [{ role: 'user', content: 'Build a cozy study room' }],
+          tools: [
+            { type: 'function', function: { name: 'configure_tool', parameters: { type: 'object' } } },
+            { type: 'function', function: { name: 'draw_shapes', parameters: { type: 'object' } } },
+            { type: 'function', function: { name: 'manage_3d_guides', parameters: { type: 'object' } } },
+            { type: 'function', function: { name: 'set_camera', parameters: { type: 'object' } } },
+          ],
+          stream: false,
+        },
+        { ip: '198.51.100.79' },
+      ),
+      env,
+      params: {},
+    });
+
+    expect(resp.status).toBe(200);
+    const json = (await resp.json()) as {
+      text: string;
+      toolCalls: Array<{ name: string; arguments: Record<string, unknown> }>;
+    };
+    expect(json.text).toBe('');
+    expect(json.toolCalls.map((c) => c.name)).toEqual([
+      'configure_tool',
+      'draw_shapes',
+      'manage_3d_guides',
+      'set_camera',
+    ]);
+    expect(json.toolCalls[1].arguments).toMatchObject({
+      shapes: [{ kind: 'rectangle', createFill: true, fillColor: '#F5DEB3' }],
+    });
+    expect(json.toolCalls[2].arguments).toMatchObject({
+      action: 'add',
+      primitiveKind: 'cube',
+      visible: true,
+    });
+    expect(json.toolCalls[3].arguments).toEqual({ preset: 'iso' });
+  });
 });

@@ -45,6 +45,7 @@ export const ID_MESSAGES: Record<keyof typeof EN_MESSAGES, string> = {
   'ai.drawer.userLabel': 'Anda',
   'ai.drawer.assistantLabel': 'Asisten',
   'ai.drawer.errorGeneric': 'Permintaan gagal: {{message}}',
+  'ai.drawer.noToolCallError': 'Model hanya menjawab teks tanpa menjalankan alat gambar, sehingga kanvas 3D belum berubah. Klik Coba lagi.',
   'ai.drawer.missingApiKey': 'Tambahkan kunci API di pengaturan AI dan MCP sebelum mengirim pesan dengan penyedia ini.',
   'ai.drawer.missingOllamaModel': 'Pilih model Ollama lokal di pengaturan AI dan MCP terlebih dahulu.',
   'ai.drawer.offlineNote': 'Berjalan lokal tanpa permintaan jaringan. Pilih resep di bawah untuk membuat geometri dan pencahayaan awal.',

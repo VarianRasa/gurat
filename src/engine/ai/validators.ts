@@ -394,6 +394,7 @@ function validateDomainRules(
         if (!inner.ok) {
           return fail(`args.steps[${i}] (${stepTool}): ${inner.error}`, inner.errorCode);
         }
+        steps[i] = { ...steps[i], args: inner.value };
       }
       break;
     }
@@ -401,6 +402,128 @@ function validateDomainRules(
       break;
   }
   return { ok: true, value: args };
+}
+
+function coerceFiniteNumber(value: unknown): unknown {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return value;
+}
+
+function isVec3Tuple(value: unknown): value is [number, number, number] {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    typeof value[0] === 'number' &&
+    typeof value[1] === 'number' &&
+    typeof value[2] === 'number' &&
+    Number.isFinite(value[0]) &&
+    Number.isFinite(value[1]) &&
+    Number.isFinite(value[2])
+  );
+}
+
+function coerceCommonModelToolArgs(
+  tool: GuratAiToolName,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  if (tool === 'configure_tool') {
+    const next: Record<string, unknown> = { ...args };
+    if (next.size !== undefined) next.size = coerceFiniteNumber(next.size);
+    if (next.opacity !== undefined) next.opacity = coerceFiniteNumber(next.opacity);
+    return next;
+  }
+
+  if (tool === 'manage_3d_guides') {
+    const next: Record<string, unknown> = { ...args };
+    if ((next.action === 'add' || next.action === 'create') && typeof next.primitiveKind === 'string') {
+      next.action = 'add_primitive';
+    } else if (next.action === 'remove') {
+      next.action = 'delete';
+    }
+    if (next.primitiveKind === 'box') {
+      next.primitiveKind = 'cube';
+    }
+    return next;
+  }
+
+  if (tool === 'draw_strokes' && Array.isArray(args.strokes)) {
+    const expanded: unknown[] = [];
+    for (const item of args.strokes) {
+      if (!isPlainObject(item)) {
+        expanded.push(item);
+        continue;
+      }
+      const nextStroke: Record<string, unknown> = { ...item };
+      if (nextStroke.size !== undefined) nextStroke.size = coerceFiniteNumber(nextStroke.size);
+      if (nextStroke.opacity !== undefined) nextStroke.opacity = coerceFiniteNumber(nextStroke.opacity);
+      const pts = nextStroke.points;
+      if (
+        Array.isArray(pts) &&
+        pts.length > 0 &&
+        Array.isArray(pts[0]) &&
+        pts[0].length > 0 &&
+        Array.isArray(pts[0][0])
+      ) {
+        for (const subPolyline of pts) {
+          if (Array.isArray(subPolyline) && subPolyline.length >= 2) {
+            expanded.push({ ...nextStroke, points: subPolyline });
+          }
+        }
+      } else {
+        expanded.push(nextStroke);
+      }
+    }
+    return { ...args, strokes: expanded };
+  }
+
+  if (tool === 'draw_shapes' && Array.isArray(args.shapes)) {
+    const nextShapes = args.shapes.map((item) => {
+      if (!isPlainObject(item)) return item;
+      const shape: Record<string, unknown> = { ...item };
+      for (const numKey of ['size', 'width', 'height', 'radius', 'radiusX', 'radiusY', 'sides', 'segments', 'turns']) {
+        if (shape[numKey] !== undefined) shape[numKey] = coerceFiniteNumber(shape[numKey]);
+      }
+      if (shape.points !== undefined) {
+        const pts = shape.points;
+        if (shape.kind === 'line' && Array.isArray(pts) && pts.length >= 2 && isVec3Tuple(pts[0]) && isVec3Tuple(pts[pts.length - 1])) {
+          if (shape.start === undefined) shape.start = pts[0];
+          if (shape.end === undefined) shape.end = pts[pts.length - 1];
+          delete shape.points;
+        } else if (isVec3Tuple(pts)) {
+          if (shape.center === undefined) shape.center = pts;
+          delete shape.points;
+        } else if (shape.kind === 'polygon' && Array.isArray(pts) && pts.length >= 3 && pts.every(isVec3Tuple)) {
+          const vecs = pts as [number, number, number][];
+          const cx = vecs.reduce((s, p) => s + p[0], 0) / vecs.length;
+          const cy = vecs.reduce((s, p) => s + p[1], 0) / vecs.length;
+          const cz = vecs.reduce((s, p) => s + p[2], 0) / vecs.length;
+          const avgR =
+            vecs.reduce((s, p) => s + Math.hypot(p[0] - cx, p[1] - cy, p[2] - cz), 0) / vecs.length;
+          const e1: [number, number, number] = [vecs[1][0] - vecs[0][0], vecs[1][1] - vecs[0][1], vecs[1][2] - vecs[0][2]];
+          const e2: [number, number, number] = [vecs[2][0] - vecs[0][0], vecs[2][1] - vecs[0][1], vecs[2][2] - vecs[0][2]];
+          const nx = e1[1] * e2[2] - e1[2] * e2[1];
+          const ny = e1[2] * e2[0] - e1[0] * e2[2];
+          const nz = e1[0] * e2[1] - e1[1] * e2[0];
+          const nLen = Math.hypot(nx, ny, nz);
+          if (shape.center === undefined) shape.center = [cx, cy, cz];
+          if (shape.normal === undefined) {
+            shape.normal = nLen > 1e-5 ? [nx / nLen, ny / nLen, nz / nLen] : [0, 1, 0];
+          }
+          if (shape.radius === undefined) shape.radius = Math.max(0.05, avgR);
+          if (shape.sides === undefined) shape.sides = Math.min(64, Math.max(3, vecs.length));
+          delete shape.points;
+        }
+      }
+      return shape;
+    });
+    return { ...args, shapes: nextShapes };
+  }
+
+  return args;
 }
 
 export function validateToolArgs(
@@ -426,10 +549,12 @@ export function validateToolArgs(
     return fail(nonFinite);
   }
 
-  const schemaErr = validateSchemaNode(spec.parameters, normalized, 'args');
+  const coerced = coerceCommonModelToolArgs(tool, normalized);
+
+  const schemaErr = validateSchemaNode(spec.parameters, coerced, 'args');
   if (schemaErr) {
     return fail(schemaErr);
   }
 
-  return validateDomainRules(tool, normalized);
+  return validateDomainRules(tool, coerced);
 }

@@ -43,6 +43,7 @@ export const EN_MESSAGES = {
   'ai.drawer.userLabel': 'You',
   'ai.drawer.assistantLabel': 'Assistant',
   'ai.drawer.errorGeneric': 'Request failed: {{message}}',
+  'ai.drawer.noToolCallError': 'The model replied with text only and did not run any drawing tool, so the 3D canvas was not modified. Click Retry to try again.',
   'ai.drawer.missingApiKey': 'Add an API key in AI and MCP settings before sending a message with this provider.',
   'ai.drawer.missingOllamaModel': 'Select a local Ollama model in AI and MCP settings first.',
   'ai.drawer.offlineNote': 'Runs locally with zero network requests. Pick a recipe below to build starter geometry and lighting.',

@@ -122,6 +122,7 @@ export interface GuratAiTurnOptions {
   includeViewportImage?: boolean;
   maxSteps?: number;
   toolSchemaMode?: 'full' | 'compact';
+  enforceToolCallForEdits?: boolean;
   byokConfig?: ByokConfig;
   byokApiKey?: string;
   openRouterApiKey?: string;
@@ -159,8 +160,99 @@ export const DEFAULT_OPENROUTER_MODEL = 'openai/gpt-4o-mini';
 
 const DEFAULT_OLLAMA_BASE_URL = 'http://localhost:11434';
 const DEFAULT_OLLAMA_MODEL = 'llama3.2';
-const DEFAULT_MAX_TOKENS = 1024;
-const VISION_MODEL_HINT_RE = /(gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|gemini|llava|pixtral|qwen.*vl|vision|gemma-3)/i;
+const DEFAULT_MAX_TOKENS = 2048;
+const VISION_MODEL_HINT_RE =
+  /(gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|gemini|llama-4|mistral-small-3\.1|llava|pixtral|qwen.*vl|vision|gemma-3)/i;
+
+const CORE_FREE_TOOL_NAMES = new Set<GuratAiToolName>([
+  'run_studio_batch',
+  'draw_shapes',
+  'draw_strokes',
+  'create_fill_regions',
+  'manage_3d_guides',
+  'set_environment_and_lights',
+  'set_camera',
+  'manage_canvases_and_layers',
+  'configure_tool',
+  'inspect_scene',
+]);
+
+const ACTION_EDIT_PROMPT_RE =
+  /\b(build|draw|create|make|add|paint|sketch|design|render|place|put|generate|construct|model|sculpt|fill|color|colour|light|illuminate|set|change|move|rotate|scale|delete|remove|erase|duplicate|animate|buat|buatkan|gambar|gambarkan|lukis|tambah|tambahkan|ubah|atur|warnai|hapus|bikin|bikinkan|desain|pasang|letakkan)\b/i;
+
+const READ_ONLY_QUESTION_RE =
+  /^\s*(what|which|how many|describe|explain|list|show me what|tell me|apa|berapa|jelaskan|sebutkan)\b/i;
+
+export function isActionEditPrompt(prompt: string): boolean {
+  const trimmed = prompt.trim();
+  if (!trimmed) return false;
+  if (ACTION_EDIT_PROMPT_RE.test(trimmed)) return true;
+  if (READ_ONLY_QUESTION_RE.test(trimmed)) return false;
+  return false;
+}
+
+function selectToolsForTurn(
+  userMessage: string,
+  providerId: AiProviderId,
+  explicitMode?: 'full' | 'compact',
+): ToolJsonSchema[] {
+  const mode = explicitMode ?? 'compact';
+  const all = getToolDefinitions(mode);
+  if (explicitMode !== undefined || providerId !== 'gurat-free') {
+    return all;
+  }
+
+  const lower = userMessage.toLowerCase();
+  const allowed = new Set<GuratAiToolName>(CORE_FREE_TOOL_NAMES);
+
+  if (/\b(vector|bezier|curve|path|anchor|kurva|vektor)\b/.test(lower)) {
+    allowed.add('draw_vector_paths');
+  }
+  if (/\b(pixel|raster|smudge|blur|dodge|burn|eraser|sponge|piksel)\b/.test(lower)) {
+    allowed.add('paint_pixel_layer');
+  }
+  if (/\b(comic|panel|balloon|speech|caption|speedline|komik|balon)\b/.test(lower)) {
+    allowed.add('manage_comic');
+  }
+  if (/\b(anim|frame|timeline|keyframe|onion|fps|animasi)\b/.test(lower)) {
+    allowed.add('manage_animation');
+  }
+  if (/\b(bookmark|storyboard|shot|cut|sequence|audio|kamera)\b/.test(lower)) {
+    allowed.add('manage_bookmarks');
+    allowed.add('manage_storyboard_and_audio');
+  }
+  if (/\b(brush|kuas|pack|preset|custom brush)\b/.test(lower)) {
+    allowed.add('list_brushes');
+    allowed.add('create_custom_brush');
+  }
+  if (/\b(transform|select|move|rotate|scale|delete|remove|duplicate|copy|geser|putar|hapus|duplikat)\b/.test(lower)) {
+    allowed.add('transform_objects');
+    allowed.add('get_object_details');
+  }
+  if (/\b(group|layer|modifier|mirror|symmetry|outline|boil|grup|simetri)\b/.test(lower)) {
+    allowed.add('apply_group_modifiers');
+  }
+  if (/\b(volume|wall|room|extrude|asset|furniture|tree|dinding|ruang|furnitur)\b/.test(lower)) {
+    allowed.add('manage_volumes_and_assets');
+  }
+  if (/\b(measure|ruler|grid|perspective|stencil|ukur|penggaris|perspektif)\b/.test(lower)) {
+    allowed.add('manage_measurements_and_guides_2d');
+  }
+  if (/\b(export|png|svg|glb|obj|ora|download|ekspor)\b/.test(lower)) {
+    allowed.add('export_artwork');
+  }
+  if (/\b(project|cloud|save|rename|proyek|simpan)\b/.test(lower)) {
+    allowed.add('manage_projects');
+  }
+  if (/\b(undo|redo|urungkan)\b/.test(lower)) {
+    allowed.add('undo_redo');
+  }
+  if (/\b(capture|screenshot|inspect|look|lihat|tangkapan)\b/.test(lower)) {
+    allowed.add('capture_viewport');
+  }
+
+  return all.filter((tool) => allowed.has(tool.name));
+}
 
 export const BYOK_VENDOR_PRESETS: Record<ByokVendorId, ByokVendorPreset> = {
   openai: {
@@ -827,6 +919,7 @@ function createGuratFreeAdapter(
           body: JSON.stringify({
             messages: messagesPayload,
             tools: formatToolsForOpenAi(req.tools),
+            max_tokens: DEFAULT_MAX_TOKENS,
             stream: true,
           }),
           signal: req.signal,
@@ -1314,11 +1407,15 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
     },
   ];
 
-  const tools = getToolDefinitions(opts.toolSchemaMode ?? 'compact');
+  const tools = selectToolsForTurn(opts.userMessage, opts.providerId, opts.toolSchemaMode);
   const maxSteps = Math.max(
     1,
     Math.min(MAX_AI_LOOP_STEPS, Math.floor(opts.maxSteps ?? MAX_AI_LOOP_STEPS)),
   );
+  const enforceToolsForEdits =
+    opts.enforceToolCallForEdits ??
+    (!opts.adapter && isActionEditPrompt(opts.userMessage));
+  let enforcementRetries = 0;
 
   for (let turn = 0; turn < maxSteps; turn++) {
     if (opts.signal?.aborted) {
@@ -1332,6 +1429,8 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
       };
     }
 
+    const bufferDeltasThisTurn = enforceToolsForEdits && steps.length === 0;
+    let bufferedTurnText = '';
     let streamedThisTurn = false;
     const stepRes = await adapter.chatStep({
       messages,
@@ -1339,6 +1438,10 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
       signal: opts.signal,
       onTextDelta: (delta) => {
         if (!delta) return;
+        if (bufferDeltasThisTurn) {
+          bufferedTurnText += delta;
+          return;
+        }
         streamedThisTurn = true;
         accumulatedText += delta;
         opts.onTextDelta?.(delta);
@@ -1357,18 +1460,42 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
       };
     }
 
-    if (!streamedThisTurn && stepRes.text) {
-      accumulatedText += stepRes.text;
-      opts.onTextDelta?.(stepRes.text);
-    }
-
-    messages.push({
-      role: 'assistant',
-      content: stepRes.text,
-      ...(stepRes.toolCalls.length > 0 ? { toolCalls: stepRes.toolCalls } : {}),
-    });
-
     if (stepRes.toolCalls.length === 0) {
+      if (enforceToolsForEdits && steps.length === 0) {
+        if (enforcementRetries < 2 && turn + 1 < maxSteps) {
+          enforcementRetries++;
+          messages.push({
+            role: 'assistant',
+            content: stepRes.text || bufferedTurnText || 'I have not called any tools yet.',
+          });
+          messages.push({
+            role: 'user',
+            content:
+              'The 3D canvas has NOT changed because you did not invoke any tool. Do NOT describe completed work without calling tools. Call run_studio_batch (or draw_shapes, draw_strokes, manage_3d_guides, set_camera) now via structured tool calls to actually create the requested scene.',
+          });
+          continue;
+        }
+        return {
+          ok: false,
+          text: '',
+          steps,
+          undoableMutations,
+          errorCode: 'NO_TOOL_CALL_EXECUTED',
+          error: translate(opts.locale, 'ai.drawer.noToolCallError'),
+        };
+      }
+
+      const finalDelta = bufferDeltasThisTurn ? (stepRes.text || bufferedTurnText) : stepRes.text;
+      if (!streamedThisTurn && finalDelta) {
+        accumulatedText += finalDelta;
+        opts.onTextDelta?.(finalDelta);
+      }
+
+      messages.push({
+        role: 'assistant',
+        content: finalDelta,
+      });
+
       return {
         ok: true,
         text: accumulatedText,
@@ -1376,6 +1503,18 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
         undoableMutations,
       };
     }
+
+    const turnText = bufferDeltasThisTurn ? (stepRes.text || bufferedTurnText) : stepRes.text;
+    if (!streamedThisTurn && turnText) {
+      accumulatedText += turnText;
+      opts.onTextDelta?.(turnText);
+    }
+
+    messages.push({
+      role: 'assistant',
+      content: turnText,
+      toolCalls: stepRes.toolCalls,
+    });
 
     for (const call of stepRes.toolCalls) {
       if (opts.signal?.aborted) {

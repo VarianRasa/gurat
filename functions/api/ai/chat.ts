@@ -19,7 +19,7 @@ import type { PagesContext } from '../_lib/types.ts';
 const MAX_CHAT_PAYLOAD_BYTES = 1024 * 1024;
 const MAX_CHAT_MESSAGES = 60;
 const MAX_CHAT_TOOLS = 40;
-const DEFAULT_MAX_TOKENS = 1024;
+const DEFAULT_MAX_TOKENS = 2048;
 const MAX_ALLOWED_TOKENS = 4096;
 const UPSTREAM_TIMEOUT_MS = 30_000;
 const VALID_ROLES = new Set(['system', 'user', 'assistant', 'tool']);
@@ -75,9 +75,247 @@ function normalizeToolCallList(rawCalls: unknown): NormalizedToolCall[] {
   return out;
 }
 
-function normalizeAiResult(raw: unknown): NormalizedAiResult {
+function extractAllowedToolNames(tools: unknown[] | undefined): Set<string> {
+  const names = new Set<string>();
+  if (!Array.isArray(tools)) return names;
+  for (const entry of tools) {
+    if (!isPlainObject(entry)) continue;
+    const fn = isPlainObject(entry.function) ? entry.function : null;
+    const rawName = fn ? fn.name : entry.name;
+    if (typeof rawName === 'string' && rawName.trim()) {
+      names.add(rawName.trim());
+    }
+  }
+  return names;
+}
+
+function convertPythonLiteralsToJson(src: string): string {
+  let out = '';
+  let i = 0;
+  let inQuote: '"' | "'" | null = null;
+  while (i < src.length) {
+    const ch = src[i];
+    if (inQuote) {
+      if (ch === '\\' && i + 1 < src.length) {
+        const next = src[i + 1];
+        if (inQuote === "'" && next === "'") {
+          out += "'";
+        } else {
+          out += ch + next;
+        }
+        i += 2;
+        continue;
+      }
+      if (ch === inQuote) {
+        out += '"';
+        inQuote = null;
+        i++;
+        continue;
+      }
+      if (inQuote === "'" && ch === '"') {
+        out += '\\"';
+        i++;
+        continue;
+      }
+      out += ch;
+      i++;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      out += '"';
+      i++;
+      continue;
+    }
+
+    if (/[A-Za-z_]/.test(ch)) {
+      let j = i;
+      while (j < src.length && /[A-Za-z0-9_]/.test(src[j])) j++;
+      const word = src.slice(i, j);
+      if (word === 'True') out += 'true';
+      else if (word === 'False') out += 'false';
+      else if (word === 'None') out += 'null';
+      else out += word;
+      i = j;
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function parseLooseValue(raw: string): unknown {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    try {
+      return JSON.parse(convertPythonLiteralsToJson(trimmed));
+    } catch {
+      return trimmed;
+    }
+  }
+}
+
+function splitTopLevelCommas(src: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let depthParen = 0;
+  let depthBracket = 0;
+  let depthBrace = 0;
+  let inQuote: '"' | "'" | null = null;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inQuote) {
+      if (ch === '\\') {
+        i++;
+      } else if (ch === inQuote) {
+        inQuote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+    } else if (ch === '(') {
+      depthParen++;
+    } else if (ch === ')') {
+      depthParen = Math.max(0, depthParen - 1);
+    } else if (ch === '[') {
+      depthBracket++;
+    } else if (ch === ']') {
+      depthBracket = Math.max(0, depthBracket - 1);
+    } else if (ch === '{') {
+      depthBrace++;
+    } else if (ch === '}') {
+      depthBrace = Math.max(0, depthBrace - 1);
+    } else if (ch === ',' && depthParen === 0 && depthBracket === 0 && depthBrace === 0) {
+      parts.push(src.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < src.length) {
+    parts.push(src.slice(start));
+  }
+  return parts;
+}
+
+function findMatchingDelimiter(src: string, openIndex: number, openChar: string, closeChar: string): number {
+  let depth = 0;
+  let inQuote: '"' | "'" | null = null;
+  for (let i = openIndex; i < src.length; i++) {
+    const ch = src[i];
+    if (inQuote) {
+      if (ch === '\\') {
+        i++;
+      } else if (ch === inQuote) {
+        inQuote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+    } else if (ch === openChar) {
+      depth++;
+    } else if (ch === closeChar) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function parsePythonicArgs(argsText: string): Record<string, unknown> {
+  const trimmed = argsText.trim();
+  if (!trimmed) return {};
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    const parsed = parseLooseValue(trimmed);
+    if (isPlainObject(parsed)) return parsed;
+  }
+  const out: Record<string, unknown> = {};
+  for (const part of splitTopLevelCommas(trimmed)) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    const valRaw = part.slice(eqIdx + 1);
+    out[key] = parseLooseValue(valRaw);
+  }
+  return out;
+}
+
+function extractToolCallsFromText(
+  text: string,
+  allowedNames?: Set<string>,
+): { toolCalls: NormalizedToolCall[]; cleanedText: string } {
+  if (!text || !allowedNames || allowedNames.size === 0) {
+    return { toolCalls: [], cleanedText: text };
+  }
+
+  // 1. Try JSON object/array tool call payload (bare or inside fenced code blocks)
+  const strippedFence = text
+    .replace(/```(?:json|python|tool_call)?\s*([\s\S]*?)```/gi, '$1')
+    .trim();
+  if (strippedFence.startsWith('{') || strippedFence.startsWith('[')) {
+    const parsed = parseLooseValue(strippedFence);
+    const items = Array.isArray(parsed) ? parsed : isPlainObject(parsed) ? [parsed] : [];
+    const jsonCalls: NormalizedToolCall[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (!isPlainObject(item)) continue;
+      const fn = isPlainObject(item.function) ? item.function : null;
+      const rawName = fn?.name ?? item.name ?? item.tool;
+      const name = typeof rawName === 'string' ? rawName.trim() : '';
+      if (!name || !allowedNames.has(name)) continue;
+      const rawArgs = fn?.arguments ?? item.arguments ?? item.parameters ?? item.args ?? {};
+      jsonCalls.push({
+        id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `text_call_${i + 1}`,
+        name,
+        arguments: parseArgumentsObject(rawArgs),
+      });
+    }
+    if (jsonCalls.length > 0) {
+      return { toolCalls: jsonCalls, cleanedText: '' };
+    }
+  }
+
+  // 2. Parse Meta Llama 4 Pythonic tool calls: [tool_a(k=v), tool_b(k=v)] or tool_a(k=v)
+  const foundCalls: NormalizedToolCall[] = [];
+  const callRe = /\b([a-z][a-z0-9_]*)\s*\(/g;
+  let match: RegExpExecArray | null;
+  let cursor = 0;
+  while ((match = callRe.exec(text)) !== null) {
+    if (match.index < cursor) continue;
+    const name = match[1];
+    if (!allowedNames.has(name)) continue;
+    const openParenIdx = match.index + match[0].length - 1;
+    const closeParenIdx = findMatchingDelimiter(text, openParenIdx, '(', ')');
+    if (closeParenIdx < 0) continue;
+    const argsSrc = text.slice(openParenIdx + 1, closeParenIdx);
+    const args = parsePythonicArgs(argsSrc);
+    foundCalls.push({
+      id: `llama_call_${foundCalls.length + 1}`,
+      name,
+      arguments: args,
+    });
+    cursor = closeParenIdx + 1;
+    callRe.lastIndex = cursor;
+  }
+
+  if (foundCalls.length > 0) {
+    return { toolCalls: foundCalls, cleanedText: '' };
+  }
+
+  return { toolCalls: [], cleanedText: text };
+}
+
+function normalizeAiResult(raw: unknown, allowedToolNames?: Set<string>): NormalizedAiResult {
   if (typeof raw === 'string') {
-    return { text: raw, toolCalls: [] };
+    const extracted = extractToolCallsFromText(raw, allowedToolNames);
+    return { text: extracted.cleanedText, toolCalls: extracted.toolCalls };
   }
   if (!isPlainObject(raw)) {
     return { text: '', toolCalls: [] };
@@ -88,23 +326,37 @@ function normalizeAiResult(raw: unknown): NormalizedAiResult {
   if (Array.isArray(raw.choices) && raw.choices.length > 0 && isPlainObject(raw.choices[0])) {
     const choice = raw.choices[0];
     const message = isPlainObject(choice.message) ? choice.message : null;
-    const text =
+    let text =
       typeof message?.content === 'string'
         ? message.content
         : typeof choice.text === 'string'
           ? choice.text
           : '';
-    const toolCalls = normalizeToolCallList(message?.tool_calls ?? raw.tool_calls);
+    let toolCalls = normalizeToolCallList(message?.tool_calls ?? raw.tool_calls);
+    if (toolCalls.length === 0 && text) {
+      const extracted = extractToolCallsFromText(text, allowedToolNames);
+      if (extracted.toolCalls.length > 0) {
+        toolCalls = extracted.toolCalls;
+        text = extracted.cleanedText;
+      }
+    }
     return { text, toolCalls, ...(usage ? { usage } : {}) };
   }
 
-  const text =
+  let text =
     typeof raw.response === 'string'
       ? raw.response
       : raw.response !== undefined && raw.response !== null
         ? JSON.stringify(raw.response)
         : '';
-  const toolCalls = normalizeToolCallList(raw.tool_calls);
+  let toolCalls = normalizeToolCallList(raw.tool_calls);
+  if (toolCalls.length === 0 && text) {
+    const extracted = extractToolCallsFromText(text, allowedToolNames);
+    if (extracted.toolCalls.length > 0) {
+      toolCalls = extracted.toolCalls;
+      text = extracted.cleanedText;
+    }
+  }
   return { text, toolCalls, ...(usage ? { usage } : {}) };
 }
 
@@ -371,6 +623,7 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
     : resolveFreeAiModel(env);
 
   let normalized: NormalizedAiResult;
+  const allowedToolNames = extractAllowedToolNames(tools);
   try {
     if (!shouldUseFallback && env.AI) {
       const supportsVision = inferFreeAiModelSupportsVision(model);
@@ -386,7 +639,7 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
         aiInput.tool_choice = toolChoice;
       }
       const rawOutput = await env.AI.run(model, aiInput);
-      normalized = normalizeAiResult(rawOutput);
+      normalized = normalizeAiResult(rawOutput, allowedToolNames);
     } else {
       const fallbackUrlRaw = env.GURAT_FREE_AI_FALLBACK_URL?.trim() ?? '';
       const fallbackKey = env.GURAT_FREE_AI_FALLBACK_KEY?.trim() ?? '';
@@ -427,7 +680,7 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
       }
 
       const parsed: unknown = await upstream.json();
-      normalized = normalizeAiResult(parsed);
+      normalized = normalizeAiResult(parsed, allowedToolNames);
     }
   } catch (err) {
     const fallbackKey = env.GURAT_FREE_AI_FALLBACK_KEY?.trim() ?? '';
