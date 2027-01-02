@@ -1122,6 +1122,83 @@ describe('Lazy McpBridgeClient', () => {
     expect(client.isConnected()).toBe(true);
     expect(client.getStatus()).toBe('connected');
 
+    // Closing the PROMOTED replacement socket must trigger active close handling and schedule reconnect!
+    sockets[1].close(1006);
+    expect(client.isConnected()).toBe(false);
+    expect(client.getStatus()).toBe('connecting');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(tokenCall).toBe(5);
+    expect(sockets).toHaveLength(3);
+    expect(sockets[2].url).toContain('token=tok-5');
+
+    client.disconnect();
+  });
+
+  it('discards stale in-flight token fetch across direct switchUser and opens only the new user token', async () => {
+    const sockets: FakeBrowserWebSocket[] = [];
+    const resolvers: Array<(resp: Response) => void> = [];
+    const mockFetch = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    const client = new McpBridgeClient({
+      getExecutor: () => null,
+      getTabContext: () => ({
+        projectId: 'proj-switch',
+        projectName: 'Switch Race',
+        activeStudio: 'draw',
+      }),
+      fetchImpl: mockFetch as unknown as typeof fetch,
+      webSocketFactory: (url: string) => {
+        const ws = new FakeBrowserWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    // User A begins connect() with pending fetchBridgeToken()
+    client.switchUser('user-a');
+    const pA = client.connect();
+    expect(resolvers).toHaveLength(1);
+
+    // Direct switch to User B + connect() while User A token fetch is still in flight
+    client.switchUser('user-b');
+    const pB = client.connect();
+    expect(resolvers).toHaveLength(2);
+
+    // User A's token resolves FIRST -> MUST be discarded!
+    resolvers[0](
+      new Response(
+        JSON.stringify({
+          wsUrl: 'wss://gurat-collab.example.workers.dev/agent-bridge/ws',
+          token: 'token-a',
+          expiresAt: Math.floor(Date.now() / 1000) + 900,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    await pA;
+    expect(sockets).toHaveLength(0);
+
+    // User B's token resolves -> ONLY token-b opens a WebSocket!
+    resolvers[1](
+      new Response(
+        JSON.stringify({
+          wsUrl: 'wss://gurat-collab.example.workers.dev/agent-bridge/ws',
+          token: 'token-b',
+          expiresAt: Math.floor(Date.now() / 1000) + 900,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    await pB;
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].url).toContain('token=token-b');
+    expect(sockets[0].url).not.toContain('token-a');
+
     client.disconnect();
   });
 });

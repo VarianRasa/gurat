@@ -113,6 +113,7 @@ export class McpBridgeClient {
   private ws: BridgeWebSocketLike | null = null;
   private pendingSocket: BridgeWebSocketLike | null = null;
   private activeUserId: string | null = null;
+  private connectionEpoch = 0;
   private status: McpBridgeStatus = 'disconnected';
   private shouldStayConnected = false;
   private connectInFlight: Promise<void> | null = null;
@@ -280,7 +281,8 @@ export class McpBridgeClient {
     this.clearTimers();
     this.setStatus('connecting');
 
-    const promise = this.openWithFreshToken().finally(() => {
+    const epoch = this.connectionEpoch;
+    const promise = this.openWithFreshToken(epoch).finally(() => {
       if (this.connectInFlight === promise) {
         this.connectInFlight = null;
       }
@@ -347,12 +349,12 @@ export class McpBridgeClient {
   }
 
   private async refreshConnectionToken(): Promise<void> {
+    const epoch = this.connectionEpoch;
     let tokenData: BridgeTokenResponse;
     try {
       tokenData = await this.fetchBridgeToken();
     } catch {
-      if (!this.shouldStayConnected) {
-        this.setStatus('disconnected');
+      if (epoch !== this.connectionEpoch || !this.shouldStayConnected) {
         return;
       }
       if (this.ws && this.ws.readyState === WS_OPEN) {
@@ -363,7 +365,7 @@ export class McpBridgeClient {
       return;
     }
 
-    if (!this.shouldStayConnected) return;
+    if (epoch !== this.connectionEpoch || !this.shouldStayConnected) return;
     if (this.ws && this.ws.readyState === WS_OPEN) {
       this.attachWebSocket(tokenData, true);
       return;
@@ -381,34 +383,63 @@ export class McpBridgeClient {
       return;
     }
     const delay = this.reconnectBaseDelayMs * Math.pow(2, this.reconnectAttempts);
+    const epoch = this.connectionEpoch;
     this.reconnectAttempts += 1;
     this.setStatus('connecting');
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (!this.shouldStayConnected) return;
-      void this.openWithFreshToken();
+      if (epoch !== this.connectionEpoch || !this.shouldStayConnected) return;
+      void this.openWithFreshToken(epoch);
     }, delay);
   }
 
-  private async openWithFreshToken(): Promise<void> {
+  private async openWithFreshToken(epoch: number): Promise<void> {
     let tokenData: BridgeTokenResponse;
     try {
       tokenData = await this.fetchBridgeToken();
     } catch {
-      if (!this.shouldStayConnected) {
-        this.setStatus('disconnected');
+      if (epoch !== this.connectionEpoch || !this.shouldStayConnected) {
         return;
       }
       this.scheduleReconnect();
       return;
     }
 
-    if (!this.shouldStayConnected) {
-      this.setStatus('disconnected');
+    if (epoch !== this.connectionEpoch || !this.shouldStayConnected) {
       return;
     }
 
     this.attachWebSocket(tokenData, false);
+  }
+
+  private bindActiveSocketLifecycleHandlers(socket: BridgeWebSocketLike): void {
+    socket.onmessage = (event) => {
+      if (this.ws !== socket) return;
+      void this.handleMessage(event.data, socket);
+    };
+
+    socket.onerror = () => {
+      if (this.ws !== socket) return;
+      if (!this.shouldStayConnected) return;
+      this.setStatus('error');
+    };
+
+    socket.onclose = () => {
+      if (this.ws !== socket) return;
+      this.ws = null;
+      if (this.refreshTimer !== null) {
+        clearTimeout(this.refreshTimer);
+        this.refreshTimer = null;
+      }
+      if (!this.shouldStayConnected) {
+        this.setStatus('disconnected');
+        return;
+      }
+      if (this.pendingSocket) {
+        return;
+      }
+      this.scheduleReconnect();
+    };
   }
 
   private attachWebSocket(tokenData: BridgeTokenResponse, isReplacement: boolean): void {
@@ -439,6 +470,7 @@ export class McpBridgeClient {
         const previous = this.ws;
         this.ws = socket;
         this.pendingSocket = null;
+        this.bindActiveSocketLifecycleHandlers(socket);
         this.reconnectAttempts = 0;
         this.setStatus('connected');
         this.scheduleTokenRefresh(tokenData.expiresAt);
@@ -451,7 +483,7 @@ export class McpBridgeClient {
 
       socket.onmessage = (event) => {
         if (this.ws !== socket) return;
-        void this.handleMessage(event.data);
+        void this.handleMessage(event.data, socket);
       };
 
       socket.onerror = () => {
@@ -499,36 +531,15 @@ export class McpBridgeClient {
       });
     };
 
-    socket.onmessage = (event) => {
-      if (this.ws !== socket) return;
-      void this.handleMessage(event.data);
-    };
-
-    socket.onerror = () => {
-      if (this.ws !== socket) return;
-      if (!this.shouldStayConnected) return;
-      this.setStatus('error');
-    };
-
-    socket.onclose = () => {
-      if (this.ws !== socket) return;
-      this.ws = null;
-      if (this.refreshTimer !== null) {
-        clearTimeout(this.refreshTimer);
-        this.refreshTimer = null;
-      }
-      if (!this.shouldStayConnected) {
-        this.setStatus('disconnected');
-        return;
-      }
-      if (this.pendingSocket) {
-        return;
-      }
-      this.scheduleReconnect();
-    };
+    this.bindActiveSocketLifecycleHandlers(socket);
   }
 
-  private async handleMessage(rawData: unknown): Promise<void> {
+  private async handleMessage(
+    rawData: unknown,
+    originatingSocket: BridgeWebSocketLike,
+  ): Promise<void> {
+    const epoch = this.connectionEpoch;
+    if (epoch !== this.connectionEpoch || this.ws !== originatingSocket) return;
     if (typeof rawData !== 'string') return;
     let parsed: unknown;
     try {
@@ -575,6 +586,7 @@ export class McpBridgeClient {
     const startedAt = this.now();
     try {
       const result = await executor.execute(tool as GuratAiToolName, msg.args ?? {});
+      if (epoch !== this.connectionEpoch || this.ws !== originatingSocket) return;
       const durationMs = Math.max(0, this.now() - startedAt);
       const images: ToolImagePayload[] | undefined = result.images;
       const { images: _hoistedImages, ...resultWithoutImages } = result;
@@ -633,6 +645,7 @@ export class McpBridgeClient {
         callerName,
       });
     } catch (err) {
+      if (epoch !== this.connectionEpoch || this.ws !== originatingSocket) return;
       const durationMs = Math.max(0, this.now() - startedAt);
       const error = err instanceof Error ? err.message : 'Live tool execution failed.';
       this.sendJson({
@@ -694,7 +707,9 @@ export class McpBridgeClient {
   }
 
   disconnect(): void {
+    this.connectionEpoch += 1;
     this.shouldStayConnected = false;
+    this.connectInFlight = null;
     this.reconnectAttempts = 0;
     this.clearTimers();
     const socket = this.ws;
