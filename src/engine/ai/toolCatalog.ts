@@ -139,6 +139,9 @@ export const GURAT_DRAWING_HANDBOOK = [
   '- Depth layering: for layered 2D artwork on a plane, place background behind midground behind foreground along the plane normal, or create a CanvasPlaneData and target canvasId/layerId with normalized UV [0..1] points2d.',
   `- Brush packs (${BRUSH_PACK_IDS.length} built-in packs): call list_brushes to search by category (${BRUSH_CATEGORIES.join(', ')}), geometry (${BRUSH_GEOMETRY_KINDS.join(', ')}), or shaderFx (${BRUSH_SHADER_FX_IDS.join(', ')}).`,
   '- Batching: group multi-step edits with run_studio_batch (up to 20 steps) so the user gets one clean Undo step and minimal round-trips.',
+  '- Exact draw_shapes fields (no "points" key): line requires start:[x,y,z] and end:[x,y,z]; rectangle requires center:[x,y,z], normal:[nx,ny,nz], width, height (plus optional createFill:true, fillColor); circle/polygon require center, normal, radius (and sides for polygon).',
+  '- Custom paths and fills: use draw_strokes ({ strokes:[{ points:[[x,y,z],...], color, size }] }) for arbitrary polylines, create_filled_regions ({ regions:[{ points:[[x,y,z],...], color }] }) for arbitrary filled polygons, and manage_3d_guides for 3D primitives (cube, cylinder, sphere, cone, plane).',
+  '- Orientation: horizontal floor lies on XZ plane with normal:[0,1,0] at y=0; back wall uses normal:[0,0,1]; side wall uses normal:[1,0,0]. Always invoke tools through structured tool calls and never print raw function-call text.',
   '- Visual inspection: when running live in a browser tab, call capture_viewport after drawing key masses to inspect silhouette, proportion, depth, and lighting, then refine.',
   '- Headless cloud mode: capture_viewport and WebGL exports return REQUIRES_LIVE_BROWSER; continue authoring native strokes, fills, guides, planes, lights, and SVG/.gurat exports.',
 ].join('\n');
@@ -484,7 +487,8 @@ const TOOL_SPECS: GuratAiToolSpec[] = [
     category: 'mutate',
     description:
       'Generates 1 to 50 geometric shapes (line, rectangle, circle, ellipse, arc, polygon, star, helix, spiral) in 3D space or on a canvas plane as native strokes and/or filled regions.',
-    compactDescription: 'Create geometric 3D/2D shapes as native strokes or fills.',
+    compactDescription:
+      'Create 3D/2D shapes (never pass "points"): line uses start/end; rectangle uses center/normal/width/height; circle/polygon use center/normal/radius/sides.',
     liveSupported: true,
     headlessSupported: true,
     parameters: {
