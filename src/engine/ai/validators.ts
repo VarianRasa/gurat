@@ -404,6 +404,48 @@ function validateDomainRules(
   return { ok: true, value: args };
 }
 
+const NAMED_HEX_COLORS: Record<string, string> = {
+  black: '#000000',
+  white: '#ffffff',
+  red: '#e53935',
+  green: '#43a047',
+  blue: '#1e88e5',
+  yellow: '#fdd835',
+  orange: '#fb8c00',
+  purple: '#8e24aa',
+  pink: '#ec407a',
+  brown: '#8b4513',
+  tan: '#d2b48c',
+  beige: '#f5deb3',
+  cream: '#fffdd0',
+  wood: '#964b00',
+  gold: '#ffd700',
+  silver: '#c0c0c0',
+  gray: '#808080',
+  grey: '#808080',
+  darkgray: '#4a4a4a',
+  darkgrey: '#4a4a4a',
+  lightgray: '#d3d3d3',
+  lightgrey: '#d3d3d3',
+  navy: '#1a237e',
+  teal: '#00897b',
+  cyan: '#00acc1',
+};
+
+function coerceHexColor(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed;
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`;
+  }
+  const key = trimmed.toLowerCase().replace(/[\s_-]+/g, '');
+  if (Object.prototype.hasOwnProperty.call(NAMED_HEX_COLORS, key)) {
+    return NAMED_HEX_COLORS[key];
+  }
+  return value;
+}
+
 function coerceFiniteNumber(value: unknown): unknown {
   if (typeof value === 'number') return value;
   if (typeof value === 'string' && value.trim().length > 0) {
@@ -434,6 +476,7 @@ function coerceCommonModelToolArgs(
     const next: Record<string, unknown> = { ...args };
     if (next.size !== undefined) next.size = coerceFiniteNumber(next.size);
     if (next.opacity !== undefined) next.opacity = coerceFiniteNumber(next.opacity);
+    if (next.color !== undefined) next.color = coerceHexColor(next.color);
     return next;
   }
 
@@ -460,6 +503,7 @@ function coerceCommonModelToolArgs(
       const nextStroke: Record<string, unknown> = { ...item };
       if (nextStroke.size !== undefined) nextStroke.size = coerceFiniteNumber(nextStroke.size);
       if (nextStroke.opacity !== undefined) nextStroke.opacity = coerceFiniteNumber(nextStroke.opacity);
+      if (nextStroke.color !== undefined) nextStroke.color = coerceHexColor(nextStroke.color);
       const pts = nextStroke.points;
       if (
         Array.isArray(pts) &&
@@ -487,6 +531,8 @@ function coerceCommonModelToolArgs(
       for (const numKey of ['size', 'width', 'height', 'radius', 'radiusX', 'radiusY', 'sides', 'segments', 'turns']) {
         if (shape[numKey] !== undefined) shape[numKey] = coerceFiniteNumber(shape[numKey]);
       }
+      if (shape.color !== undefined) shape.color = coerceHexColor(shape.color);
+      if (shape.fillColor !== undefined) shape.fillColor = coerceHexColor(shape.fillColor);
       if (shape.points !== undefined) {
         const pts = shape.points;
         if (shape.kind === 'line' && Array.isArray(pts) && pts.length >= 2 && isVec3Tuple(pts[0]) && isVec3Tuple(pts[pts.length - 1])) {
