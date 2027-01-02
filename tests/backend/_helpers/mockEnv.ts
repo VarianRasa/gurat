@@ -1282,6 +1282,45 @@ export class MockD1Database implements D1Database {
     }
 
     // --- mcp_oauth_tokens ---
+    if (sql.startsWith('INSERT INTO mcp_oauth_tokens') && sql.includes('WHERE NOT EXISTS')) {
+      const tokenType: 'access' | 'refresh' = sql.includes("'refresh'") ? 'refresh' : 'access';
+      const [
+        token_hash,
+        family_id,
+        client_id,
+        user_id,
+        scopes_json,
+        resource,
+        expires_at,
+        created_at,
+        check_family_id,
+      ] = args as [string, string, string, string, string, string | null, number, number, string];
+      const familyCompromisedOrRevoked = this.mcpOauthTokens.some(
+        (t) =>
+          t.family_id === check_family_id &&
+          t.revoked_at !== null &&
+          t.rotated_at === null,
+      );
+      if (familyCompromisedOrRevoked) {
+        return this.ok([], 0);
+      }
+      this.mcpOauthTokens.push({
+        token_hash,
+        token_type: tokenType,
+        family_id,
+        client_id,
+        user_id,
+        scopes_json,
+        resource,
+        expires_at,
+        revoked_at: null,
+        rotated_at: null,
+        last_used_at: null,
+        created_at,
+      });
+      return this.ok([], 1);
+    }
+
     if (sql.startsWith('INSERT INTO mcp_oauth_tokens')) {
       const tokenType: 'access' | 'refresh' = sql.includes("'refresh'") ? 'refresh' : 'access';
       const [token_hash, family_id, client_id, user_id, scopes_json, resource, expires_at, created_at] =
@@ -1378,10 +1417,15 @@ export class MockD1Database implements D1Database {
       return this.ok([], 0);
     }
 
-    if (sql.startsWith("UPDATE mcp_oauth_tokens SET revoked_at = ?, rotated_at = ? WHERE token_hash = ? AND token_type = 'refresh' AND revoked_at IS NULL")) {
-      const [revokedAt, rotatedAt, tokenHash] = args as [number, number, string];
+    if (sql.startsWith("UPDATE mcp_oauth_tokens SET revoked_at = ?, rotated_at = ? WHERE token_hash = ? AND token_type = 'refresh' AND revoked_at IS NULL AND rotated_at IS NULL AND expires_at > ?")) {
+      const [revokedAt, rotatedAt, tokenHash, currentSec] = args as [number, number, string, number];
       const tok = this.mcpOauthTokens.find(
-        (t) => t.token_hash === tokenHash && t.token_type === 'refresh' && t.revoked_at === null,
+        (t) =>
+          t.token_hash === tokenHash &&
+          t.token_type === 'refresh' &&
+          t.revoked_at === null &&
+          t.rotated_at === null &&
+          t.expires_at > currentSec,
       );
       if (tok) {
         tok.revoked_at = revokedAt;
@@ -1391,52 +1435,55 @@ export class MockD1Database implements D1Database {
       return this.ok([], 0);
     }
 
-    if (sql.startsWith('UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE family_id = ?')) {
+    if (sql.startsWith('UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?), rotated_at = NULL WHERE family_id = ?')) {
       const [revokedAt, familyId] = args as [number, string];
       let changes = 0;
       for (const tok of this.mcpOauthTokens) {
         if (tok.family_id === familyId) {
           if (tok.revoked_at === null) tok.revoked_at = revokedAt;
+          tok.rotated_at = null;
           changes += 1;
         }
       }
       return this.ok([], changes);
     }
 
-    if (sql.startsWith('UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND family_id = ? AND revoked_at IS NULL')) {
+    if (sql.startsWith('UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?), rotated_at = NULL WHERE user_id = ? AND family_id = ?')) {
       const [revokedAt, userId, familyId] = args as [number, string, string];
       let changes = 0;
       for (const tok of this.mcpOauthTokens) {
-        if (tok.user_id === userId && tok.family_id === familyId && tok.revoked_at === null) {
-          tok.revoked_at = revokedAt;
+        if (tok.user_id === userId && tok.family_id === familyId) {
+          if (tok.revoked_at === null) tok.revoked_at = revokedAt;
+          tok.rotated_at = null;
           changes += 1;
         }
       }
       return this.ok([], changes);
     }
 
-    if (sql.startsWith('UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND client_id = ? AND revoked_at IS NULL')) {
+    if (sql.startsWith('UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?), rotated_at = NULL WHERE user_id = ? AND client_id = ?')) {
       const [revokedAt, userId, clientId] = args as [number, string, string];
       let changes = 0;
       for (const tok of this.mcpOauthTokens) {
-        if (tok.user_id === userId && tok.client_id === clientId && tok.revoked_at === null) {
-          tok.revoked_at = revokedAt;
+        if (tok.user_id === userId && tok.client_id === clientId) {
+          if (tok.revoked_at === null) tok.revoked_at = revokedAt;
+          tok.rotated_at = null;
           changes += 1;
         }
       }
       return this.ok([], changes);
     }
 
-    if (sql.startsWith('UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE user_id = ? AND (family_id = ? OR client_id = ?) AND revoked_at IS NULL')) {
+    if (sql.startsWith('UPDATE mcp_oauth_tokens SET revoked_at = COALESCE(revoked_at, ?), rotated_at = NULL WHERE user_id = ? AND (family_id = ? OR client_id = ?)')) {
       const [revokedAt, userId, familyId, clientId] = args as [number, string, string, string];
       let changes = 0;
       for (const tok of this.mcpOauthTokens) {
         if (
           tok.user_id === userId &&
-          (tok.family_id === familyId || tok.client_id === clientId) &&
-          tok.revoked_at === null
+          (tok.family_id === familyId || tok.client_id === clientId)
         ) {
-          tok.revoked_at = revokedAt;
+          if (tok.revoked_at === null) tok.revoked_at = revokedAt;
+          tok.rotated_at = null;
           changes += 1;
         }
       }

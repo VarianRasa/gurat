@@ -939,5 +939,363 @@ describe('Task 8: MCP OAuth 2.1 PKCE server, discovery, Personal API Keys & Cons
     expect(screen.getByRole('button', { name: 'Tolak' })).toBeTruthy();
     expect(screen.getByText('Membaca proyek cloud dan ringkasan adegan')).toBeTruthy();
     expect(document.body.textContent ?? '').not.toContain('—');
+
+    // Scroll layout guard: avoid clipping inside html/body/#root overflow:hidden
+    const mainEl = document.querySelector('main');
+    const cardEl = document.querySelector('section');
+    expect(mainEl?.className).toContain('h-full');
+    expect(mainEl?.className).toContain('overflow-y-auto');
+    expect(mainEl?.className).not.toContain('items-center');
+    expect(mainEl?.className).not.toContain('min-h-screen');
+    expect(cardEl?.className).toContain('my-auto');
+    expect(cardEl?.className).toContain('mx-auto');
+    expect(cardEl?.className).toContain('shrink-0');
+  });
+
+  it('enforces client grant_types_json and rejects refresh scope widening', async () => {
+    const { env, db } = createTestEnv();
+    const { cookie, userId } = await registerAndGetCookie(env, 'scoped4', 'scoped4@example.com');
+
+    // Register client WITHOUT refresh_token grant
+    const regNoRefresh = await oauthRegisterPost({
+      request: makeJsonRequest(
+        '/api/oauth/register',
+        'POST',
+        {
+          client_name: 'Auth Code Only Client',
+          redirect_uris: ['http://127.0.0.1:4321/cb'],
+          grant_types: ['authorization_code'],
+        },
+        { ip: '203.0.113.21' },
+      ),
+      env,
+      params: {},
+    });
+    expect(regNoRefresh.status).toBe(201);
+    const noRefreshClient = (await regNoRefresh.json()) as {
+      client_id: string;
+      grant_types: string[];
+    };
+    expect(noRefreshClient.grant_types).toEqual(['authorization_code']);
+
+    const { verifier: v1, challenge: c1 } = await makePkcePair();
+    const authRes = await oauthAuthorizePost({
+      request: makeJsonRequest(
+        '/api/oauth/authorize',
+        'POST',
+        {
+          decision: 'approve',
+          response_type: 'code',
+          client_id: noRefreshClient.client_id,
+          redirect_uri: 'http://127.0.0.1:4321/cb',
+          scope: 'studio:read',
+          code_challenge: c1,
+          code_challenge_method: 'S256',
+        },
+        { cookie },
+      ),
+      env,
+      params: {},
+    });
+    const code1 = new URL(
+      ((await authRes.json()) as { redirectUrl: string }).redirectUrl,
+    ).searchParams.get('code')!;
+
+    const tokRes1 = await oauthTokenPost({
+      request: makeFormRequest('/api/oauth/token', {
+        grant_type: 'authorization_code',
+        code: code1,
+        client_id: noRefreshClient.client_id,
+        redirect_uri: 'http://127.0.0.1:4321/cb',
+        code_verifier: v1,
+      }),
+      env,
+      params: {},
+    });
+    expect(tokRes1.status).toBe(200);
+    const tokBody1 = (await tokRes1.json()) as Record<string, unknown>;
+    expect(typeof tokBody1.access_token).toBe('string');
+    expect('refresh_token' in tokBody1).toBe(false);
+    expect(db.mcpOauthTokens.filter((t) => t.client_id === noRefreshClient.client_id)).toHaveLength(1);
+
+    // Even if a refresh token row existed for that client, refresh_token grant MUST return 400 unauthorized_client
+    const forgedRefresh = 'grt_ort_' + generateOpaqueToken(32);
+    db.mcpOauthTokens.push({
+      token_hash: await sha256Hex(forgedRefresh),
+      token_type: 'refresh',
+      family_id: 'fam-no-refresh',
+      client_id: noRefreshClient.client_id,
+      user_id: userId,
+      scopes_json: JSON.stringify(['studio:read']),
+      resource: null,
+      expires_at: nowSec() + 3600,
+      revoked_at: null,
+      rotated_at: null,
+      last_used_at: null,
+      created_at: nowSec(),
+    });
+    const deniedRefresh = await oauthTokenPost({
+      request: makeFormRequest('/api/oauth/token', {
+        grant_type: 'refresh_token',
+        refresh_token: forgedRefresh,
+      }),
+      env,
+      params: {},
+    });
+    expect(deniedRefresh.status).toBe(400);
+    expect(((await deniedRefresh.json()) as { error: string }).error).toBe('unauthorized_client');
+
+    // Client WITH refresh_token allows omitted client_id on refresh but rejects scope widening
+    const regWithRefresh = await oauthRegisterPost({
+      request: makeJsonRequest(
+        '/api/oauth/register',
+        'POST',
+        {
+          client_name: 'Refresh Client',
+          redirect_uris: ['http://127.0.0.1:4321/cb'],
+          grant_types: ['authorization_code', 'refresh_token'],
+        },
+        { ip: '203.0.113.22' },
+      ),
+      env,
+      params: {},
+    });
+    const refreshClient = (await regWithRefresh.json()) as { client_id: string };
+    const { verifier: v2, challenge: c2 } = await makePkcePair();
+    const authRes2 = await oauthAuthorizePost({
+      request: makeJsonRequest(
+        '/api/oauth/authorize',
+        'POST',
+        {
+          decision: 'approve',
+          response_type: 'code',
+          client_id: refreshClient.client_id,
+          redirect_uri: 'http://127.0.0.1:4321/cb',
+          scope: 'studio:read',
+          code_challenge: c2,
+          code_challenge_method: 'S256',
+        },
+        { cookie },
+      ),
+      env,
+      params: {},
+    });
+    const code2 = new URL(
+      ((await authRes2.json()) as { redirectUrl: string }).redirectUrl,
+    ).searchParams.get('code')!;
+    const tokRes2 = await oauthTokenPost({
+      request: makeFormRequest('/api/oauth/token', {
+        grant_type: 'authorization_code',
+        code: code2,
+        client_id: refreshClient.client_id,
+        redirect_uri: 'http://127.0.0.1:4321/cb',
+        code_verifier: v2,
+      }),
+      env,
+      params: {},
+    });
+    const tok2 = (await tokRes2.json()) as { refresh_token: string };
+
+    // Scope widening MUST fail with 400 invalid_scope
+    const widenRes = await oauthTokenPost({
+      request: makeFormRequest('/api/oauth/token', {
+        grant_type: 'refresh_token',
+        refresh_token: tok2.refresh_token,
+        scope: 'studio:read projects:write',
+      }),
+      env,
+      params: {},
+    });
+    expect(widenRes.status).toBe(400);
+    expect(((await widenRes.json()) as { error: string }).error).toBe('invalid_scope');
+
+    // Omitted client_id works for authorized refresh_token client
+    const okRefresh = await oauthTokenPost({
+      request: makeFormRequest('/api/oauth/token', {
+        grant_type: 'refresh_token',
+        refresh_token: tok2.refresh_token,
+      }),
+      env,
+      params: {},
+    });
+    expect(okRefresh.status).toBe(200);
+  });
+
+  it('prevents replacement tokens from surviving concurrent family revocation or reuse during refresh', async () => {
+    const { env, db } = createTestEnv();
+    const { cookie } = await registerAndGetCookie(env, 'racer5', 'racer5@example.com');
+
+    const regRes = await oauthRegisterPost({
+      request: makeJsonRequest('/api/oauth/register', 'POST', {
+        client_name: 'Race Test Client',
+        redirect_uris: ['http://127.0.0.1:4321/cb'],
+      }),
+      env,
+      params: {},
+    });
+    const client = (await regRes.json()) as { client_id: string };
+    const { verifier, challenge } = await makePkcePair();
+    const approveRes = await oauthAuthorizePost({
+      request: makeJsonRequest(
+        '/api/oauth/authorize',
+        'POST',
+        {
+          decision: 'approve',
+          response_type: 'code',
+          client_id: client.client_id,
+          redirect_uri: 'http://127.0.0.1:4321/cb',
+          scope: 'studio:read',
+          code_challenge: challenge,
+          code_challenge_method: 'S256',
+        },
+        { cookie },
+      ),
+      env,
+      params: {},
+    });
+    const code = new URL(
+      ((await approveRes.json()) as { redirectUrl: string }).redirectUrl,
+    ).searchParams.get('code')!;
+    const tok1Res = await oauthTokenPost({
+      request: makeFormRequest('/api/oauth/token', {
+        grant_type: 'authorization_code',
+        code,
+        client_id: client.client_id,
+        redirect_uri: 'http://127.0.0.1:4321/cb',
+        code_verifier: verifier,
+      }),
+      env,
+      params: {},
+    });
+    const tok1 = (await tok1Res.json()) as { refresh_token: string };
+
+    // Rotate once cleanly so tok1.refresh_token is rotated (revoked_at != null, rotated_at != null)
+    const tok2Res = await oauthTokenPost({
+      request: makeFormRequest('/api/oauth/token', {
+        grant_type: 'refresh_token',
+        refresh_token: tok1.refresh_token,
+      }),
+      env,
+      params: {},
+    });
+    expect(tok2Res.status).toBe(200);
+    const tok2 = (await tok2Res.json()) as { refresh_token: string };
+    const familyId = db.mcpOauthTokens[0].family_id;
+
+    // Case A: simulate concurrent replay of tok1.refresh_token right between rotation UPDATE and INSERT batch of tok2
+    const originalBatch = db.batch.bind(db);
+    let injected = false;
+    db.batch = async (stmts) => {
+      if (!injected) {
+        injected = true;
+        // Concurrent reuse of rotated-out tok1 revokes family & clears rotated_at
+        const reuseResp = await oauthTokenPost({
+          request: makeFormRequest('/api/oauth/token', {
+            grant_type: 'refresh_token',
+            refresh_token: tok1.refresh_token,
+          }),
+          env,
+          params: {},
+        });
+        expect(reuseResp.status).toBe(400);
+      }
+      return originalBatch(stmts);
+    };
+
+    const racedRefresh = await oauthTokenPost({
+      request: makeFormRequest('/api/oauth/token', {
+        grant_type: 'refresh_token',
+        refresh_token: tok2.refresh_token,
+      }),
+      env,
+      params: {},
+    });
+    db.batch = originalBatch;
+
+    expect(racedRefresh.status).toBe(400);
+    expect(((await racedRefresh.json()) as { error: string }).error).toBe('invalid_grant');
+    expect(
+      db.mcpOauthTokens.filter((t) => t.family_id === familyId && t.revoked_at === null),
+    ).toHaveLength(0);
+    expect(
+      db.mcpOauthTokens.every((t) => t.family_id !== familyId || t.rotated_at === null),
+    ).toBe(true);
+
+    // Case B: simulate concurrent user Revoke (POST /api/oauth/revoke) between rotation UPDATE and INSERT batch
+    const { verifier: vb, challenge: cb } = await makePkcePair();
+    const approveB = await oauthAuthorizePost({
+      request: makeJsonRequest(
+        '/api/oauth/authorize',
+        'POST',
+        {
+          decision: 'approve',
+          response_type: 'code',
+          client_id: client.client_id,
+          redirect_uri: 'http://127.0.0.1:4321/cb',
+          scope: 'studio:read',
+          code_challenge: cb,
+          code_challenge_method: 'S256',
+        },
+        { cookie },
+      ),
+      env,
+      params: {},
+    });
+    const codeB = new URL(
+      ((await approveB.json()) as { redirectUrl: string }).redirectUrl,
+    ).searchParams.get('code')!;
+    const tokBRes = await oauthTokenPost({
+      request: makeFormRequest('/api/oauth/token', {
+        grant_type: 'authorization_code',
+        code: codeB,
+        client_id: client.client_id,
+        redirect_uri: 'http://127.0.0.1:4321/cb',
+        code_verifier: vb,
+      }),
+      env,
+      params: {},
+    });
+    const tokB = (await tokBRes.json()) as { refresh_token: string };
+    const familyB = db.mcpOauthTokens.find(
+      (t) => t.family_id !== familyId,
+    )!.family_id;
+
+    let injectedRevoke = false;
+    db.batch = async (stmts) => {
+      if (!injectedRevoke) {
+        injectedRevoke = true;
+        const revokeResp = await oauthRevokePost({
+          request: makeJsonRequest(
+            '/api/oauth/revoke',
+            'POST',
+            { familyId: familyB },
+            { cookie },
+          ),
+          env,
+          params: {},
+        });
+        expect(revokeResp.status).toBe(200);
+      }
+      return originalBatch(stmts);
+    };
+
+    const racedRevokeRefresh = await oauthTokenPost({
+      request: makeFormRequest('/api/oauth/token', {
+        grant_type: 'refresh_token',
+        refresh_token: tokB.refresh_token,
+      }),
+      env,
+      params: {},
+    });
+    db.batch = originalBatch;
+
+    expect(racedRevokeRefresh.status).toBe(400);
+    expect(((await racedRevokeRefresh.json()) as { error: string }).error).toBe('invalid_grant');
+    expect(
+      db.mcpOauthTokens.filter((t) => t.family_id === familyB && t.revoked_at === null),
+    ).toHaveLength(0);
+    expect(
+      db.mcpOauthTokens.every((t) => t.family_id !== familyB || t.rotated_at === null),
+    ).toBe(true);
   });
 });

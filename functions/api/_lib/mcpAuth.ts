@@ -175,6 +175,16 @@ export function parseRedirectUris(redirectUrisJson: string): string[] {
   }
 }
 
+export function parseGrantTypes(grantTypesJson: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(grantTypesJson);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((g): g is string => typeof g === 'string');
+  } catch {
+    return [];
+  }
+}
+
 export async function getOAuthClient(
   db: D1Database,
   clientId: string,

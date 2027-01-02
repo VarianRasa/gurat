@@ -219,10 +219,10 @@ export function OAuthConsentView() {
   };
 
   return (
-    <main className="flex min-h-screen w-full items-center justify-center bg-[var(--studio-canvas)] p-4 text-[var(--studio-fg)] sm:p-6">
+    <main className="studio-scrollbar flex h-full w-full flex-col overflow-y-auto bg-[var(--studio-canvas)] p-4 text-[var(--studio-fg)] sm:p-6">
       <section
         aria-label={t('oauth.consent.title')}
-        className="studio-popover flex w-full max-w-[460px] flex-col gap-5 rounded-[26px] p-6"
+        className="studio-popover mx-auto my-auto flex w-full max-w-[460px] shrink-0 flex-col gap-5 rounded-[26px] p-6"
       >
         <div className="flex items-center gap-3">
           <GuratLogo size={40} alt="" />

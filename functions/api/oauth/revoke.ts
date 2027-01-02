@@ -56,7 +56,7 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
     if (row) {
       await env.DB.prepare(
         `UPDATE mcp_oauth_tokens
-         SET revoked_at = COALESCE(revoked_at, ?)
+         SET revoked_at = COALESCE(revoked_at, ?), rotated_at = NULL
          WHERE family_id = ?`,
       )
         .bind(current, row.family_id)
@@ -90,24 +90,24 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
   if (familyId) {
     await env.DB.prepare(
       `UPDATE mcp_oauth_tokens
-       SET revoked_at = COALESCE(revoked_at, ?)
-       WHERE user_id = ? AND family_id = ? AND revoked_at IS NULL`,
+       SET revoked_at = COALESCE(revoked_at, ?), rotated_at = NULL
+       WHERE user_id = ? AND family_id = ?`,
     )
       .bind(current, user.id, familyId)
       .run();
   } else if (clientId) {
     await env.DB.prepare(
       `UPDATE mcp_oauth_tokens
-       SET revoked_at = COALESCE(revoked_at, ?)
-       WHERE user_id = ? AND client_id = ? AND revoked_at IS NULL`,
+       SET revoked_at = COALESCE(revoked_at, ?), rotated_at = NULL
+       WHERE user_id = ? AND client_id = ?`,
     )
       .bind(current, user.id, clientId)
       .run();
   } else {
     await env.DB.prepare(
       `UPDATE mcp_oauth_tokens
-       SET revoked_at = COALESCE(revoked_at, ?)
-       WHERE user_id = ? AND (family_id = ? OR client_id = ?) AND revoked_at IS NULL`,
+       SET revoked_at = COALESCE(revoked_at, ?), rotated_at = NULL
+       WHERE user_id = ? AND (family_id = ? OR client_id = ?)`,
     )
       .bind(current, user.id, grantId, grantId)
       .run();

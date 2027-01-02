@@ -1,7 +1,9 @@
 import {
   ACCESS_TOKEN_TTL_SEC,
+  getOAuthClient,
   OAUTH_CORS_HEADERS,
   parseAndValidateScopes,
+  parseGrantTypes,
   parseStoredScopes,
   readFormOrJsonBody,
   REFRESH_TOKEN_TTL_SEC,
@@ -31,6 +33,21 @@ function tokenError(error: string, description: string, status = 400): Response 
   );
 }
 
+async function revokeTokenFamily(
+  db: NonNullable<PagesContext['env']['DB']>,
+  familyId: string,
+  current: number,
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE mcp_oauth_tokens
+       SET revoked_at = COALESCE(revoked_at, ?), rotated_at = NULL
+       WHERE family_id = ?`,
+    )
+    .bind(current, familyId)
+    .run();
+}
+
 async function issueTokenPair(
   db: NonNullable<PagesContext['env']['DB']>,
   params: {
@@ -40,54 +57,85 @@ async function issueTokenPair(
     scopes: string[];
     resource: string | null;
     current: number;
+    includeRefreshToken: boolean;
+    checkFamilyUnrevoked: boolean;
   },
-): Promise<{ accessToken: string; refreshToken: string }> {
+): Promise<{ ok: true; accessToken: string; refreshToken?: string } | { ok: false }> {
   const accessToken = `grt_oat_${generateOpaqueToken(32)}`;
-  const refreshToken = `grt_ort_${generateOpaqueToken(32)}`;
-  const [accessHash, refreshHash] = await Promise.all([
-    sha256Hex(accessToken),
-    sha256Hex(refreshToken),
-  ]);
+  const accessHash = await sha256Hex(accessToken);
   const scopesJson = JSON.stringify(params.scopes);
 
-  await db.batch([
-    db
-      .prepare(
-        `INSERT INTO mcp_oauth_tokens (
-           token_hash, token_type, family_id, client_id, user_id,
-           scopes_json, resource, expires_at, revoked_at, rotated_at, last_used_at, created_at
-         ) VALUES (?, 'access', ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)`,
-      )
-      .bind(
-        accessHash,
-        params.familyId,
-        params.clientId,
-        params.userId,
-        scopesJson,
-        params.resource,
-        params.current + ACCESS_TOKEN_TTL_SEC,
-        params.current,
-      ),
-    db
-      .prepare(
-        `INSERT INTO mcp_oauth_tokens (
-           token_hash, token_type, family_id, client_id, user_id,
-           scopes_json, resource, expires_at, revoked_at, rotated_at, last_used_at, created_at
-         ) VALUES (?, 'refresh', ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)`,
-      )
-      .bind(
-        refreshHash,
-        params.familyId,
-        params.clientId,
-        params.userId,
-        scopesJson,
-        params.resource,
-        params.current + REFRESH_TOKEN_TTL_SEC,
-        params.current,
-      ),
-  ]);
+  const buildInsert = (tokenHash: string, tokenType: 'access' | 'refresh', expiresAt: number) => {
+    if (params.checkFamilyUnrevoked) {
+      return db
+        .prepare(
+          `INSERT INTO mcp_oauth_tokens (
+             token_hash, token_type, family_id, client_id, user_id,
+             scopes_json, resource, expires_at, revoked_at, rotated_at, last_used_at, created_at
+           )
+           SELECT ?, '${tokenType}', ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?
+           WHERE NOT EXISTS (
+             SELECT 1 FROM mcp_oauth_tokens
+             WHERE family_id = ? AND revoked_at IS NOT NULL AND rotated_at IS NULL
+           )`,
+        )
+        .bind(
+          tokenHash,
+          params.familyId,
+          params.clientId,
+          params.userId,
+          scopesJson,
+          params.resource,
+          expiresAt,
+          params.current,
+          params.familyId,
+        );
+    }
 
-  return { accessToken, refreshToken };
+    return db
+      .prepare(
+        `INSERT INTO mcp_oauth_tokens (
+           token_hash, token_type, family_id, client_id, user_id,
+           scopes_json, resource, expires_at, revoked_at, rotated_at, last_used_at, created_at
+         ) VALUES (?, '${tokenType}', ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)`,
+      )
+      .bind(
+        tokenHash,
+        params.familyId,
+        params.clientId,
+        params.userId,
+        scopesJson,
+        params.resource,
+        expiresAt,
+        params.current,
+      );
+  };
+
+  const statements = [
+    buildInsert(accessHash, 'access', params.current + ACCESS_TOKEN_TTL_SEC),
+  ];
+
+  let refreshToken: string | undefined;
+  if (params.includeRefreshToken) {
+    refreshToken = `grt_ort_${generateOpaqueToken(32)}`;
+    const refreshHash = await sha256Hex(refreshToken);
+    statements.push(
+      buildInsert(refreshHash, 'refresh', params.current + REFRESH_TOKEN_TTL_SEC),
+    );
+  }
+
+  const results = await db.batch(statements);
+  if (params.checkFamilyUnrevoked) {
+    const allInserted = results.every((res) => (res.meta.changes ?? 0) === 1);
+    if (!allInserted) {
+      await revokeTokenFamily(db, params.familyId, params.current);
+      return { ok: false };
+    }
+  }
+
+  return refreshToken !== undefined
+    ? { ok: true, accessToken, refreshToken }
+    : { ok: true, accessToken };
 }
 
 export async function onRequestOptions(): Promise<Response> {
@@ -184,6 +232,19 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
       return tokenError('invalid_grant', 'Authorization code has no valid scopes.');
     }
 
+    const client = await getOAuthClient(env.DB, codeRow.client_id);
+    if (!client) {
+      return tokenError('invalid_client', 'Client is not registered.');
+    }
+    const clientGrantTypes = parseGrantTypes(client.grant_types_json);
+    if (!clientGrantTypes.includes('authorization_code')) {
+      return tokenError(
+        'unauthorized_client',
+        'Client is not authorized for authorization_code grant.',
+      );
+    }
+    const includeRefreshToken = clientGrantTypes.includes('refresh_token');
+
     // Consume authorization code atomically so concurrent or replayed exchanges fail.
     const consumed = await env.DB.prepare(
       `UPDATE mcp_oauth_codes
@@ -198,30 +259,35 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
     }
 
     const familyId = generateUuid();
-    const { accessToken, refreshToken } = await issueTokenPair(env.DB, {
+    const pair = await issueTokenPair(env.DB, {
       familyId,
       clientId: codeRow.client_id,
       userId: codeRow.user_id,
       scopes,
       resource: codeRow.resource,
       current,
+      includeRefreshToken,
+      checkFamilyUnrevoked: false,
     });
+    if (!pair.ok) {
+      return tokenError('server_error', 'Failed to issue tokens.', 500);
+    }
 
-    return jsonResponse(
-      {
-        access_token: accessToken,
-        token_type: 'Bearer',
-        expires_in: ACCESS_TOKEN_TTL_SEC,
-        refresh_token: refreshToken,
-        scope: scopes.join(' '),
-      },
-      200,
-      {
-        ...OAUTH_CORS_HEADERS,
-        'Cache-Control': 'no-store',
-        Pragma: 'no-cache',
-      },
-    );
+    const responseBody: Record<string, unknown> = {
+      access_token: pair.accessToken,
+      token_type: 'Bearer',
+      expires_in: ACCESS_TOKEN_TTL_SEC,
+      scope: scopes.join(' '),
+    };
+    if (pair.refreshToken !== undefined) {
+      responseBody.refresh_token = pair.refreshToken;
+    }
+
+    return jsonResponse(responseBody, 200, {
+      ...OAUTH_CORS_HEADERS,
+      'Cache-Control': 'no-store',
+      Pragma: 'no-cache',
+    });
   }
 
   if (grantType === 'refresh_token') {
@@ -260,15 +326,18 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
       return tokenError('invalid_grant', 'client_id does not match refresh token.');
     }
 
-    // Reuse detection: presenting a previously rotated or revoked refresh token revokes its entire family.
+    const client = await getOAuthClient(env.DB, tokenRow.client_id);
+    if (!client || !parseGrantTypes(client.grant_types_json).includes('refresh_token')) {
+      return tokenError(
+        'unauthorized_client',
+        'Client is not authorized for refresh_token grant.',
+      );
+    }
+
+    // Reuse detection: presenting a previously rotated or revoked refresh token revokes its entire family
+    // and clears rotated_at so in-flight guarded refresh inserts immediately abort.
     if (tokenRow.revoked_at !== null || tokenRow.rotated_at !== null) {
-      await env.DB.prepare(
-        `UPDATE mcp_oauth_tokens
-         SET revoked_at = COALESCE(revoked_at, ?)
-         WHERE family_id = ?`,
-      )
-        .bind(current, tokenRow.family_id)
-        .run();
+      await revokeTokenFamily(env.DB, tokenRow.family_id, current);
       return tokenError(
         'invalid_grant',
         'Refresh token reuse detected. Token family has been revoked.',
@@ -297,19 +366,14 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
     const rotated = await env.DB.prepare(
       `UPDATE mcp_oauth_tokens
        SET revoked_at = ?, rotated_at = ?
-       WHERE token_hash = ? AND token_type = 'refresh' AND revoked_at IS NULL`,
+       WHERE token_hash = ? AND token_type = 'refresh'
+         AND revoked_at IS NULL AND rotated_at IS NULL AND expires_at > ?`,
     )
-      .bind(current, current, refreshHash)
+      .bind(current, current, refreshHash, current)
       .run();
 
     if ((rotated.meta.changes ?? 0) !== 1) {
-      await env.DB.prepare(
-        `UPDATE mcp_oauth_tokens
-         SET revoked_at = COALESCE(revoked_at, ?)
-         WHERE family_id = ?`,
-      )
-        .bind(current, tokenRow.family_id)
-        .run();
+      await revokeTokenFamily(env.DB, tokenRow.family_id, current);
       return tokenError('invalid_grant', 'Refresh token rotation conflict. Token family revoked.');
     }
 
@@ -320,7 +384,16 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
       scopes: nextScopes,
       resource: tokenRow.resource,
       current,
+      includeRefreshToken: true,
+      checkFamilyUnrevoked: true,
     });
+
+    if (!pair.ok) {
+      return tokenError(
+        'invalid_grant',
+        'Token family was revoked during refresh. Please re-authorize.',
+      );
+    }
 
     return jsonResponse(
       {
