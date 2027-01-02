@@ -5,8 +5,10 @@ import {
   type Vec3,
 } from '../../../src/engine/core/types';
 import { validPlanePaint } from '../../../src/engine/pixel/PlanePaintRecord';
+import { recoverPath } from '../../../src/engine/vector/VectorPath';
 import { deserializeGuratProject } from '../../../src/storage/GuratSerializer';
 import {
+  EMPTY_PANEL_IMAGE_DATA_URL,
   MAX_HEADLESS_SERIALIZED_BYTES,
   cloneProjectData,
   createHeadlessProjectFromTemplate,
@@ -744,6 +746,334 @@ describe('HeadlessProjectExecutor', () => {
     expect(created.changed).toBe(true);
     expect(created.project.name).toBe('New Study');
     expect(created.project.environment.presetId).toBe('warm-sketch');
+  });
+
+  it('emits vectorQuarter=1/3 on draw_vector_paths so VectorPath recoverPath succeeds for open and closed paths', async () => {
+    const base = createDefaultProject('vec-test', 'Vector Test');
+    const executor = createHeadlessExecutor(base);
+
+    const openRes = await executor.execute('draw_vector_paths', {
+      paths: [
+        {
+          closed: false,
+          samplesPerSegment: 3, // odd sample count that would omit 0.25/0.75 if not explicit
+          anchors: [
+            { position: [0, 0, 0], handleOut: [0.25, 0.8, 0] },
+            { position: [1, 0, 0], handleIn: [0.75, 0.8, 0], handleOut: [1.3, -0.5, 0] },
+            { position: [2, 0.5, 0], handleIn: [1.7, 0.9, 0] },
+          ],
+        },
+      ],
+    });
+    expect(openRes.ok).toBe(true);
+    const openStroke = executor.getProject().strokes[0];
+    expect(openStroke.points.filter((p) => p.vectorQuarter === 1)).toHaveLength(2);
+    expect(openStroke.points.filter((p) => p.vectorQuarter === 3)).toHaveLength(2);
+    const recoveredOpen = recoverPath(openStroke.points);
+    expect(recoveredOpen).not.toBeNull();
+    expect(recoveredOpen!.closed).toBe(false);
+    expect(recoveredOpen!.nodes).toHaveLength(3);
+    expectVec3Close(recoveredOpen!.nodes[0].outgoing, [0.25, 0.8, 0], 1e-3);
+    expectVec3Close(recoveredOpen!.nodes[1].incoming, [-0.25, 0.8, 0], 1e-3);
+
+    const closedRes = await executor.execute('draw_vector_paths', {
+      paths: [
+        {
+          closed: true,
+          samplesPerSegment: 5,
+          anchors: [
+            { position: [0, 0, 0], handleOut: [0, 0.6, 0] },
+            { position: [1, 1, 0], handleIn: [0.4, 1, 0] },
+            { position: [2, 0, 0], handleOut: [1.5, -0.8, 0] },
+          ],
+        },
+      ],
+    });
+    expect(closedRes.ok).toBe(true);
+    const closedStroke = executor.getProject().strokes[1];
+    expect(closedStroke.points.filter((p) => p.vectorQuarter === 1)).toHaveLength(3);
+    expect(closedStroke.points.filter((p) => p.vectorQuarter === 3)).toHaveLength(3);
+    const recoveredClosed = recoverPath(closedStroke.points);
+    expect(recoveredClosed).not.toBeNull();
+    expect(recoveredClosed!.closed).toBe(true);
+    expect(recoveredClosed!.nodes).toHaveLength(3);
+  });
+
+  it('validates comic panelId regex and cross-page uniqueness in add_panel', async () => {
+    const base = createDefaultProject('comic-id', 'Comic IDs');
+    const executor = createHeadlessExecutor(base);
+    expect((await executor.execute('manage_comic', { action: 'init' })).ok).toBe(true);
+    expect((await executor.execute('manage_comic', { action: 'add_page' })).ok).toBe(true);
+
+    for (const badId of ['bad id!', 'a/b', '', 'p'.repeat(129)]) {
+      const bad = await executor.execute('manage_comic', {
+        action: 'add_panel',
+        pageId: 'page-1',
+        panelId: badId,
+      });
+      expect(bad.ok, `badId=${badId}`).toBe(false);
+      expect(bad.errorCode).toBe('INVALID_ARGS');
+    }
+
+    const ok1 = await executor.execute('manage_comic', {
+      action: 'add_panel',
+      pageId: 'page-1',
+      panelId: 'panel_01-A',
+    });
+    expect(ok1.ok).toBe(true);
+
+    const dup = await executor.execute('manage_comic', {
+      action: 'add_panel',
+      pageId: 'page-2',
+      panelId: 'panel_01-A',
+    });
+    expect(dup.ok).toBe(false);
+    expect(dup.errorCode).toBe('INVALID_ARGS');
+  });
+
+  it('duplicates stroke, fill, and guide independently without mutating originals', async () => {
+    const base = createDefaultProject('dup-iso', 'Dup Iso');
+    const executor = createHeadlessExecutor(base);
+
+    const s = await executor.execute('draw_strokes', {
+      strokes: [{ points: [[0, 0, 0], [1, 0, 0]], color: '#112233' }],
+    });
+    const f = await executor.execute('create_fill_regions', {
+      fills: [{ contour: [[0, 0], [1, 0], [0, 1]], color: '#445566' }],
+    });
+    const g = await executor.execute('manage_3d_guides', {
+      action: 'add_primitive',
+      primitiveKind: 'cube',
+      position: [0, 0, 0],
+    });
+    const sId = s.diff!.createdIds![0];
+    const fId = f.diff!.createdIds![0];
+    const gId = g.diff!.createdIds![0];
+
+    const dup = await executor.execute('transform_objects', {
+      ids: [sId, fId, gId],
+      duplicate: true,
+      translate: [2, 0, 0],
+      color: '#ff0000',
+    });
+    expect(dup.ok).toBe(true);
+    expect(dup.diff?.createdIds).toHaveLength(3);
+
+    const p = executor.getProject();
+    expect(p.strokes[0].material.color).toBe('#112233');
+    expect(p.strokes[0].points[0].position[0]).toBe(0);
+    expect(p.strokes[1].material.color).toBe('#ff0000');
+    expect(p.strokes[1].points[0].position[0]).toBe(2);
+
+    expect(p.fills[0].material.color).toBe('#445566');
+    expect(p.fills[0].planeOrigin[0]).toBe(0);
+    expect(p.fills[1].material.color).toBe('#ff0000');
+    expect(p.fills[1].planeOrigin[0]).toBe(2);
+
+    expect(p.guides[0].position[0]).toBe(0);
+    expect(p.guides[1].position[0]).toBe(2);
+  });
+
+  it('strictly rejects malformed comic archives, bad pixelPaint, and non-array collections in parseHeadlessProjectJson', () => {
+    const validBase = () => {
+      const p = createDefaultProject('strict-parse', 'Strict Parse');
+      p.comic = {
+        width: 148,
+        height: 210,
+        dpi: 300,
+        margin: 10,
+        bleed: 3,
+        rtl: true,
+        pages: [
+          {
+            chapter: 1,
+            items: [
+              {
+                id: 'panel-1',
+                kind: 'Panel',
+                frame: 0,
+                projection: 'perspective',
+                camera: { target: [0, 0, 0], azimuth: 0, polar: 1, distance: 10, fov: 40 },
+                image: EMPTY_PANEL_IMAGE_DATA_URL,
+                missing: false,
+                frozen: false,
+                x: 10,
+                y: 10,
+                width: 100,
+                height: 80,
+                polygon: [[0, 0], [1, 0], [1, 1], [0, 1]],
+              },
+            ],
+          },
+        ],
+      };
+      const s = serializeHeadlessProject(p);
+      expect(s.ok).toBe(true);
+      return JSON.parse((s as { ok: true; json: string }).json) as Record<string, unknown>;
+    };
+
+    // Valid baseline succeeds
+    expect(parseHeadlessProjectJson(JSON.stringify(validBase())).ok).toBe(true);
+
+    // Comic missing assets
+    const noAssets = validBase();
+    delete (noAssets.comic as Record<string, unknown>).assets;
+    expect(parseHeadlessProjectJson(JSON.stringify(noAssets)).ok).toBe(false);
+
+    // Out-of-range asset index
+    const badAssetRef = validBase();
+    ((badAssetRef.comic as Record<string, unknown>).pages as Array<{ items: Array<Record<string, unknown>> }>)[0].items[0].image = '9';
+    expect(parseHeadlessProjectJson(JSON.stringify(badAssetRef)).ok).toBe(false);
+
+    // Invalid panel ID
+    const badPanelId = validBase();
+    ((badPanelId.comic as Record<string, unknown>).pages as Array<{ items: Array<Record<string, unknown>> }>)[0].items[0].id = 'bad id!';
+    expect(parseHeadlessProjectJson(JSON.stringify(badPanelId)).ok).toBe(false);
+
+    // Duplicate item ID across page
+    const dupItemId = validBase();
+    const firstItems = ((dupItemId.comic as Record<string, unknown>).pages as Array<{ items: Array<Record<string, unknown>> }>)[0].items;
+    firstItems.push({ ...firstItems[0] });
+    expect(parseHeadlessProjectJson(JSON.stringify(dupItemId)).ok).toBe(false);
+
+    // Invalid camera fov
+    const badCam = validBase();
+    (((badCam.comic as Record<string, unknown>).pages as Array<{ items: Array<Record<string, unknown>> }>)[0].items[0].camera as Record<string, unknown>).fov = 200;
+    expect(parseHeadlessProjectJson(JSON.stringify(badCam)).ok).toBe(false);
+
+    // Invalid decoration kind
+    const badDeco = validBase();
+    ((badDeco.comic as Record<string, unknown>).pages as Array<{ items: Array<Record<string, unknown>> }>)[0].items.push({
+      id: 'deco-1',
+      kind: 'Sticker',
+      x: 10,
+      y: 10,
+      width: 20,
+      height: 20,
+      text: 'hi',
+      vertical: false,
+      size: 12,
+    });
+    expect(parseHeadlessProjectJson(JSON.stringify(badDeco)).ok).toBe(false);
+
+    // Bad pixelPaint
+    const badPixel = validBase();
+    badPixel.strokes = [
+      {
+        id: 's-1',
+        groupId: 'group-1',
+        guideId: null,
+        brushId: 'technical-pen',
+        size: 0.05,
+        material: { color: '#000000', opacity: 1, mode: 'shaded', pattern: 'none', patternIntensity: 0.6, patternAngle: 0, patternContrast: 0.5, patternScale: 1 },
+        points: [{ position: [0, 0, 0], normal: [0, 0, 1], pressure: 1, tilt: [0, 0], t: 0 }],
+        pixelPaint: { count: 0, samples: [] },
+      },
+    ];
+    expect(parseHeadlessProjectJson(JSON.stringify(badPixel)).ok).toBe(false);
+
+    // Non-array optional collections
+    for (const field of ['fills', 'lights', 'bookmarks'] as const) {
+      const badCol = validBase();
+      badCol[field] = { not: 'an-array' };
+      expect(parseHeadlessProjectJson(JSON.stringify(badCol)).ok, field).toBe(false);
+    }
+
+    // Invalid stroke point position
+    const badPt = validBase();
+    badPt.strokes = [
+      {
+        id: 's-bad-pt',
+        groupId: 'group-1',
+        guideId: null,
+        brushId: 'technical-pen',
+        size: 0.05,
+        material: { color: '#000000', opacity: 1, mode: 'shaded', pattern: 'none', patternIntensity: 0.6, patternAngle: 0, patternContrast: 0.5, patternScale: 1 },
+        points: [{ position: [0, 'oops', 0] }],
+      },
+    ];
+    expect(parseHeadlessProjectJson(JSON.stringify(badPt)).ok).toBe(false);
+  });
+
+  it('clamps manage_animation to MAX_FRAME_COUNT=240 and rejects incomplete keyframe calls', async () => {
+    const base = createDefaultProject('anim-bounds', 'Anim Bounds');
+    const executor = createHeadlessExecutor(base);
+
+    const missingGroup = await executor.execute('manage_animation', {
+      keyframeAction: 'upsert',
+      keyframeFrame: 5,
+    });
+    expect(missingGroup.ok).toBe(false);
+    expect(missingGroup.errorCode).toBe('INVALID_ARGS');
+
+    const missingFrame = await executor.execute('manage_animation', {
+      keyframeAction: 'delete',
+      groupId: 'group-1',
+    });
+    expect(missingFrame.ok).toBe(false);
+    expect(missingFrame.errorCode).toBe('INVALID_ARGS');
+
+    const clamped = await executor.execute('manage_animation', {
+      enabled: true,
+      frameCount: 500,
+      currentFrame: 400,
+      groupId: 'group-1',
+      keyframeAction: 'upsert',
+      keyframeFrame: 400,
+      position: [900, -900, 12],
+      scale: [0.01, 50, 1],
+    });
+    expect(clamped.ok).toBe(true);
+    const anim = executor.getProject().animation!;
+    expect(anim.frameCount).toBe(240);
+    expect(anim.currentFrame).toBe(239);
+    const kf = anim.tracks!['group-1'].keyframes[0];
+    expect(kf.frame).toBe(239);
+    expect(kf.position).toEqual([500, -500, 12]);
+    expect(kf.scale).toEqual([0.05, 20, 1]);
+  });
+
+  it('keeps 3D world strokes unbound from activeCanvasId and enforces draw_strokes expansion budget', async () => {
+    const base = createHeadlessProjectFromTemplate('canvas-scope', 'Canvas Scope', 'isometric-room');
+    base.activeCanvasId = 'canvas-1';
+    base.mirror = { enabled: true, axis: 'x', position: [0, 0, 0], rotation: [0, 0, 0] };
+    base.radialSymmetry = { enabled: true, axis: 'y', count: 12, origin: [0, 0, 0] };
+    const executor = createHeadlessExecutor(base);
+
+    const drawFree = await executor.execute('draw_strokes', {
+      strokes: [
+        { points: [[0, 0, 0], [1, 1, 0]], color: '#111111' },
+        { points2d: [[0.5, 0.5], [0.8, 0.8]], canvasId: 'canvas-1', color: '#222222' },
+      ],
+    });
+    expect(drawFree.ok).toBe(true);
+    const [worldStroke, planeStroke] = executor.getProject().strokes;
+    expect(worldStroke.canvasId).toBeUndefined();
+    expect(worldStroke.canvasLayerId).toBeUndefined();
+    expect(planeStroke.canvasId).toBe('canvas-1');
+
+    const overStrokeBudget = await executor.execute('draw_strokes', {
+      applyMirror: true,
+      applyRadial: true,
+      strokes: Array.from({ length: 50 }, () => ({
+        points: [[0, 0, 0], [1, 0, 0]] as Vec3[],
+      })),
+    });
+    expect(overStrokeBudget.ok).toBe(false);
+    expect(overStrokeBudget.errorCode).toBe('PAYLOAD_TOO_LARGE');
+
+    const overPointBudget = await executor.execute('draw_strokes', {
+      applyMirror: true,
+      applyRadial: true,
+      strokes: Array.from({ length: 10 }, () => ({
+        smooth: true,
+        samplesPerSegment: 8,
+        points: Array.from({ length: 40 }, (_, i) => [i * 0.1, 0, 0] as Vec3),
+      })),
+    });
+    expect(overPointBudget.ok).toBe(false);
+    expect(overPointBudget.errorCode).toBe('PAYLOAD_TOO_LARGE');
+    expect(executor.getProject().strokes).toHaveLength(2);
   });
 
   it('keeps headless executor, projectValidation, and brush metadata free of three, window, document, @/, and em dashes', () => {

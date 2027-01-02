@@ -37,8 +37,166 @@ const VALID_SURFACE_TEXTURES = new Set([
   'dot-grid',
 ]);
 const VALID_MIRROR_AXES = new Set(['x', 'y', 'z']);
+const VALID_GUIDE_TYPES = new Set([
+  'extruded',
+  'primitive',
+  'loft',
+  'bent',
+  'imported-mesh',
+  'reference-image',
+]);
+const VALID_LIGHT_KINDS = new Set(['point', 'spot']);
+const VALID_COMIC_DECO_KINDS = new Set(['Balloon', 'Text', 'Image', 'Tone', 'Speed lines', 'SFX']);
+const VALID_VARIATION_COLLECTIONS = new Set([
+  'groups',
+  'strokes',
+  'fills',
+  'canvases',
+  'guides',
+  'lights',
+]);
+const COMIC_ITEM_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$/;
+const MAX_COMIC_ASSET_LENGTH = 32_000_000;
+const MAX_COMIC_TOTAL_ASSET_BYTES = 128_000_000;
+const MAX_COMIC_ASSETS = 10_000;
+const MAX_COMIC_PAGES = 2_000;
+const MAX_COMIC_ITEMS = 30_000;
+const MAX_COMIC_COORD = 100_000;
+
+function isValidVec2(value: unknown, maxAbs?: number): value is [number, number] {
+  return (
+    Array.isArray(value) &&
+    value.length === 2 &&
+    isFiniteNumber(value[0]) &&
+    isFiniteNumber(value[1]) &&
+    (maxAbs === undefined || (Math.abs(value[0]) <= maxAbs && Math.abs(value[1]) <= maxAbs))
+  );
+}
+
+function isValidVec3(value: unknown, maxAbs?: number): value is Vec3 {
+  return (
+    Array.isArray(value) &&
+    value.length === 3 &&
+    isFiniteNumber(value[0]) &&
+    isFiniteNumber(value[1]) &&
+    isFiniteNumber(value[2]) &&
+    (maxAbs === undefined ||
+      (Math.abs(value[0]) <= maxAbs &&
+        Math.abs(value[1]) <= maxAbs &&
+        Math.abs(value[2]) <= maxAbs))
+  );
+}
+
+function isValidPaintLayout(value: unknown, count: number): boolean {
+  if (!isPlainObject(value)) return false;
+  const anchors = value.anchors;
+  const rows = value.rows;
+  if (
+    !Array.isArray(anchors) ||
+    anchors.length < 2 ||
+    anchors.length > 65_536 ||
+    !anchors.every((id) => typeof id === 'string' && id.length <= 128) ||
+    !Array.isArray(rows) ||
+    rows.length === 0 ||
+    rows.length > count
+  ) {
+    return false;
+  }
+  let last = -1;
+  for (const row of rows) {
+    if (
+      !Array.isArray(row) ||
+      row.length !== 2 ||
+      !Number.isSafeInteger(row[0]) ||
+      (row[0] as number) <= last ||
+      (row[0] as number) >= count ||
+      !isFiniteNumber(row[1]) ||
+      (row[1] as number) < 0 ||
+      (row[1] as number) > anchors.length - 1
+    ) {
+      return false;
+    }
+    last = row[0] as number;
+  }
+  return Array.isArray(rows[0]) && rows[0][0] === 0;
+}
+
+function isValidPixelPaintRecord(value: unknown): boolean {
+  if (!isPlainObject(value)) return false;
+  const count = value.count;
+  const samples = value.samples;
+  if (
+    !Number.isSafeInteger(count) ||
+    (count as number) < 1 ||
+    (count as number) > 8_000_000 ||
+    !Array.isArray(samples) ||
+    samples.length > (count as number)
+  ) {
+    return false;
+  }
+  if (value.layout !== undefined && !isValidPaintLayout(value.layout, count as number)) {
+    return false;
+  }
+  let last = -1;
+  for (const row of samples) {
+    if (
+      !Array.isArray(row) ||
+      row.length !== 5 ||
+      !Number.isSafeInteger(row[0]) ||
+      (row[0] as number) <= last ||
+      (row[0] as number) >= (count as number) ||
+      !row.slice(1).every((v) => isFiniteNumber(v) && (v as number) >= 0 && (v as number) <= 1)
+    ) {
+      return false;
+    }
+    last = row[0] as number;
+  }
+  return true;
+}
+
+function isValidPanelSource(value: unknown): boolean {
+  if (!isPlainObject(value)) return false;
+  if (value.kind === 'independent') {
+    if (typeof value.scene !== 'string' || value.scene.length > 64_000_000) return false;
+    try {
+      const parsed = JSON.parse(value.scene) as Record<string, unknown>;
+      return (
+        isPlainObject(parsed) &&
+        parsed.app === 'gurat' &&
+        parsed.comic === undefined &&
+        Array.isArray(parsed.strokes) &&
+        Array.isArray(parsed.groups)
+      );
+    } catch {
+      return false;
+    }
+  }
+  if (value.kind !== 'linked' || !isPlainObject(value.variation)) return false;
+  const { changes, id, environment } = value.variation;
+  return (
+    typeof id === 'string' &&
+    id.length > 0 &&
+    id.length <= 128 &&
+    isPlainObject(environment) &&
+    Array.isArray(changes) &&
+    changes.length <= 100_000 &&
+    changes.every(
+      (c) =>
+        isPlainObject(c) &&
+        typeof c.collection === 'string' &&
+        VALID_VARIATION_COLLECTIONS.has(c.collection) &&
+        typeof c.id === 'string' &&
+        c.id.length > 0 &&
+        (c.action === 'remove' ||
+          ((c.action === 'edit' || c.action === 'add') && isPlainObject(c.fields))) &&
+        (c.material === undefined || isPlainObject(c.material)) &&
+        (c.unset === undefined ||
+          (Array.isArray(c.unset) && c.unset.every((k) => typeof k === 'string'))),
+    )
+  );
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -113,57 +271,158 @@ function packComicForStorage(book: ComicDocument): ComicDocument & { assets: str
 
 function unpackComicFromStorage(raw: unknown): ComicDocument | null {
   if (!isPlainObject(raw)) return null;
-  if (!Array.isArray(raw.pages) || raw.pages.length === 0 || raw.pages.length > 2000) {
+  if (!Array.isArray(raw.assets) || raw.assets.length > MAX_COMIC_ASSETS) {
     return null;
   }
-  const hasAssets = Array.isArray(raw.assets);
-  const assets = hasAssets ? (raw.assets as unknown[]) : [];
-  if (hasAssets) {
-    for (const asset of assets) {
-      if (typeof asset !== 'string' || !IMAGE_DATA_URL_RE.test(asset)) {
-        return null;
-      }
+  const assets: string[] = [];
+  let totalAssetBytes = 0;
+  for (const asset of raw.assets) {
+    if (
+      typeof asset !== 'string' ||
+      asset.length > MAX_COMIC_ASSET_LENGTH ||
+      !IMAGE_DATA_URL_RE.test(asset)
+    ) {
+      return null;
     }
+    totalAssetBytes += asset.length;
+    if (totalAssetBytes > MAX_COMIC_TOTAL_ASSET_BYTES) {
+      return null;
+    }
+    assets.push(asset);
   }
-  const width = isFiniteNumber(raw.width) && raw.width >= 40 ? raw.width : 148;
-  const height = isFiniteNumber(raw.height) && raw.height >= 40 ? raw.height : 210;
-  const dpi = isFiniteNumber(raw.dpi) && raw.dpi >= 72 ? raw.dpi : 300;
-  const margin = isFiniteNumber(raw.margin) && raw.margin >= 0 ? raw.margin : 10;
-  const bleed = isFiniteNumber(raw.bleed) && raw.bleed >= 0 ? raw.bleed : 3;
-  const rtl = typeof raw.rtl === 'boolean' ? raw.rtl : true;
 
+  if (!Array.isArray(raw.pages) || raw.pages.length === 0 || raw.pages.length > MAX_COMIC_PAGES) {
+    return null;
+  }
+  const dims = [raw.width, raw.height, raw.dpi, raw.margin, raw.bleed];
+  if (!dims.every((n) => isFiniteNumber(n) && Math.abs(n) <= MAX_COMIC_COORD && n >= 0 && n <= 2000)) {
+    return null;
+  }
+  const width = raw.width as number;
+  const height = raw.height as number;
+  const dpi = raw.dpi as number;
+  const margin = raw.margin as number;
+  const bleed = raw.bleed as number;
+  if (dpi < 72 || width < 40 || height < 40 || typeof raw.rtl !== 'boolean') {
+    return null;
+  }
+  const rtl = raw.rtl;
+
+  const seenIds = new Set<string>();
   const pages: ComicDocument['pages'] = [];
   for (const rawPage of raw.pages) {
-    if (!isPlainObject(rawPage) || !Array.isArray(rawPage.items)) return null;
-    const chapter =
-      isFiniteNumber(rawPage.chapter) && Number.isSafeInteger(rawPage.chapter) && rawPage.chapter > 0
-        ? rawPage.chapter
-        : 1;
+    if (
+      !isPlainObject(rawPage) ||
+      !Number.isSafeInteger(rawPage.chapter) ||
+      (rawPage.chapter as number) <= 0 ||
+      !Array.isArray(rawPage.items)
+    ) {
+      return null;
+    }
     const items: ComicItem[] = [];
     for (const rawItem of rawPage.items) {
-      if (!isPlainObject(rawItem) || !isNonEmptyString(rawItem.id)) return null;
-      const baseItem = rawItem as unknown as ComicItem;
-      if (baseItem.kind === 'Panel') {
-        const img = hasAssets
-          ? typeof baseItem.image === 'string' && /^\d{1,6}$/.test(baseItem.image)
-            ? (assets[Number(baseItem.image)] as string | undefined) ?? EMPTY_PANEL_IMAGE_DATA_URL
-            : EMPTY_PANEL_IMAGE_DATA_URL
-          : typeof baseItem.image === 'string'
-            ? baseItem.image
-            : '';
-        items.push({ ...baseItem, image: img });
-      } else if (baseItem.kind === 'Image') {
-        const img = hasAssets
-          ? typeof baseItem.text === 'string' && /^\d{1,6}$/.test(baseItem.text)
-            ? (assets[Number(baseItem.text)] as string | undefined) ?? EMPTY_PANEL_IMAGE_DATA_URL
-            : EMPTY_PANEL_IMAGE_DATA_URL
-          : baseItem.text;
-        items.push({ ...baseItem, text: img });
+      if (!isPlainObject(rawItem) || seenIds.size >= MAX_COMIC_ITEMS) return null;
+      if (
+        typeof rawItem.id !== 'string' ||
+        !COMIC_ITEM_ID_RE.test(rawItem.id) ||
+        seenIds.has(rawItem.id)
+      ) {
+        return null;
+      }
+      seenIds.add(rawItem.id);
+      if (
+        !isFiniteNumber(rawItem.x) ||
+        !isFiniteNumber(rawItem.y) ||
+        !isFiniteNumber(rawItem.width) ||
+        !isFiniteNumber(rawItem.height) ||
+        Math.abs(rawItem.x) > MAX_COMIC_COORD ||
+        Math.abs(rawItem.y) > MAX_COMIC_COORD ||
+        Math.abs(rawItem.width) > MAX_COMIC_COORD ||
+        Math.abs(rawItem.height) > MAX_COMIC_COORD ||
+        rawItem.width <= 0 ||
+        rawItem.height <= 0
+      ) {
+        return null;
+      }
+
+      if (rawItem.kind === 'Panel') {
+        if (rawItem.source !== undefined && !isValidPanelSource(rawItem.source)) {
+          return null;
+        }
+        if (
+          typeof rawItem.frozen !== 'boolean' ||
+          typeof rawItem.missing !== 'boolean' ||
+          !Number.isSafeInteger(rawItem.frame) ||
+          (rawItem.frame as number) < 0 ||
+          (rawItem.projection !== 'perspective' && rawItem.projection !== 'orthographic')
+        ) {
+          return null;
+        }
+        if (
+          !Array.isArray(rawItem.polygon) ||
+          rawItem.polygon.length < 3 ||
+          rawItem.polygon.length > 256 ||
+          !rawItem.polygon.every((p) => isValidVec2(p, MAX_COMIC_COORD))
+        ) {
+          return null;
+        }
+        if (!isPlainObject(rawItem.camera)) return null;
+        const c = rawItem.camera;
+        if (
+          !isValidVec3(c.target, MAX_COMIC_COORD) ||
+          !isFiniteNumber(c.azimuth) ||
+          !isFiniteNumber(c.polar) ||
+          !isFiniteNumber(c.distance) ||
+          !isFiniteNumber(c.fov) ||
+          Math.abs(c.azimuth) > MAX_COMIC_COORD ||
+          Math.abs(c.polar) > MAX_COMIC_COORD ||
+          Math.abs(c.distance) > MAX_COMIC_COORD ||
+          Math.abs(c.fov) > MAX_COMIC_COORD ||
+          c.distance <= 0 ||
+          c.fov <= 0 ||
+          c.fov >= 180
+        ) {
+          return null;
+        }
+        if (
+          typeof rawItem.image !== 'string' ||
+          !/^\d{1,6}$/.test(rawItem.image) ||
+          Number(rawItem.image) >= assets.length
+        ) {
+          return null;
+        }
+        items.push({
+          ...(rawItem as unknown as ComicItem),
+          kind: 'Panel',
+          image: assets[Number(rawItem.image)],
+        } as ComicItem);
       } else {
-        items.push(baseItem);
+        if (
+          typeof rawItem.kind !== 'string' ||
+          !VALID_COMIC_DECO_KINDS.has(rawItem.kind) ||
+          typeof rawItem.text !== 'string' ||
+          rawItem.text.length >= 100_000 ||
+          typeof rawItem.vertical !== 'boolean' ||
+          !isFiniteNumber(rawItem.size) ||
+          Math.abs(rawItem.size) > MAX_COMIC_COORD
+        ) {
+          return null;
+        }
+        if (rawItem.kind === 'Image') {
+          if (!/^\d{1,6}$/.test(rawItem.text) || Number(rawItem.text) >= assets.length) {
+            return null;
+          }
+          items.push({
+            ...(rawItem as unknown as ComicItem),
+            kind: 'Image',
+            text: assets[Number(rawItem.text)],
+          } as ComicItem);
+        } else {
+          items.push(rawItem as unknown as ComicItem);
+        }
       }
     }
-    pages.push({ chapter, items });
+    pages.push({ chapter: rawPage.chapter as number, items });
   }
 
   return { pages, width, height, dpi, margin, bleed, rtl };
@@ -255,6 +514,137 @@ export function parseHeadlessProjectJson(
   }
   if (!Array.isArray(parsed.groups) || !Array.isArray(parsed.guides) || !Array.isArray(parsed.strokes)) {
     return { ok: false, error: 'Project must contain arrays "groups", "guides", and "strokes".' };
+  }
+
+  const optionalArrayFields = [
+    'canvases',
+    'fills',
+    'bookmarks',
+    'lights',
+    'customBrushes',
+    'referenceSwatches',
+    'annotations',
+    'stencils',
+    'volumes',
+    'assetDefinitions',
+    'assetInstances',
+    'storyboardShots',
+    'audioMarkers',
+  ] as const;
+  for (const field of optionalArrayFields) {
+    if (parsed[field] !== undefined && !Array.isArray(parsed[field])) {
+      return { ok: false, error: `Invalid field "${field}": expected an array.` };
+    }
+  }
+
+  for (let i = 0; i < parsed.groups.length; i++) {
+    const g = parsed.groups[i];
+    if (!isPlainObject(g) || !isNonEmptyString(g.id)) {
+      return { ok: false, error: `Invalid group entry at index ${i}.` };
+    }
+  }
+
+  for (let i = 0; i < parsed.guides.length; i++) {
+    const g = parsed.guides[i];
+    if (!isPlainObject(g) || !isNonEmptyString(g.id)) {
+      return { ok: false, error: `Invalid guide entry at index ${i}.` };
+    }
+    if (typeof g.type !== 'string' || !VALID_GUIDE_TYPES.has(g.type)) {
+      return { ok: false, error: `Guide "${g.id}" has unsupported type "${String(g.type)}".` };
+    }
+    if (
+      (g.position !== undefined && !isValidVec3(g.position)) ||
+      (g.rotation !== undefined && !isValidVec3(g.rotation)) ||
+      (g.scale !== undefined && !isValidVec3(g.scale))
+    ) {
+      return { ok: false, error: `Guide "${g.id}" has invalid transform vector.` };
+    }
+  }
+
+  for (let i = 0; i < parsed.strokes.length; i++) {
+    const s = parsed.strokes[i];
+    if (!isPlainObject(s) || !isNonEmptyString(s.id) || !Array.isArray(s.points)) {
+      return { ok: false, error: `Invalid stroke entry at index ${i}.` };
+    }
+    if (s.pixelPaint !== undefined && !isValidPixelPaintRecord(s.pixelPaint)) {
+      return { ok: false, error: `Invalid pixelPaint on stroke "${s.id}".` };
+    }
+    for (let p = 0; p < s.points.length; p++) {
+      const pt = s.points[p];
+      if (!isPlainObject(pt) || !isValidVec3(pt.position)) {
+        return { ok: false, error: `Stroke "${s.id}" point ${p} has invalid position.` };
+      }
+      if (pt.normal !== undefined && !isValidVec3(pt.normal)) {
+        return { ok: false, error: `Stroke "${s.id}" point ${p} has invalid normal.` };
+      }
+      if (pt.pressure !== undefined && !isFiniteNumber(pt.pressure)) {
+        return { ok: false, error: `Stroke "${s.id}" point ${p} has invalid pressure.` };
+      }
+      if (pt.tilt !== undefined && !isValidVec2(pt.tilt)) {
+        return { ok: false, error: `Stroke "${s.id}" point ${p} has invalid tilt.` };
+      }
+      if (pt.t !== undefined && !isFiniteNumber(pt.t)) {
+        return { ok: false, error: `Stroke "${s.id}" point ${p} has invalid t.` };
+      }
+    }
+  }
+
+  const fillsRaw = Array.isArray(parsed.fills) ? parsed.fills : [];
+  for (let i = 0; i < fillsRaw.length; i++) {
+    const f = fillsRaw[i];
+    if (!isPlainObject(f) || !isNonEmptyString(f.id) || !Array.isArray(f.contour)) {
+      return { ok: false, error: `Invalid fill entry at index ${i}.` };
+    }
+    if (!f.contour.every((pt) => isValidVec2(pt))) {
+      return { ok: false, error: `Fill "${f.id}" contour must contain finite [x, y] tuples.` };
+    }
+    if (
+      (f.planeOrigin !== undefined && !isValidVec3(f.planeOrigin)) ||
+      (f.planeNormal !== undefined && !isValidVec3(f.planeNormal)) ||
+      (f.planeTangent !== undefined && !isValidVec3(f.planeTangent))
+    ) {
+      return { ok: false, error: `Fill "${f.id}" has invalid plane vector.` };
+    }
+    if (f.holes !== undefined) {
+      if (
+        !Array.isArray(f.holes) ||
+        !f.holes.every((ring) => Array.isArray(ring) && ring.every((pt) => isValidVec2(pt)))
+      ) {
+        return { ok: false, error: `Fill "${f.id}" has invalid holes.` };
+      }
+    }
+  }
+
+  const lightsRaw = Array.isArray(parsed.lights) ? parsed.lights : [];
+  for (let i = 0; i < lightsRaw.length; i++) {
+    const l = lightsRaw[i];
+    if (!isPlainObject(l) || !isNonEmptyString(l.id)) {
+      return { ok: false, error: `Invalid light entry at index ${i}.` };
+    }
+    if (typeof l.kind !== 'string' || !VALID_LIGHT_KINDS.has(l.kind)) {
+      return { ok: false, error: `Light "${l.id}" has unsupported kind "${String(l.kind)}".` };
+    }
+    if (!isValidVec3(l.position) || (l.target !== undefined && !isValidVec3(l.target))) {
+      return { ok: false, error: `Light "${l.id}" has invalid position or target vector.` };
+    }
+  }
+
+  const bookmarksRaw = Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [];
+  for (let i = 0; i < bookmarksRaw.length; i++) {
+    const b = bookmarksRaw[i];
+    if (!isPlainObject(b) || !isNonEmptyString(b.id) || !isPlainObject(b.camera)) {
+      return { ok: false, error: `Invalid bookmark entry at index ${i}.` };
+    }
+    if (b.camera.target !== undefined && !isValidVec3(b.camera.target)) {
+      return { ok: false, error: `Bookmark "${b.id}" has invalid camera target.` };
+    }
+    if (
+      (b.camera.distance !== undefined &&
+        (!isFiniteNumber(b.camera.distance) || b.camera.distance <= 0)) ||
+      (b.camera.fov !== undefined && (!isFiniteNumber(b.camera.fov) || b.camera.fov <= 0))
+    ) {
+      return { ok: false, error: `Bookmark "${b.id}" has invalid camera distance or fov.` };
+    }
   }
 
   const defaults = createDefaultProject(

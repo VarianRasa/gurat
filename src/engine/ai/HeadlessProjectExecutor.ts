@@ -190,6 +190,17 @@ const GROUP_COLOR_PALETTE = [
 ];
 
 const DEFAULT_UNDO_HISTORY_LIMIT = 50;
+const MAX_EXPANDED_STROKES = 500;
+const MAX_EXPANDED_POINTS = 50_000;
+const MAX_ANIMATION_FRAME_COUNT = 240;
+const COMIC_ITEM_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function cloneValue<T>(value: T): T {
+  if (typeof structuredClone === 'function') {
+    return structuredClone(value);
+  }
+  return JSON.parse(JSON.stringify(value)) as T;
+}
 
 let idCounter = 0;
 
@@ -1020,26 +1031,61 @@ function applySingleTool(
       const specs = args.strokes as Record<string, unknown>[];
       const defaultGroupId =
         typeof args.groupId === 'string' ? args.groupId : project.activeGroupId;
-      const defaultCanvasId =
-        typeof args.canvasId === 'string' ? args.canvasId : project.activeCanvasId;
+      const explicitDefaultCanvasId =
+        typeof args.canvasId === 'string' ? args.canvasId : null;
       const defaultCanvasLayerId =
         typeof args.canvasLayerId === 'string' ? args.canvasLayerId : null;
       const defaultFrameIndex =
         typeof args.frameIndex === 'number' ? args.frameIndex : undefined;
       const applyMirror = Boolean(args.applyMirror && project.mirror.enabled);
       const applyRadial = Boolean(args.applyRadial && project.radialSymmetry?.enabled);
+      const symFactor =
+        (applyMirror ? 2 : 1) * (applyRadial ? Math.max(1, project.radialSymmetry?.count ?? 1) : 1);
+
+      const estimatedStrokes = specs.length * symFactor;
+      let estimatedPointsPerCopy = 0;
+      for (const spec of specs) {
+        const rawLen = Array.isArray(spec.points2d)
+          ? spec.points2d.length
+          : (spec.points as Vec3[]).length;
+        const closed = Boolean(spec.closed);
+        if (spec.smooth) {
+          const steps = Math.max(1, Math.min(32, Math.floor((spec.samplesPerSegment as number | undefined) ?? 4)));
+          estimatedPointsPerCopy += rawLen === 2 ? steps + 1 : (closed ? rawLen : rawLen - 1) * steps + 1;
+        } else {
+          estimatedPointsPerCopy += rawLen + (closed ? 1 : 0);
+        }
+      }
+      if (
+        estimatedStrokes > MAX_EXPANDED_STROKES ||
+        estimatedPointsPerCopy * symFactor > MAX_EXPANDED_POINTS
+      ) {
+        return {
+          changed: false,
+          result: ensureFail(
+            tool,
+            mode,
+            'PAYLOAD_TOO_LARGE',
+            `Expanded draw_strokes batch (${estimatedStrokes} strokes, ~${estimatedPointsPerCopy * symFactor} points) exceeds budget (${MAX_EXPANDED_STROKES} strokes, ${MAX_EXPANDED_POINTS} points).`,
+          ),
+        };
+      }
 
       const created: StrokeData[] = [];
       for (let i = 0; i < specs.length; i++) {
         const spec = specs[i];
-        const targetCanvasId =
-          typeof spec.canvasId === 'string' ? spec.canvasId : defaultCanvasId ?? null;
+        const explicitCanvasId =
+          typeof spec.canvasId === 'string' ? spec.canvasId : explicitDefaultCanvasId;
+        const is2d = Array.isArray(spec.points2d);
+        const targetCanvasId = is2d
+          ? (explicitCanvasId ?? project.activeCanvasId)
+          : explicitCanvasId;
         let positions: Vec3[];
         let defaultNormal: Vec3 = (spec.normal as Vec3 | undefined) ?? [0, 0, 1];
         let dimensionMode: '2d' | '3d' =
           (spec.dimensionMode as '2d' | '3d' | undefined) ?? toolState.dimensionMode;
 
-        if (Array.isArray(spec.points2d)) {
+        if (is2d) {
           const canvas = project.canvases.find((c) => c.id === targetCanvasId);
           if (!canvas) {
             return {
@@ -1286,17 +1332,27 @@ function applySingleTool(
           const b = anchors[(i + 1) % anchors.length];
           const c1 = a.handleOut ?? a.position;
           const c2 = b.handleIn ?? b.position;
-          for (let s = 0; s < samplesPerSeg; s++) {
-            const t = s / samplesPerSeg;
+          const segTs: number[] = [0, 0.25, 0.75];
+          for (let s = 1; s < samplesPerSeg; s++) {
+            const candidate = s / samplesPerSeg;
+            if (!segTs.some((existing) => Math.abs(existing - candidate) < 1e-6)) {
+              segTs.push(candidate);
+            }
+          }
+          segTs.sort((x, y) => x - y);
+          for (const t of segTs) {
             const pos = sampleCubicBezier(a.position, c1, c2, b.position, t);
-            points.push({
-              ...(s === 0 ? { vectorAnchor: anchorIds[i] } : {}),
+            const pt: StrokePoint = {
+              ...(t === 0 ? { vectorAnchor: anchorIds[i] } : {}),
+              ...(Math.abs(t - 0.25) < 1e-9 ? { vectorQuarter: 1 as const } : {}),
+              ...(Math.abs(t - 0.75) < 1e-9 ? { vectorQuarter: 3 as const } : {}),
               position: pos,
               normal: [0, 0, 1],
               pressure: 1,
               tilt: [0, 0],
               t: 0,
-            });
+            };
+            points.push(pt);
           }
         }
         const finalAnchor = closed ? anchors[0] : anchors[anchors.length - 1];
@@ -2149,7 +2205,7 @@ function applySingleTool(
             project.strokes.splice(sIdx, 1);
             deletedIds.push(id);
           } else if (shouldDuplicate) {
-            const copy = cloneProjectData({ ...project, strokes: [project.strokes[sIdx]] }).strokes[0];
+            const copy = cloneValue(project.strokes[sIdx]);
             copy.id = makeId('stroke');
             transformStrokeInPlace(copy, args);
             project.strokes.push(copy);
@@ -2168,7 +2224,7 @@ function applySingleTool(
             deletedIds.push(id);
           } else {
             const target = shouldDuplicate
-              ? { ...cloneProjectData({ ...project, fills: [project.fills[fIdx]] }).fills[0], id: makeId('fill') }
+              ? { ...cloneValue(project.fills[fIdx]), id: makeId('fill') }
               : project.fills[fIdx];
             if (args.translate) target.planeOrigin = addVec3(target.planeOrigin, args.translate as Vec3);
             if (args.rotate) {
@@ -2202,7 +2258,7 @@ function applySingleTool(
             deletedIds.push(id);
           } else {
             const g = shouldDuplicate
-              ? { ...cloneProjectData({ ...project, guides: [project.guides[gIdx]] }).guides[0], id: makeId('guide') }
+              ? { ...cloneValue(project.guides[gIdx]), id: makeId('guide') }
               : project.guides[gIdx];
             if (args.translate) g.position = addVec3(g.position, args.translate as Vec3);
             if (args.rotate) g.rotation = addVec3(g.rotation, args.rotate as Vec3);
@@ -2530,36 +2586,75 @@ function applySingleTool(
 
     case 'manage_animation': {
       const anim: AnimationConfig = project.animation ?? createDefaultAnimationConfig();
+      if (args.keyframeAction !== undefined) {
+        const hasGroup = typeof args.groupId === 'string' && args.groupId.trim().length > 0;
+        const hasFrame = typeof args.keyframeFrame === 'number' && Number.isFinite(args.keyframeFrame);
+        if (!hasGroup || !hasFrame) {
+          return {
+            changed: false,
+            result: ensureFail(
+              tool,
+              mode,
+              'INVALID_ARGS',
+              `keyframeAction "${String(args.keyframeAction)}" requires non-empty groupId and keyframeFrame.`,
+            ),
+          };
+        }
+      }
       if (typeof args.enabled === 'boolean') anim.enabled = args.enabled;
       if (typeof args.fps === 'number') anim.fps = args.fps as AnimationFps;
-      if (typeof args.frameCount === 'number') anim.frameCount = args.frameCount;
-      if (typeof args.currentFrame === 'number') anim.currentFrame = args.currentFrame;
+      if (typeof args.frameCount === 'number') {
+        anim.frameCount = Math.round(clamp(args.frameCount, 1, MAX_ANIMATION_FRAME_COUNT));
+      } else {
+        anim.frameCount = Math.round(clamp(anim.frameCount, 1, MAX_ANIMATION_FRAME_COUNT));
+      }
+      const maxFrame = Math.max(0, anim.frameCount - 1);
+      if (typeof args.currentFrame === 'number') {
+        anim.currentFrame = Math.round(clamp(args.currentFrame, 0, maxFrame));
+      } else {
+        anim.currentFrame = Math.round(clamp(anim.currentFrame, 0, maxFrame));
+      }
       if (typeof args.loop === 'boolean') anim.loop = args.loop;
       if (typeof args.onionSkinEnabled === 'boolean') anim.onionSkinEnabled = args.onionSkinEnabled;
-      if (typeof args.onionSkinOpacity === 'number') anim.onionSkinOpacity = args.onionSkinOpacity;
+      if (typeof args.onionSkinOpacity === 'number') anim.onionSkinOpacity = clamp(args.onionSkinOpacity, 0, 1);
 
       if (args.keyframeAction && typeof args.groupId === 'string' && typeof args.keyframeFrame === 'number') {
+        const groupId = args.groupId.trim();
+        const kfFrame = Math.round(clamp(args.keyframeFrame, 0, maxFrame));
         const tracks = { ...(anim.tracks ?? {}) };
-        const existing = tracks[args.groupId] ?? {
-          groupId: args.groupId,
+        const existing = tracks[groupId] ?? {
+          groupId,
           enabled: true,
           keyframes: [],
         };
         if (args.keyframeAction === 'upsert') {
+          const rawPos = args.position as Vec3 | undefined;
+          const rawRot = args.rotation as Vec3 | undefined;
+          const rawScale = args.scale as Vec3 | undefined;
           const kf: MotionKeyframe = {
-            frame: args.keyframeFrame,
-            position: args.position ? [...(args.position as Vec3)] : [0, 0, 0],
-            rotation: args.rotation ? [...(args.rotation as Vec3)] : [0, 0, 0],
-            scale: args.scale ? [...(args.scale as Vec3)] : [1, 1, 1],
-            opacity: typeof args.opacity === 'number' ? args.opacity : 1,
+            frame: kfFrame,
+            position: rawPos
+              ? [clamp(rawPos[0], -500, 500), clamp(rawPos[1], -500, 500), clamp(rawPos[2], -500, 500)]
+              : [0, 0, 0],
+            rotation: rawRot
+              ? [
+                  clamp(rawRot[0], -Math.PI * 8, Math.PI * 8),
+                  clamp(rawRot[1], -Math.PI * 8, Math.PI * 8),
+                  clamp(rawRot[2], -Math.PI * 8, Math.PI * 8),
+                ]
+              : [0, 0, 0],
+            scale: rawScale
+              ? [clamp(rawScale[0], 0.05, 20), clamp(rawScale[1], 0.05, 20), clamp(rawScale[2], 0.05, 20)]
+              : [1, 1, 1],
+            opacity: typeof args.opacity === 'number' ? clamp(args.opacity, 0, 1) : 1,
             easing: (args.easing as MotionEasing | undefined) ?? 'linear',
           };
           const others = existing.keyframes.filter((k) => k.frame !== kf.frame);
           existing.keyframes = [...others, kf].sort((a, b) => a.frame - b.frame);
-          tracks[args.groupId] = existing;
+          tracks[groupId] = existing;
         } else if (args.keyframeAction === 'delete') {
-          existing.keyframes = existing.keyframes.filter((k) => k.frame !== args.keyframeFrame);
-          tracks[args.groupId] = existing;
+          existing.keyframes = existing.keyframes.filter((k) => k.frame !== kfFrame);
+          tracks[groupId] = existing;
         }
         anim.tracks = tracks;
       }
@@ -2717,10 +2812,34 @@ function applySingleTool(
       const h = Math.max(4, rect[3] * comic.height);
 
       if (action === 'add_panel') {
-        const panelId =
-          typeof args.panelId === 'string' && args.panelId.trim().length > 0
-            ? args.panelId.trim()
-            : makeId('panel');
+        let panelId: string;
+        if (args.panelId !== undefined) {
+          if (typeof args.panelId !== 'string' || !COMIC_ITEM_ID_RE.test(args.panelId)) {
+            return {
+              changed: false,
+              result: ensureFail(
+                tool,
+                mode,
+                'INVALID_ARGS',
+                'panelId must match /^[a-zA-Z0-9_-]{1,128}$/.',
+              ),
+            };
+          }
+          if (comic.pages.some((p) => p.items.some((it) => it.id === args.panelId))) {
+            return {
+              changed: false,
+              result: ensureFail(
+                tool,
+                mode,
+                'INVALID_ARGS',
+                `panelId "${args.panelId}" is already used in this comic book.`,
+              ),
+            };
+          }
+          panelId = args.panelId;
+        } else {
+          panelId = makeId('panel');
+        }
         const bm = args.bookmarkId ? project.bookmarks.find((b) => b.id === args.bookmarkId) : undefined;
         const cam = bm?.camera ?? project.camera;
         const panel: ComicPanel = {
