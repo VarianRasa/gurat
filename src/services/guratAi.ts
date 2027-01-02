@@ -254,6 +254,10 @@ function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
 }
 
+function normalizeOllamaBaseUrl(raw: string): string {
+  return normalizeBaseUrl(raw).replace(/\/v1$/i, '');
+}
+
 function isLocalHttpUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw);
@@ -367,7 +371,7 @@ export function readOllamaConfig(): LocalOllamaConfig {
     return {
       baseUrl:
         typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim().length > 0
-          ? normalizeBaseUrl(parsed.baseUrl)
+          ? normalizeOllamaBaseUrl(parsed.baseUrl)
           : DEFAULT_OLLAMA_BASE_URL,
       model:
         typeof parsed.model === 'string' && parsed.model.trim().length > 0
@@ -387,7 +391,7 @@ export function saveOllamaConfig(cfg: LocalOllamaConfig): void {
     storage.setItem(
       OLLAMA_CONFIG_STORAGE_KEY,
       JSON.stringify({
-        baseUrl: normalizeBaseUrl(cfg.baseUrl || DEFAULT_OLLAMA_BASE_URL),
+        baseUrl: normalizeOllamaBaseUrl(cfg.baseUrl || DEFAULT_OLLAMA_BASE_URL),
         model: cfg.model.trim(),
         supportsVision: Boolean(cfg.supportsVision),
       }),
@@ -414,7 +418,7 @@ export async function detectOllamaModels(
   baseUrl: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<{ ok: true; models: string[] } | { ok: false; error: string; corsHint?: boolean }> {
-  const clean = normalizeBaseUrl(baseUrl || DEFAULT_OLLAMA_BASE_URL);
+  const clean = normalizeOllamaBaseUrl(baseUrl || DEFAULT_OLLAMA_BASE_URL);
   let parsed: URL;
   try {
     parsed = new URL(clean);
@@ -1024,7 +1028,7 @@ function createOllamaAdapter(
     billingMode: 'byok',
     supportsVision,
     async chatStep(req) {
-      const base = normalizeBaseUrl(cfg.baseUrl || DEFAULT_OLLAMA_BASE_URL);
+      const base = normalizeOllamaBaseUrl(cfg.baseUrl || DEFAULT_OLLAMA_BASE_URL);
       const model = cfg.model.trim();
       if (!model) {
         return {
@@ -1398,9 +1402,16 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
             error: `Unknown tool "${call.name}".`,
           };
 
-      if (execRes.ok && spec?.category === 'mutate') {
-        undoableMutations++;
-      }
+      const pushedSteps =
+        typeof execRes.undoStepsPushed === 'number' && Number.isFinite(execRes.undoStepsPushed)
+          ? Math.max(0, Math.floor(execRes.undoStepsPushed))
+          : execRes.ok &&
+              spec?.category === 'mutate' &&
+              call.name !== 'configure_tool' &&
+              call.name !== 'undo_redo'
+            ? 1
+            : 0;
+      undoableMutations += pushedSteps;
 
       const completedStep: AiLoopStepInfo = {
         ...stepInfo,

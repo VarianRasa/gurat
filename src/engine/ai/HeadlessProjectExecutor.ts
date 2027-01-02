@@ -58,7 +58,7 @@ import {
   type ToolErrorCode,
   type ToolExecutionMode,
 } from './types';
-import { AI_LIMITS, validateToolArgs } from './validators';
+import { AI_LIMITS, isUnsafeObjectKey, validateToolArgs } from './validators';
 
 export interface HeadlessProjectSummary {
   id: string;
@@ -2587,7 +2587,8 @@ function applySingleTool(
     case 'manage_animation': {
       const anim: AnimationConfig = project.animation ?? createDefaultAnimationConfig();
       if (args.keyframeAction !== undefined) {
-        const hasGroup = typeof args.groupId === 'string' && args.groupId.trim().length > 0;
+        const rawGroup = typeof args.groupId === 'string' ? args.groupId.trim() : '';
+        const hasGroup = rawGroup.length > 0;
         const hasFrame = typeof args.keyframeFrame === 'number' && Number.isFinite(args.keyframeFrame);
         if (!hasGroup || !hasFrame) {
           return {
@@ -2597,6 +2598,20 @@ function applySingleTool(
               mode,
               'INVALID_ARGS',
               `keyframeAction "${String(args.keyframeAction)}" requires non-empty groupId and keyframeFrame.`,
+            ),
+          };
+        }
+        if (
+          isUnsafeObjectKey(rawGroup) ||
+          Object.prototype.hasOwnProperty.call(Object.prototype, rawGroup)
+        ) {
+          return {
+            changed: false,
+            result: ensureFail(
+              tool,
+              mode,
+              'INVALID_ARGS',
+              `groupId "${rawGroup}" is not allowed.`,
             ),
           };
         }
@@ -2622,11 +2637,13 @@ function applySingleTool(
         const groupId = args.groupId.trim();
         const kfFrame = Math.round(clamp(args.keyframeFrame, 0, maxFrame));
         const tracks = { ...(anim.tracks ?? {}) };
-        const existing = tracks[groupId] ?? {
-          groupId,
-          enabled: true,
-          keyframes: [],
-        };
+        const existing = Object.prototype.hasOwnProperty.call(tracks, groupId)
+          ? tracks[groupId]
+          : {
+              groupId,
+              enabled: true,
+              keyframes: [],
+            };
         if (args.keyframeAction === 'upsert') {
           const rawPos = args.position as Vec3 | undefined;
           const rawRot = args.rotation as Vec3 | undefined;
@@ -3133,6 +3150,28 @@ async function executeProjectTool(
   }
 }
 
+function safeApplySingleTool(
+  project: GuratProject,
+  tool: GuratAiToolName,
+  args: Record<string, unknown>,
+  mode: ToolExecutionMode,
+  toolState: ExecutorToolState,
+): { changed: boolean; result: ToolCallResult } {
+  try {
+    return applySingleTool(project, tool, args, mode, toolState);
+  } catch (err) {
+    return {
+      changed: false,
+      result: ensureFail(
+        tool,
+        mode,
+        'EXECUTION_FAILED',
+        err instanceof Error ? err.message : 'Headless tool execution failed.',
+      ),
+    };
+  }
+}
+
 function executeWithState(
   project: GuratProject,
   tool: GuratAiToolName,
@@ -3203,7 +3242,7 @@ function executeWithState(
           result: ensureFail(tool, mode, stepCheck.errorCode, `Batch rolled back at step ${i} (${step.tool}): ${stepCheck.error}`),
         });
       }
-      const stepOut = applySingleTool(draft, step.tool, stepCheck.value, mode, draftToolState);
+      const stepOut = safeApplySingleTool(draft, step.tool, stepCheck.value, mode, draftToolState);
       if (!stepOut.result.ok) {
         return Promise.resolve({
           project,
@@ -3251,7 +3290,7 @@ function executeWithState(
 
   const draft = cloneProjectData(project);
   const draftToolState: ExecutorToolState = { ...toolState };
-  const outcome = applySingleTool(draft, tool, args, mode, draftToolState);
+  const outcome = safeApplySingleTool(draft, tool, args, mode, draftToolState);
   if (!outcome.result.ok) {
     return Promise.resolve({
       project,

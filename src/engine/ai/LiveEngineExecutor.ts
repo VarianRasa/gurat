@@ -445,42 +445,76 @@ export class LiveEngineExecutor implements GuratCommandExecutor {
       }
     }
 
+    const readPushCount = (): number | undefined => {
+      const fn = (this.engine as { getHistoryPushCount?: () => number }).getHistoryPushCount;
+      return typeof fn === 'function' ? fn.call(this.engine) : undefined;
+    };
+    const pushesBefore = readPushCount();
+
+    const attachUndoSteps = (result: ToolCallResult): ToolCallResult => {
+      if (tool === 'undo_redo') {
+        return { ...result, undoStepsPushed: 0 };
+      }
+      const pushesAfter = readPushCount();
+      if (pushesBefore !== undefined && pushesAfter !== undefined) {
+        return { ...result, undoStepsPushed: Math.max(0, pushesAfter - pushesBefore) };
+      }
+      return result;
+    };
+
     try {
+      let result: ToolCallResult;
       switch (tool) {
         case 'capture_viewport':
-          return await this.executeCaptureViewport(args);
+          result = await this.executeCaptureViewport(args);
+          break;
         case 'list_brushes':
-          return this.executeListBrushes(args);
+          result = this.executeListBrushes(args);
+          break;
         case 'configure_tool':
-          return this.executeConfigureTool(args);
+          result = this.executeConfigureTool(args);
+          break;
         case 'undo_redo':
-          return this.executeUndoRedo(args);
+          result = this.executeUndoRedo(args);
+          break;
         case 'export_artwork':
-          return await this.executeExportArtwork(args);
+          result = await this.executeExportArtwork(args);
+          break;
         case 'manage_projects':
-          return await this.executeManageProjects(args);
+          result = await this.executeManageProjects(args);
+          break;
         case 'manage_3d_guides':
           if (args.action === 'loft' || args.action === 'revolve' || args.action === 'bend') {
-            return this.executeNativeGuideSolver(args);
+            result = this.executeNativeGuideSolver(args);
+          } else {
+            result = await this.executeCompositeHeadlessTool(tool, args);
           }
-          return await this.executeCompositeHeadlessTool(tool, args);
+          break;
         case 'manage_comic':
           if (args.action === 'render_panel') {
-            return this.executeRenderComicPanel(args);
+            result = this.executeRenderComicPanel(args);
+          } else {
+            result = await this.executeCompositeHeadlessTool(tool, args);
           }
-          return await this.executeCompositeHeadlessTool(tool, args);
+          break;
         case 'set_camera':
-          return await this.executeSetCamera(args);
+          result = await this.executeSetCamera(args);
+          break;
         case 'run_studio_batch':
-          return await this.executeBatch(args);
+          result = await this.executeBatch(args);
+          break;
         default:
-          return await this.executeCompositeHeadlessTool(tool, args);
+          result = await this.executeCompositeHeadlessTool(tool, args);
+          break;
       }
+      return attachUndoSteps(result);
     } catch (err) {
-      return failResult(
-        tool,
-        'EXECUTION_FAILED',
-        err instanceof Error ? err.message : 'Live tool execution failed.',
+      return attachUndoSteps(
+        failResult(
+          tool,
+          'EXECUTION_FAILED',
+          err instanceof Error ? err.message : 'Live tool execution failed.',
+        ),
       );
     }
   }

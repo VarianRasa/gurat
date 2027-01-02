@@ -245,7 +245,7 @@ export async function fetchLiveBridgeStatus(
     const baseUrl = resolveAgentBridgeHttpUrl(env, request, '/agent-bridge/status');
     const statusUrl = new URL(baseUrl);
     statusUrl.searchParams.set('userId', userId);
-    const headers = await signBridgeRequestHeaders('', secret);
+    const headers = await signBridgeRequestHeaders(`${statusUrl.pathname}${statusUrl.search}`, secret);
     const response = await fetch(statusUrl.toString(), {
       method: 'GET',
       headers,

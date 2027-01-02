@@ -143,11 +143,19 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
     return errorResponse('decision must be "approve" or "deny".', 400);
   }
 
+  if (body.scope !== undefined && typeof body.scope !== 'string') {
+    return jsonResponse(
+      { error: 'invalid_scope', error_description: 'scope must be a string.' },
+      400,
+      { 'Cache-Control': 'no-store' },
+    );
+  }
+
   const validation = await validateAuthorizeParams(env.DB, {
     responseType: typeof body.response_type === 'string' ? body.response_type : '',
     clientId: typeof body.client_id === 'string' ? body.client_id : '',
     redirectUri: typeof body.redirect_uri === 'string' ? body.redirect_uri : '',
-    scope: typeof body.scope === 'string' ? body.scope : undefined,
+    scope: body.scope,
     state: typeof body.state === 'string' ? body.state : undefined,
     codeChallenge: typeof body.code_challenge === 'string' ? body.code_challenge : '',
     codeChallengeMethod:

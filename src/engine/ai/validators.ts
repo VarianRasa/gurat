@@ -25,6 +25,32 @@ export type ValidationResult<T> =
 
 const TOOL_NAME_SET = new Set<string>(GURAT_AI_TOOL_NAMES);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isUnsafeObjectKey(key: string): boolean {
+  return UNSAFE_OBJECT_KEYS.has(key);
+}
+
+function findUnsafeObjectKey(value: unknown, depth = 0): string | null {
+  if (depth > 16) return 'Object nesting exceeds maximum depth';
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      const err = findUnsafeObjectKey(value[i], depth + 1);
+      if (err) return err;
+    }
+    return null;
+  }
+  if (isPlainObject(value)) {
+    for (const key of Object.keys(value)) {
+      if (isUnsafeObjectKey(key)) {
+        return `Unsafe object property "${key}" is not allowed`;
+      }
+      const err = findUnsafeObjectKey(value[key], depth + 1);
+      if (err) return err;
+    }
+  }
+  return null;
+}
 
 const HEX_COLOR_KEYS = new Set([
   'color',
@@ -185,16 +211,24 @@ function validateSchemaNode(
       if (!isPlainObject(value)) return `${path} must be an object`;
       if (schema.required) {
         for (const reqKey of schema.required) {
-          if (value[reqKey] === undefined) {
+          if (
+            !Object.prototype.hasOwnProperty.call(value, reqKey) ||
+            value[reqKey] === undefined
+          ) {
             return `${path}.${reqKey} is required`;
           }
         }
       }
       const props = schema.properties ?? {};
       for (const key of Object.keys(value)) {
+        if (isUnsafeObjectKey(key)) {
+          return `${path}.${key} is not an allowed property`;
+        }
         const propVal = value[key];
         if (propVal === undefined) continue;
-        const propSchema = props[key];
+        const propSchema = Object.prototype.hasOwnProperty.call(props, key)
+          ? props[key]
+          : undefined;
         if (propSchema) {
           const propErr = validateSchemaNode(propSchema, propVal, `${path}.${key}`, key);
           if (propErr) return propErr;
@@ -380,6 +414,11 @@ export function validateToolArgs(
   const normalized = raw === undefined || raw === null ? {} : raw;
   if (!isPlainObject(normalized)) {
     return fail('Tool arguments must be a JSON object');
+  }
+
+  const unsafeKeyErr = findUnsafeObjectKey(normalized);
+  if (unsafeKeyErr) {
+    return fail(unsafeKeyErr);
   }
 
   const nonFinite = hasNonFiniteNumber(normalized);

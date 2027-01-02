@@ -763,4 +763,100 @@ describe('Task 6: Gurat AI Studio Drawer, TopBar Entry & AI/MCP Settings Tab', (
     fireEvent.click(undoneBtn);
     expect(engine.undo).toHaveBeenCalledTimes(1);
   });
+
+  it('hides Undo for configure_tool-only turns and calls engine.undo twice for a 2-step mutating turn', async () => {
+    const { engine } = createMockEngine({ canUndo: true });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    const executor = createMockExecutor(async (tool) => ({
+      ok: true,
+      tool,
+      executionMode: 'live',
+      summary: `${tool} ok`,
+      ...(tool === 'draw_strokes' ? { undoStepsPushed: 1 } : { undoStepsPushed: 0 }),
+    }));
+
+    let callIdx = 0;
+    globalThis.fetch = vi.fn(async (input) => {
+      const url = String(input);
+      if (url === '/api/ai/status') {
+        return new Response(
+          JSON.stringify({
+            freeTierAvailable: true,
+            model: 'workers-ai',
+            remainingToday: 9,
+            dailyLimit: 10,
+            resetAt: '2027-01-03T00:00:00.000Z',
+            globalRemainingToday: 90,
+            globalDailyLimit: 100,
+            fallbackConfigured: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/ai/chat') {
+        callIdx++;
+        if (callIdx === 1) {
+          return new Response(
+            JSON.stringify({
+              text: '',
+              toolCalls: [
+                { id: 'cfg-1', name: 'configure_tool', arguments: { color: '#ff0000' } },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (callIdx === 2) {
+          return new Response(
+            JSON.stringify({ text: 'Color updated.', toolCalls: [] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (callIdx === 3) {
+          return new Response(
+            JSON.stringify({
+              text: '',
+              toolCalls: [
+                { id: 'st-1', name: 'draw_strokes', arguments: { strokes: [{ points: [[0, 0, 0], [1, 0, 0]] }] } },
+                { id: 'st-2', name: 'draw_strokes', arguments: { strokes: [{ points: [[0, 1, 0], [1, 1, 0]] }] } },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ text: 'Drew two strokes.', toolCalls: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    act(() => {
+      useGuratStore.setState({ aiDrawerOpen: true, aiProviderId: 'gurat-free' });
+    });
+
+    render(<AiStudioDrawer executor={executor} />);
+
+    // (a) configure_tool-only turn must NOT show or trigger Undo
+    const input = screen.getByLabelText(/prompt/i);
+    fireEvent.change(input, { target: { value: 'Change brush to red' } });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/color updated\./i)).toBeTruthy();
+    });
+    expect(screen.queryByRole('button', { name: /undo last ai turn/i })).toBeNull();
+    expect(engine.undo).not.toHaveBeenCalled();
+
+    // (b) 2-step mutating turn calls engine.undo() twice on 1 click
+    fireEvent.change(input, { target: { value: 'Draw two separate lines' } });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/drew two strokes\./i)).toBeTruthy();
+    });
+    const undoBtn = screen.getByRole('button', { name: /undo last ai turn/i });
+    fireEvent.click(undoBtn);
+    expect(engine.undo).toHaveBeenCalledTimes(2);
+  });
 });

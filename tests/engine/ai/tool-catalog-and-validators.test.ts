@@ -395,6 +395,36 @@ describe('Studio argument validators', () => {
       }).ok,
     ).toBe(true);
   });
+
+  it('rejects prototype keys such as __proto__, constructor, prototype, and toString in object args', () => {
+    const protoPayload = JSON.parse('{"__proto__":{"polluted":true}}');
+    expect(validateToolArgs('inspect_scene', protoPayload).ok).toBe(false);
+    expect(
+      validateToolArgs('configure_tool', JSON.parse('{"mirror":{"__proto__":{"x":1}}}')).ok,
+    ).toBe(false);
+    expect(
+      validateToolArgs('configure_tool', { mirror: { toString: 'not-a-fn' } }).ok,
+    ).toBe(false);
+    expect(
+      validateToolArgs('configure_tool', { constructor: 'bypass' }).ok,
+    ).toBe(false);
+    expect(
+      validateToolArgs('configure_tool', { prototype: {} }).ok,
+    ).toBe(false);
+    expect(
+      validateToolArgs('configure_tool', { toString: 123 }).ok,
+    ).toBe(false);
+    expect(
+      validateToolArgs('run_studio_batch', {
+        steps: [
+          {
+            tool: 'inspect_scene',
+            args: JSON.parse('{"__proto__":{"polluted":true}}'),
+          },
+        ],
+      }).ok,
+    ).toBe(false);
+  });
 });
 
 describe('Pure geometry helpers', () => {

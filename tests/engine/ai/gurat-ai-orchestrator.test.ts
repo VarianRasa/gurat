@@ -693,6 +693,106 @@ describe('runGuratAiTurn agentic loop & provider behavior', () => {
     expect(requestBodies[0]).not.toContain('image_url');
     expect(requestBodies[0]).not.toContain('c2hvdWxkLW5vdC1zZW5k');
   });
+
+  it('tracks undoableMutations accurately via undoStepsPushed and fallback exclusions, and strips trailing /v1 for local Ollama URLs', async () => {
+    const execConfigureOnly: GuratCommandExecutor = {
+      mode: 'live',
+      async execute(tool: GuratAiToolName): Promise<ToolCallResult> {
+        return { ok: true, tool, summary: `${tool} ok` };
+      },
+    };
+    let step = 0;
+    const cfgAdapter: AiProviderAdapter = {
+      id: 'gurat-free',
+      billingMode: 'free',
+      supportsVision: false,
+      async chatStep() {
+        step++;
+        if (step === 1) {
+          return {
+            ok: true,
+            text: '',
+            toolCalls: [
+              { id: 'c1', name: 'configure_tool', arguments: { color: '#ff0000' } },
+              { id: 'c2', name: 'undo_redo', arguments: { direction: 'undo' } },
+            ],
+          };
+        }
+        return { ok: true, text: 'Configured.', toolCalls: [] };
+      },
+    };
+    const cfgTurn = await runGuratAiTurn({
+      providerId: 'gurat-free',
+      adapter: cfgAdapter,
+      userMessage: 'Switch color to red',
+      locale: 'en',
+      executor: execConfigureOnly,
+    });
+    expect(cfgTurn.ok).toBe(true);
+    expect(cfgTurn.undoableMutations).toBe(0);
+
+    const execExplicitCounts: GuratCommandExecutor = {
+      mode: 'live',
+      async execute(tool: GuratAiToolName): Promise<ToolCallResult> {
+        if (tool === 'draw_strokes') {
+          return { ok: true, tool, summary: 'drew stroke', undoStepsPushed: 1 };
+        }
+        return { ok: true, tool, summary: 'other', undoStepsPushed: 0 };
+      },
+    };
+    step = 0;
+    const twoStepAdapter: AiProviderAdapter = {
+      id: 'gurat-free',
+      billingMode: 'free',
+      supportsVision: false,
+      async chatStep() {
+        step++;
+        if (step === 1) {
+          return {
+            ok: true,
+            text: '',
+            toolCalls: [
+              { id: 'd1', name: 'draw_strokes', arguments: { strokes: [] } },
+              { id: 'd2', name: 'draw_strokes', arguments: { strokes: [] } },
+              { id: 'd3', name: 'undo_redo', arguments: { direction: 'undo' } },
+            ],
+          };
+        }
+        return { ok: true, text: 'Drew two strokes.', toolCalls: [] };
+      },
+    };
+    const twoStepTurn = await runGuratAiTurn({
+      providerId: 'gurat-free',
+      adapter: twoStepAdapter,
+      userMessage: 'Draw two separate strokes',
+      locale: 'en',
+      executor: execExplicitCounts,
+    });
+    expect(twoStepTurn.ok).toBe(true);
+    expect(twoStepTurn.undoableMutations).toBe(2);
+
+    const ollamaUrls: string[] = [];
+    const ollamaFetch = vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      ollamaUrls.push(String(url));
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'Local ok.' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    const ollamaRes = await runGuratAiTurn({
+      providerId: 'local-ollama',
+      ollamaConfig: {
+        baseUrl: 'http://localhost:1234/v1/',
+        model: 'qwen2.5:7b',
+      },
+      userMessage: 'Hi local',
+      locale: 'en',
+      executor: execConfigureOnly,
+      fetchImpl: ollamaFetch,
+    });
+    expect(ollamaRes.ok).toBe(true);
+    expect(ollamaUrls).toEqual(['http://localhost:1234/v1/chat/completions']);
+  });
 });
 
 describe('useGuratStore AI, MCP, and locale persistence', () => {

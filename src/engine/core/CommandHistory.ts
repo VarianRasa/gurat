@@ -21,6 +21,7 @@ export class CommandHistory {
   private undoStack: EngineCommand[] = [];
   private redoStack: EngineCommand[] = [];
   private readonly targetRevisions = new Map<string, number>();
+  private pushCount = 0;
 
   constructor(maxSteps = 100) {
     this.maxSteps = Math.max(0, Math.floor(maxSteps));
@@ -40,6 +41,7 @@ export class CommandHistory {
       return;
     }
     this.undoStack.push(cmd);
+    this.pushCount += 1;
     if (this.undoStack.length > this.maxSteps) {
       this.undoStack.splice(0, this.undoStack.length - this.maxSteps);
     }
@@ -123,6 +125,10 @@ export class CommandHistory {
 
   getRedoCount(): number {
     return this.redoStack.length;
+  }
+
+  getPushCount(): number {
+    return this.pushCount;
   }
 
   clear(): void {

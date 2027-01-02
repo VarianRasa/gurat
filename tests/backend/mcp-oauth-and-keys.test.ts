@@ -1298,4 +1298,152 @@ describe('Task 8: MCP OAuth 2.1 PKCE server, discovery, Personal API Keys & Cons
       db.mcpOauthTokens.every((t) => t.family_id !== familyB || t.rotated_at === null),
     ).toBe(true);
   });
+
+  it('rejects non-string scope values in POST /api/oauth/authorize with 400 invalid_scope', async () => {
+    const { env } = createTestEnv();
+    const { cookie } = await registerAndGetCookie(env, 'scopetest', 'scopetest@example.com');
+    const regRes = await oauthRegisterPost({
+      request: makeJsonRequest('/api/oauth/register', 'POST', {
+        client_name: 'Scope Test Client',
+        redirect_uris: ['http://127.0.0.1:4321/cb'],
+      }),
+      env,
+      params: {},
+    });
+    const client = (await regRes.json()) as { client_id: string };
+    const { challenge } = await makePkcePair();
+
+    for (const badScope of [['studio:read'], 123, null, { read: true }]) {
+      const res = await oauthAuthorizePost({
+        request: makeJsonRequest(
+          '/api/oauth/authorize',
+          'POST',
+          {
+            decision: 'approve',
+            response_type: 'code',
+            client_id: client.client_id,
+            redirect_uri: 'http://127.0.0.1:4321/cb',
+            scope: badScope,
+            code_challenge: challenge,
+            code_challenge_method: 'S256',
+          },
+          { cookie },
+        ),
+        env,
+        params: {},
+      });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe('invalid_scope');
+    }
+  });
+
+  it('invalidates unexpired unused authorization codes when revoking by clientId or grantId', async () => {
+    const { env } = createTestEnv();
+    const { cookie } = await registerAndGetCookie(env, 'revokecode', 'revokecode@example.com');
+    const regRes = await oauthRegisterPost({
+      request: makeJsonRequest('/api/oauth/register', 'POST', {
+        client_name: 'Pending Code Client',
+        redirect_uris: ['http://127.0.0.1:4321/cb'],
+      }),
+      env,
+      params: {},
+    });
+    const client = (await regRes.json()) as { client_id: string };
+
+    // Case 1: revoke via clientId
+    const pkce1 = await makePkcePair();
+    const approve1 = await oauthAuthorizePost({
+      request: makeJsonRequest(
+        '/api/oauth/authorize',
+        'POST',
+        {
+          decision: 'approve',
+          response_type: 'code',
+          client_id: client.client_id,
+          redirect_uri: 'http://127.0.0.1:4321/cb',
+          scope: 'studio:read',
+          code_challenge: pkce1.challenge,
+          code_challenge_method: 'S256',
+        },
+        { cookie },
+      ),
+      env,
+      params: {},
+    });
+    const code1 = new URL(((await approve1.json()) as { redirectUrl: string }).redirectUrl).searchParams.get('code')!;
+
+    const rev1 = await oauthRevokePost({
+      request: makeJsonRequest(
+        '/api/oauth/revoke',
+        'POST',
+        { clientId: client.client_id },
+        { cookie },
+      ),
+      env,
+      params: {},
+    });
+    expect(rev1.status).toBe(200);
+
+    const exch1 = await oauthTokenPost({
+      request: makeFormRequest('/api/oauth/token', {
+        grant_type: 'authorization_code',
+        code: code1,
+        client_id: client.client_id,
+        redirect_uri: 'http://127.0.0.1:4321/cb',
+        code_verifier: pkce1.verifier,
+      }),
+      env,
+      params: {},
+    });
+    expect(exch1.status).toBe(400);
+    expect(((await exch1.json()) as { error: string }).error).toBe('invalid_grant');
+
+    // Case 2: revoke via grantId
+    const pkce2 = await makePkcePair();
+    const approve2 = await oauthAuthorizePost({
+      request: makeJsonRequest(
+        '/api/oauth/authorize',
+        'POST',
+        {
+          decision: 'approve',
+          response_type: 'code',
+          client_id: client.client_id,
+          redirect_uri: 'http://127.0.0.1:4321/cb',
+          scope: 'studio:read',
+          code_challenge: pkce2.challenge,
+          code_challenge_method: 'S256',
+        },
+        { cookie },
+      ),
+      env,
+      params: {},
+    });
+    const code2 = new URL(((await approve2.json()) as { redirectUrl: string }).redirectUrl).searchParams.get('code')!;
+
+    const rev2 = await oauthRevokePost({
+      request: makeJsonRequest(
+        '/api/oauth/revoke',
+        'POST',
+        { grantId: client.client_id },
+        { cookie },
+      ),
+      env,
+      params: {},
+    });
+    expect(rev2.status).toBe(200);
+
+    const exch2 = await oauthTokenPost({
+      request: makeFormRequest('/api/oauth/token', {
+        grant_type: 'authorization_code',
+        code: code2,
+        client_id: client.client_id,
+        redirect_uri: 'http://127.0.0.1:4321/cb',
+        code_verifier: pkce2.verifier,
+      }),
+      env,
+      params: {},
+    });
+    expect(exch2.status).toBe(400);
+    expect(((await exch2.json()) as { error: string }).error).toBe('invalid_grant');
+  });
 });

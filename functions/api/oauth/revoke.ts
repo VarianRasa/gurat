@@ -96,21 +96,31 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
       .bind(current, user.id, familyId)
       .run();
   } else if (clientId) {
-    await env.DB.prepare(
-      `UPDATE mcp_oauth_tokens
-       SET revoked_at = COALESCE(revoked_at, ?), rotated_at = NULL
-       WHERE user_id = ? AND client_id = ?`,
-    )
-      .bind(current, user.id, clientId)
-      .run();
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE mcp_oauth_tokens
+         SET revoked_at = COALESCE(revoked_at, ?), rotated_at = NULL
+         WHERE user_id = ? AND client_id = ?`,
+      ).bind(current, user.id, clientId),
+      env.DB.prepare(
+        `UPDATE mcp_oauth_codes
+         SET used_at = COALESCE(used_at, ?)
+         WHERE user_id = ? AND client_id = ? AND used_at IS NULL`,
+      ).bind(current, user.id, clientId),
+    ]);
   } else {
-    await env.DB.prepare(
-      `UPDATE mcp_oauth_tokens
-       SET revoked_at = COALESCE(revoked_at, ?), rotated_at = NULL
-       WHERE user_id = ? AND (family_id = ? OR client_id = ?)`,
-    )
-      .bind(current, user.id, grantId, grantId)
-      .run();
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE mcp_oauth_tokens
+         SET revoked_at = COALESCE(revoked_at, ?), rotated_at = NULL
+         WHERE user_id = ? AND (family_id = ? OR client_id = ?)`,
+      ).bind(current, user.id, grantId, grantId),
+      env.DB.prepare(
+        `UPDATE mcp_oauth_codes
+         SET used_at = COALESCE(used_at, ?)
+         WHERE user_id = ? AND client_id = ? AND used_at IS NULL`,
+      ).bind(current, user.id, grantId),
+    ]);
   }
 
   return jsonResponse({ ok: true }, 200, { 'Cache-Control': 'private, no-store' });

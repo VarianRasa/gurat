@@ -174,7 +174,7 @@ function buildAgentSnippet(agent: AgentSnippetId, origin: string): string {
         'git clone https://github.com/VarianRasa/gurat.git',
         'cd gurat',
         'npm install',
-        `GURAT_MCP_URL="${origin}" npm run mcp:install`,
+        `npm run mcp:install -- --url "${origin}"`,
       ].join('\n');
     case 'other':
       return [

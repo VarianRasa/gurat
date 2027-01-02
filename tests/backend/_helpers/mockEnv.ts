@@ -1281,6 +1281,18 @@ export class MockD1Database implements D1Database {
       return this.ok([], 0);
     }
 
+    if (sql.startsWith('UPDATE mcp_oauth_codes SET used_at = COALESCE(used_at, ?) WHERE user_id = ? AND client_id = ? AND used_at IS NULL')) {
+      const [usedAt, userId, clientId] = args as [number, string, string];
+      let changes = 0;
+      for (const code of this.mcpOauthCodes) {
+        if (code.user_id === userId && code.client_id === clientId && code.used_at === null) {
+          code.used_at = usedAt;
+          changes += 1;
+        }
+      }
+      return this.ok([], changes);
+    }
+
     // --- mcp_oauth_tokens ---
     if (sql.startsWith('INSERT INTO mcp_oauth_tokens') && sql.includes('WHERE NOT EXISTS')) {
       const tokenType: 'access' | 'refresh' = sql.includes("'refresh'") ? 'refresh' : 'access';

@@ -923,4 +923,41 @@ describe('LiveEngineExecutor', () => {
     expect(createdStroke.material.color).toBe('#ff0000');
     expect(createdStroke.size).toBeCloseTo(0.2, 5);
   });
+
+  it('reports exact undoStepsPushed for configure_tool, mutating calls, batch, and undo_redo', async () => {
+    const h = createLiveEngineHarness();
+    const executor = new LiveEngineExecutor(h.engine);
+
+    const cfg = await executor.execute('configure_tool', { color: '#00aa55' });
+    expect(cfg.ok).toBe(true);
+    expect(cfg.undoStepsPushed).toBe(0);
+
+    const draw1 = await executor.execute('draw_strokes', {
+      strokes: [{ points: [[0, 0, 0], [1, 0, 0]] }],
+    });
+    expect(draw1.ok).toBe(true);
+    expect(draw1.undoStepsPushed).toBe(1);
+
+    const batch = await executor.execute('run_studio_batch', {
+      label: 'Two strokes batch',
+      steps: [
+        { tool: 'draw_strokes', args: { strokes: [{ points: [[0, 1, 0], [1, 1, 0]] }] } },
+        { tool: 'draw_strokes', args: { strokes: [{ points: [[0, 2, 0], [1, 2, 0]] }] } },
+      ],
+    });
+    expect(batch.ok).toBe(true);
+    expect(batch.undoStepsPushed).toBe(1);
+
+    const undoRes = await executor.execute('undo_redo', { direction: 'undo', steps: 1 });
+    expect(undoRes.ok).toBe(true);
+    expect(undoRes.undoStepsPushed).toBe(0);
+
+    const redoRes = await executor.execute('undo_redo', { direction: 'redo', steps: 1 });
+    expect(redoRes.ok).toBe(true);
+    expect(redoRes.undoStepsPushed).toBe(0);
+
+    const pushCountBeforeClear = h.history.getPushCount();
+    h.history.clear();
+    expect(h.history.getPushCount()).toBe(pushCountBeforeClear);
+  });
 });

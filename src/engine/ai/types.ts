@@ -67,6 +67,7 @@ export interface ToolCallResult {
   data?: Record<string, unknown>;
   images?: ToolImagePayload[];
   diff?: ToolDiffSummary;
+  undoStepsPushed?: number;
   errorCode?: ToolErrorCode;
   error?: string;
 }

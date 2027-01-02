@@ -366,7 +366,15 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
     if (msgId !== latestMutatingMsgId) return;
     if (undoneMessageIds.has(msgId)) return;
     if (!useGuratStore.getState().snapshot.canUndo) return;
-    engine.undo();
+    const msg = messages.find((m) => m.id === msgId);
+    const stepsToUndo = Math.max(1, Math.floor(msg?.undoableMutations ?? 1));
+    let undoneCount = 0;
+    for (let i = 0; i < stepsToUndo; i++) {
+      if (!useGuratStore.getState().snapshot.canUndo) break;
+      engine.undo();
+      undoneCount++;
+    }
+    if (undoneCount === 0) return;
     setUndoneMessageIds((prev) => {
       const next = new Set(prev);
       next.add(msgId);

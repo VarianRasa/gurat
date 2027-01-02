@@ -860,8 +860,8 @@ describe('Task 12: End-to-End AI Studio, Live Bridge RPC, OAuth Consent & Remote
       { label: 'Droid CLI', includes: ['"type": "http"', '/api/mcp'] },
       {
         label: 'Repo CLI',
-        includes: ['npm install', 'npm run mcp:install'],
-        excludes: ['npm --prefix packages/gurat-mcp'],
+        includes: ['npm install', 'npm run mcp:install -- --url'],
+        excludes: ['npm --prefix packages/gurat-mcp', 'GURAT_MCP_URL='],
       },
       {
         label: 'Other (JSON/TOML)',

@@ -1700,6 +1700,10 @@ export class GuratEngine {
     return Boolean(this.readOnlyViewerMode);
   }
 
+  getHistoryPushCount(): number {
+    return this.history.getPushCount();
+  }
+
   selectStrokesByIds(ids: string[]): string[] {
     const prev = this.tools.getSelection();
     const valid: string[] = [];

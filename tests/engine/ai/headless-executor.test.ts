@@ -1031,6 +1031,16 @@ describe('HeadlessProjectExecutor', () => {
     expect(kf.frame).toBe(239);
     expect(kf.position).toEqual([500, -500, 12]);
     expect(kf.scale).toEqual([0.05, 20, 1]);
+
+    for (const badGroupId of ['__proto__', 'constructor', 'prototype', 'toString']) {
+      const res = await executor.execute('manage_animation', {
+        groupId: badGroupId,
+        keyframeAction: 'upsert',
+        keyframeFrame: 5,
+      });
+      expect(res.ok, `expected groupId=${badGroupId} to fail cleanly`).toBe(false);
+      expect(res.errorCode).toBe('INVALID_ARGS');
+    }
   });
 
   it('keeps 3D world strokes unbound from activeCanvasId and enforces draw_strokes expansion budget', async () => {

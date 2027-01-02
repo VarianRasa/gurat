@@ -67,6 +67,16 @@ export function normalizeOrigin(rawOrigin: string): string {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`Unsupported origin protocol "${parsed.protocol}". Use http:// or https://.`);
   }
+  if (
+    parsed.protocol === 'http:' &&
+    parsed.hostname !== 'localhost' &&
+    parsed.hostname !== '127.0.0.1' &&
+    parsed.hostname !== '[::1]'
+  ) {
+    throw new Error(
+      `Insecure HTTP origin "${parsed.origin}" is not allowed. Use https:// for non-loopback hosts.`,
+    );
+  }
   if (parsed.username || parsed.password) {
     throw new Error('Origin URL must not include embedded credentials.');
   }

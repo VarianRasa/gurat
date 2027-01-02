@@ -11,6 +11,7 @@ import {
   generatePkcePair,
   getCredentialsPath,
   loadCredentials,
+  normalizeOrigin,
   runOAuthLoopbackLogin,
   saveCredentials,
   type StoredCredentials,
@@ -80,6 +81,15 @@ describe('gurat-mcp credentials store', () => {
     expect(await loadCredentials(undefined, env)).toBeNull();
     // Clearing again when absent should be a safe no-op.
     await expect(clearCredentials(env)).resolves.toBeUndefined();
+  });
+
+  it('rejects non-loopback http:// origins while allowing loopback http:// and remote https://', () => {
+    expect(normalizeOrigin('http://127.0.0.1:8788')).toBe('http://127.0.0.1:8788');
+    expect(normalizeOrigin('http://localhost:5173')).toBe('http://localhost:5173');
+    expect(normalizeOrigin('http://[::1]:8788')).toBe('http://[::1]:8788');
+    expect(normalizeOrigin('https://gurat.pages.dev')).toBe('https://gurat.pages.dev');
+    expect(() => normalizeOrigin('http://gurat.pages.dev')).toThrow(/https:\/\//i);
+    expect(() => normalizeOrigin('http://example.com:8080')).toThrow(/https:\/\//i);
   });
 });
 

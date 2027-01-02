@@ -1766,9 +1766,11 @@ function bytesToHex(bytes: Uint8Array): string {
   return out;
 }
 
-function getAgentBridgeSecret(env: CollabWorkerEnv): string | null {
-  const secret = (env.MCP_BRIDGE_SECRET?.trim() || env.COLLAB_TOKEN_SECRET?.trim() || '');
-  return secret.length >= 16 ? secret : null;
+export function getAgentBridgeSecret(env: CollabWorkerEnv): string | null {
+  const dedicated = env.MCP_BRIDGE_SECRET?.trim() ?? '';
+  if (dedicated.length >= 16) return dedicated;
+  const fallback = env.COLLAB_TOKEN_SECRET?.trim() ?? '';
+  return fallback.length >= 16 ? fallback : null;
 }
 
 export async function verifyAgentBridgeWorkerToken(
@@ -2007,7 +2009,11 @@ export class GuratAgentBridge {
         return jsonResponse({ error: 'Live bridge service is not configured.' }, 503);
       }
 
-      const verified = await verifyBridgeDispatchSignature(request, '', secret);
+      const verified = await verifyBridgeDispatchSignature(
+        request,
+        `${url.pathname}${url.search}`,
+        secret,
+      );
       if (!verified) {
         return jsonResponse({ error: 'Unauthorized live bridge request.' }, 401);
       }
@@ -2366,7 +2372,11 @@ export default {
       if (!secret) {
         return jsonResponse({ error: 'Live bridge service is not configured.' }, 503);
       }
-      const verified = await verifyBridgeDispatchSignature(request, '', secret);
+      const verified = await verifyBridgeDispatchSignature(
+        request,
+        `${url.pathname}${url.search}`,
+        secret,
+      );
       if (!verified) {
         return jsonResponse({ error: 'Unauthorized live bridge request.' }, 401);
       }

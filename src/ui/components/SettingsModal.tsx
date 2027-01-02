@@ -551,7 +551,7 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
               aria-labelledby={`${idPrefix}-tab-workspace`}
               className="flex flex-col gap-4"
             >
-              {/* Handedness */}
+              {/* Workspace Language */}
               <div className="flex flex-col gap-2">
                 <div>
                   <h3 className="text-[13px] font-semibold tracking-tight">

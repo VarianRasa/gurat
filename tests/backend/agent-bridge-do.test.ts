@@ -22,6 +22,7 @@ import {
 import type { GuratCommandExecutor, ToolCallResult } from '../../src/engine/ai/types.ts';
 import workerDefault, {
   GuratAgentBridge,
+  getAgentBridgeSecret,
   type CollabWorkerEnv,
   type DurableObjectStateLike,
   type HibernationWebSocket,
@@ -609,8 +610,12 @@ describe('GuratAgentBridge Durable Object', () => {
     );
     expect(statusMissing.status).toBe(401);
 
-    // 5. Status endpoint valid HMAC
-    const statusHeaders = await signBridgeRequestHeaders('', TEST_BRIDGE_SECRET, nowSec);
+    // 5. Status endpoint valid HMAC bound to path + query
+    const statusHeaders = await signBridgeRequestHeaders(
+      '/agent-bridge/status?userId=u1',
+      TEST_BRIDGE_SECRET,
+      nowSec,
+    );
     const statusOk = await workerDefault.fetch(
       new Request('https://gurat-collab.example.workers.dev/agent-bridge/status?userId=u1', {
         method: 'GET',
@@ -620,6 +625,46 @@ describe('GuratAgentBridge Durable Object', () => {
     );
     expect(statusOk.status).toBe(200);
     expect(await statusOk.json()).toEqual({ liveConnected: false, connectedTabs: [] });
+
+    // 6. Status HMAC signed for user-a MUST be rejected when replayed for user-b (Worker + DO)
+    const userAHeaders = await signBridgeRequestHeaders(
+      '/agent-bridge/status?userId=user-a',
+      TEST_BRIDGE_SECRET,
+      nowSec,
+    );
+    const replayWorker = await workerDefault.fetch(
+      new Request('https://gurat-collab.example.workers.dev/agent-bridge/status?userId=user-b', {
+        method: 'GET',
+        headers: userAHeaders,
+      }),
+      env,
+    );
+    expect(replayWorker.status).toBe(401);
+
+    const directBridge = new GuratAgentBridge(new MockDurableObjectState(), env);
+    const replayDo = await directBridge.fetch(
+      new Request('https://gurat-collab.example.workers.dev/agent-bridge/status?userId=user-b', {
+        method: 'GET',
+        headers: userAHeaders,
+      }),
+    );
+    expect(replayDo.status).toBe(401);
+
+    // 7. getAgentBridgeSecret falls back to COLLAB_TOKEN_SECRET when MCP_BRIDGE_SECRET is < 16 chars
+    expect(
+      getAgentBridgeSecret({
+        COLLAB_ROOMS: env.COLLAB_ROOMS,
+        MCP_BRIDGE_SECRET: 'too-short',
+        COLLAB_TOKEN_SECRET: TEST_BRIDGE_SECRET,
+      }),
+    ).toBe(TEST_BRIDGE_SECRET);
+    expect(
+      getAgentBridgeSecret({
+        COLLAB_ROOMS: env.COLLAB_ROOMS,
+        MCP_BRIDGE_SECRET: 'valid-dedicated-secret-16+',
+        COLLAB_TOKEN_SECRET: TEST_BRIDGE_SECRET,
+      }),
+    ).toBe('valid-dedicated-secret-16+');
   });
 });
 
@@ -761,6 +806,20 @@ describe('Pages MCP Bridge Endpoints (/api/mcp/bridge-token & /api/mcp/status)',
       connectedTabs: [expect.objectContaining({ tabId: 't-1' })],
     });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [statusReqUrl, statusReqInit] = fetchSpy.mock.calls[0] as unknown as [string, RequestInit];
+    const parsedStatusUrl = new URL(statusReqUrl);
+    expect(parsedStatusUrl.pathname).toBe('/agent-bridge/status');
+    expect(parsedStatusUrl.searchParams.get('userId')).toBe(user.userId);
+    const reqHeaders = new Headers(statusReqInit.headers);
+    const ts = Number(reqHeaders.get('X-Gurat-Bridge-Timestamp'));
+    const expectedStatusHeaders = await signBridgeRequestHeaders(
+      `${parsedStatusUrl.pathname}${parsedStatusUrl.search}`,
+      TEST_BRIDGE_SECRET,
+      ts,
+    );
+    expect(reqHeaders.get('X-Gurat-Bridge-Signature')).toBe(
+      expectedStatusHeaders['X-Gurat-Bridge-Signature'],
+    );
   });
 });
 
