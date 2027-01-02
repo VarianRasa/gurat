@@ -40,6 +40,10 @@ describe('Appearance & UI/UX Customization', () => {
       surfaceOpacity: 0.2,
     });
     expect(cleaned).toEqual({
+      shadcnBaseColor: 'neutral',
+      shadcnColorTheme: 'default',
+      shadcnStyle: 'vega',
+      shadcnRadius: 0.625,
       accent: 'cobalt',
       surfaceStyle: 'frosted',
       cornerStyle: 'sharp',

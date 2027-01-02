@@ -79,6 +79,11 @@ function guratReleaseManifestPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), tailwindcss(), guratReleaseManifestPlugin()],
+  resolve: {
+    alias: {
+      '@': path.resolve(__dirname, './src'),
+    },
+  },
   build: {
     rolldownOptions: {
       output: {

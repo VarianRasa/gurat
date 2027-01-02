@@ -1,4 +1,18 @@
 import type { ThemeMode } from '../../engine/core/types';
+import {
+  SHADCN_BASE_COLORS,
+  SHADCN_COLOR_THEMES,
+  SHADCN_RADII,
+  SHADCN_STYLES,
+  getShadcnBaseColor,
+  getShadcnColorTheme,
+  getShadcnStylePreset,
+  resolveShadcnVars,
+  type ShadcnBaseColorId,
+  type ShadcnColorThemeId,
+  type ShadcnRadiusRem,
+  type ShadcnStyleId,
+} from './ShadcnThemes';
 
 export type AppearanceAccentId =
   | 'cobalt'
@@ -16,6 +30,14 @@ export type AppearanceComponentSize = 'compact' | 'comfortable' | 'spacious';
 export type AppearanceLogoStyle = 'blue' | 'transparent' | 'surface';
 
 export interface AppearanceSettings {
+  /** Official shadcn/ui base neutral scale (neutral, zinc, stone, slate, gray, mauve, olive, mist, taupe). */
+  shadcnBaseColor: ShadcnBaseColorId;
+  /** Official shadcn/ui color theme (default monochrome or 17 chromatic presets). */
+  shadcnColorTheme: ShadcnColorThemeId;
+  /** Official shadcn/ui design style preset (vega, nova, maia, lyra, mira, luma, sera, rhea). */
+  shadcnStyle: ShadcnStyleId;
+  /** Official shadcn/ui --radius token in rem (0, 0.3, 0.5, 0.625, 0.75, 1). */
+  shadcnRadius: ShadcnRadiusRem;
   accent: AppearanceAccentId;
   surfaceStyle: AppearanceSurfaceStyle;
   cornerStyle: AppearanceCornerStyle;
@@ -155,6 +177,14 @@ const CONTROL_SIZE_BASE_PX: Record<AppearanceComponentSize, number> = {
   spacious: 46,
 };
 
+const VALID_SHADCN_BASE_COLORS = new Set<ShadcnBaseColorId>(
+  SHADCN_BASE_COLORS.map((b) => b.id),
+);
+const VALID_SHADCN_COLOR_THEMES = new Set<ShadcnColorThemeId>(
+  SHADCN_COLOR_THEMES.map((t) => t.id),
+);
+const VALID_SHADCN_STYLES = new Set<ShadcnStyleId>(SHADCN_STYLES.map((s) => s.id));
+const VALID_SHADCN_RADII = new Set<ShadcnRadiusRem>(SHADCN_RADII.map((r) => r.value));
 const VALID_ACCENTS = new Set<AppearanceAccentId>(APPEARANCE_ACCENTS.map((a) => a.id));
 const VALID_SURFACES = new Set<AppearanceSurfaceStyle>(['frosted', 'solid', 'minimal']);
 const VALID_CORNERS = new Set<AppearanceCornerStyle>(['sharp', 'crisp', 'rounded', 'pill']);
@@ -165,6 +195,10 @@ const VALID_LOGO_STYLES = new Set<AppearanceLogoStyle>(['blue', 'transparent', '
 
 export function createDefaultAppearanceSettings(): AppearanceSettings {
   return {
+    shadcnBaseColor: 'neutral',
+    shadcnColorTheme: 'default',
+    shadcnStyle: 'vega',
+    shadcnRadius: 0.625,
     accent: 'cobalt',
     surfaceStyle: 'frosted',
     cornerStyle: 'rounded',
@@ -190,6 +224,10 @@ export const APPEARANCE_PRESETS: readonly AppearancePreset[] = [
     label: 'Drafting CAD',
     summary: 'Sharp edges, solid panels, bold borders, compact mono',
     settings: {
+      shadcnBaseColor: 'slate',
+      shadcnColorTheme: 'default',
+      shadcnStyle: 'lyra',
+      shadcnRadius: 0,
       accent: 'graphite',
       surfaceStyle: 'solid',
       cornerStyle: 'sharp',
@@ -207,6 +245,10 @@ export const APPEARANCE_PRESETS: readonly AppearancePreset[] = [
     label: 'Editorial Ink',
     summary: 'Minimal flat panels, crisp corners, warm terracotta serif',
     settings: {
+      shadcnBaseColor: 'stone',
+      shadcnColorTheme: 'default',
+      shadcnStyle: 'sera',
+      shadcnRadius: 0.3,
       accent: 'terracotta',
       surfaceStyle: 'minimal',
       cornerStyle: 'crisp',
@@ -224,6 +266,10 @@ export const APPEARANCE_PRESETS: readonly AppearancePreset[] = [
     label: 'Tablet Touch',
     summary: 'Spacious 46px targets, pill curves, 110% text',
     settings: {
+      shadcnBaseColor: 'zinc',
+      shadcnColorTheme: 'blue',
+      shadcnStyle: 'luma',
+      shadcnRadius: 1,
       accent: 'cobalt',
       surfaceStyle: 'frosted',
       cornerStyle: 'pill',
@@ -245,6 +291,32 @@ function clampStep(value: unknown, min: number, max: number, fallback: number): 
   return Math.round(clamped * 100) / 100;
 }
 
+function sanitizeRadius(value: unknown, fallback: ShadcnRadiusRem): ShadcnRadiusRem {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (VALID_SHADCN_RADII.has(num as ShadcnRadiusRem)) {
+    return num as ShadcnRadiusRem;
+  }
+  return fallback;
+}
+
+export function buildAppearancePatchFromShadcnStyle(
+  styleId: ShadcnStyleId,
+): Partial<AppearanceSettings> {
+  const styleDef = getShadcnStylePreset(styleId);
+  return {
+    shadcnStyle: styleDef.id,
+    shadcnRadius: styleDef.radius,
+    cornerStyle: styleDef.cornerStyle,
+    surfaceStyle: styleDef.surfaceStyle,
+    borderWeight: styleDef.borderWeight,
+    fontFamily: styleDef.fontFamily,
+    componentSize: styleDef.componentSize,
+    fontScale: styleDef.fontScale,
+    designScale: styleDef.designScale,
+    surfaceOpacity: styleDef.surfaceOpacity,
+  };
+}
+
 export function sanitizeAppearanceSettings(input: unknown): AppearanceSettings {
   const defaults = createDefaultAppearanceSettings();
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -252,6 +324,16 @@ export function sanitizeAppearanceSettings(input: unknown): AppearanceSettings {
   }
   const obj = input as Partial<Record<keyof AppearanceSettings, unknown>>;
   return {
+    shadcnBaseColor: VALID_SHADCN_BASE_COLORS.has(obj.shadcnBaseColor as ShadcnBaseColorId)
+      ? (obj.shadcnBaseColor as ShadcnBaseColorId)
+      : defaults.shadcnBaseColor,
+    shadcnColorTheme: VALID_SHADCN_COLOR_THEMES.has(obj.shadcnColorTheme as ShadcnColorThemeId)
+      ? (obj.shadcnColorTheme as ShadcnColorThemeId)
+      : defaults.shadcnColorTheme,
+    shadcnStyle: VALID_SHADCN_STYLES.has(obj.shadcnStyle as ShadcnStyleId)
+      ? (obj.shadcnStyle as ShadcnStyleId)
+      : defaults.shadcnStyle,
+    shadcnRadius: sanitizeRadius(obj.shadcnRadius, defaults.shadcnRadius),
     accent: VALID_ACCENTS.has(obj.accent as AppearanceAccentId)
       ? (obj.accent as AppearanceAccentId)
       : defaults.accent,
@@ -288,6 +370,9 @@ export function applyAppearanceToDocument(
   const safe = sanitizeAppearanceSettings(settings);
   const accentDef =
     APPEARANCE_ACCENTS.find((a) => a.id === safe.accent) ?? APPEARANCE_ACCENTS[0];
+  const baseColorDef = getShadcnBaseColor(safe.shadcnBaseColor);
+  const colorThemeDef = getShadcnColorTheme(safe.shadcnColorTheme);
+  const shadcnVars = resolveShadcnVars(safe.shadcnBaseColor, safe.shadcnColorTheme, theme);
   const corners = APPEARANCE_CORNER_TOKENS[safe.cornerStyle];
   const controlPx = Math.round(CONTROL_SIZE_BASE_PX[safe.componentSize] * safe.designScale);
   const chipPx =
@@ -298,6 +383,12 @@ export function applyAppearanceToDocument(
         : Math.round(12 * safe.designScale);
   const borderWidth = safe.borderWeight === 'bold' ? '1.5px' : '1px';
 
+  // Sync standard shadcn/ui .dark class alongside Gurat's data-theme attribute.
+  root.classList.toggle('dark', theme === 'dark');
+
+  root.dataset.shadcnBase = safe.shadcnBaseColor;
+  root.dataset.shadcnTheme = safe.shadcnColorTheme;
+  root.dataset.shadcnStyle = safe.shadcnStyle;
   root.dataset.accent = safe.accent;
   root.dataset.surface = safe.surfaceStyle;
   root.dataset.corners = safe.cornerStyle;
@@ -306,8 +397,39 @@ export function applyAppearanceToDocument(
   root.dataset.font = safe.fontFamily;
 
   const style = root.style;
-  style.setProperty('--studio-accent', theme === 'dark' ? accentDef.dark : accentDef.light);
-  style.setProperty('--studio-ring', theme === 'dark' ? accentDef.darkRing : accentDef.lightRing);
+
+  // Apply complete official shadcn/ui Tailwind v4 OKLCH CSS variables.
+  style.setProperty('--radius', `${safe.shadcnRadius}rem`);
+  for (const [key, value] of Object.entries(shadcnVars)) {
+    style.setProperty(`--${key}`, value);
+  }
+
+  // Bridge base neutral palette into Gurat Studio surfaces & text.
+  const studioTone = baseColorDef.studio[theme];
+  style.setProperty('--studio-canvas', studioTone.canvas);
+  style.setProperty('--studio-fg', studioTone.fg);
+  style.setProperty('--studio-fg-muted', studioTone.fgMuted);
+
+  // When a chromatic shadcn color theme is selected, apply it across active controls & focus accents;
+  // when "default" monochrome is selected, preserve base monochrome active surfaces + studio accent.
+  if (safe.shadcnColorTheme !== 'default') {
+    style.setProperty('--studio-active-bg', shadcnVars.primary);
+    style.setProperty('--studio-active-fg', shadcnVars['primary-foreground']);
+    style.setProperty(
+      '--studio-accent',
+      theme === 'dark' ? colorThemeDef.accentDark : colorThemeDef.accentLight,
+    );
+    style.setProperty(
+      '--studio-ring',
+      theme === 'dark' ? colorThemeDef.accentDarkRing : colorThemeDef.accentLightRing,
+    );
+  } else {
+    style.setProperty('--studio-active-bg', studioTone.activeBg);
+    style.setProperty('--studio-active-fg', studioTone.activeFg);
+    style.setProperty('--studio-accent', theme === 'dark' ? accentDef.dark : accentDef.light);
+    style.setProperty('--studio-ring', theme === 'dark' ? accentDef.darkRing : accentDef.lightRing);
+  }
+
   style.setProperty('--studio-font-family', APPEARANCE_FONT_STACKS[safe.fontFamily]);
   style.setProperty('--studio-font-scale', String(safe.fontScale));
   style.setProperty('--studio-design-scale', String(safe.designScale));
@@ -321,16 +443,17 @@ export function applyAppearanceToDocument(
   style.setProperty('--studio-radius-pill', corners.pill);
   style.setProperty('--studio-radius-btn', corners.btn);
 
-  // Surface opacity applies cleanly to frosted mode; solid/minimal stay crisp via CSS rules.
+  // Surface opacity applies cleanly to frosted mode; solid/minimal stay crisp via CSS rules & base card/background.
   if (safe.surfaceStyle === 'frosted') {
     const elevatedOpacity = Math.min(0.98, Math.round((safe.surfaceOpacity + 0.1) * 100) / 100);
-    if (theme === 'dark') {
-      style.setProperty('--studio-surface', `rgba(24, 27, 34, ${safe.surfaceOpacity})`);
-      style.setProperty('--studio-surface-elevated', `rgba(26, 29, 37, ${elevatedOpacity})`);
-    } else {
-      style.setProperty('--studio-surface', `rgba(255, 255, 255, ${safe.surfaceOpacity})`);
-      style.setProperty('--studio-surface-elevated', `rgba(255, 255, 255, ${elevatedOpacity})`);
-    }
+    style.setProperty(
+      '--studio-surface',
+      `rgba(${studioTone.surfaceRgb}, ${safe.surfaceOpacity})`,
+    );
+    style.setProperty(
+      '--studio-surface-elevated',
+      `rgba(${studioTone.elevatedRgb}, ${elevatedOpacity})`,
+    );
   } else {
     style.removeProperty('--studio-surface');
     style.removeProperty('--studio-surface-elevated');

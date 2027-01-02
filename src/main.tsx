@@ -2,9 +2,12 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App.tsx';
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { useGuratStore } from './ui/store/useGuratStore.ts';
 
-document.documentElement.dataset.theme = useGuratStore.getState().theme;
+const bootTheme = useGuratStore.getState().theme;
+document.documentElement.dataset.theme = bootTheme;
+document.documentElement.classList.toggle('dark', bootTheme === 'dark');
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {
@@ -13,7 +16,9 @@ if (!rootEl) {
 
 createRoot(rootEl).render(
   <StrictMode>
-    <App />
+    <TooltipProvider delayDuration={300}>
+      <App />
+    </TooltipProvider>
   </StrictMode>,
 );
 

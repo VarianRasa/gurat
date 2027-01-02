@@ -26,11 +26,13 @@ import {
 import {
   APPEARANCE_PRESETS,
   applyAppearanceToDocument,
+  buildAppearancePatchFromShadcnStyle,
   createDefaultAppearanceSettings,
   sanitizeAppearanceSettings,
   type AppearancePreset,
   type AppearanceSettings,
 } from '../appearance/AppearanceSettings';
+import type { ShadcnStyleId } from '../appearance/ShadcnThemes';
 import type { ReleaseManifest } from '../../data/releases';
 
 export type OpenPopover =
@@ -205,6 +207,7 @@ export interface GuratStoreState {
   resetAdaptiveInputSettings(): void;
   updateAppearanceSettings(patch: Partial<AppearanceSettings>): void;
   applyAppearancePreset(presetId: AppearancePreset['id']): void;
+  applyShadcnStyle(styleId: ShadcnStyleId): void;
   resetAppearanceSettings(): void;
   setSettingsOpen(open: boolean): void;
   setSettingsTab(tab: SettingsTab): void;
@@ -242,6 +245,7 @@ export interface GuratStoreState {
 function applyThemeToDocument(theme: ThemeMode): void {
   if (typeof document !== 'undefined') {
     document.documentElement.dataset.theme = theme;
+    document.documentElement.classList.toggle('dark', theme === 'dark');
   }
 }
 
@@ -610,6 +614,10 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
     const preset = APPEARANCE_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
     get().updateAppearanceSettings(preset.settings);
+  },
+
+  applyShadcnStyle(styleId) {
+    get().updateAppearanceSettings(buildAppearancePatchFromShadcnStyle(styleId));
   },
 
   resetAppearanceSettings() {

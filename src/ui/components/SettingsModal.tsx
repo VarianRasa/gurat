@@ -54,6 +54,7 @@ import {
   type AppearanceSurfaceStyle,
 } from '../appearance/AppearanceSettings';
 import { GuratLogo } from './GuratLogo';
+import { ShadcnThemeWorkbench } from './ShadcnThemeWorkbench';
 
 export interface SettingsModalProps {
   onCreateFromTemplate: (templateId: StarterTemplateId) => Promise<boolean> | boolean | void;
@@ -716,21 +717,30 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
                   </button>
                 </div>
 
+                {/* Official shadcn/ui Design System & Theme Workbench */}
+                <ShadcnThemeWorkbench />
+
                 {/* Accent Color */}
                 <div className="flex flex-col gap-1.5">
                   <span className="text-[11.5px] font-medium text-[var(--studio-fg-muted)]">
-                    Accent Color
+                    Studio Focus Accent (Monochrome Theme)
                   </span>
                   <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
                     {APPEARANCE_ACCENTS.map((item) => {
-                      const active = appearance.accent === item.id;
+                      const active =
+                        appearance.shadcnColorTheme === 'default' && appearance.accent === item.id;
                       const swatch = theme === 'dark' ? item.dark : item.light;
                       return (
                         <button
                           key={item.id}
                           type="button"
                           aria-pressed={active}
-                          onClick={() => updateAppearanceSettings({ accent: item.id })}
+                          onClick={() =>
+                            updateAppearanceSettings({
+                              accent: item.id,
+                              shadcnColorTheme: 'default',
+                            })
+                          }
                           className={`studio-chip gap-1.5 px-2.5 text-[11.5px] ${
                             active ? 'studio-chip-active' : ''
                           }`}
@@ -785,12 +795,25 @@ export function SettingsModal({ onCreateFromTemplate }: SettingsModalProps) {
                   <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
                     {CORNER_STYLES.map((item) => {
                       const active = appearance.cornerStyle === item.id;
+                      const matchedRadius =
+                        item.id === 'sharp'
+                          ? 0
+                          : item.id === 'crisp'
+                            ? 0.5
+                            : item.id === 'pill'
+                              ? 1
+                              : 0.625;
                       return (
                         <button
                           key={item.id}
                           type="button"
                           aria-pressed={active}
-                          onClick={() => updateAppearanceSettings({ cornerStyle: item.id })}
+                          onClick={() =>
+                            updateAppearanceSettings({
+                              cornerStyle: item.id,
+                              shadcnRadius: matchedRadius,
+                            })
+                          }
                           className={`studio-chip gap-2 px-3 text-[12px] ${
                             active ? 'studio-chip-active' : ''
                           }`}
