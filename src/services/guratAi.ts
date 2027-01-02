@@ -48,6 +48,7 @@ export interface LocalOllamaConfig {
 export interface FreeAiStatusResponse {
   freeTierAvailable: boolean;
   model: string;
+  supportsVision?: boolean;
   remainingToday: number;
   dailyLimit: number;
   resetAt: string;
@@ -126,6 +127,7 @@ export interface GuratAiTurnOptions {
   openRouterApiKey?: string;
   openRouterModel?: string;
   openRouterSupportsVision?: boolean;
+  freeSupportsVision?: boolean;
   ollamaConfig?: LocalOllamaConfig;
   fetchImpl?: typeof fetch;
 }
@@ -543,7 +545,7 @@ function formatMessagesForOpenAi(
     if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
       out.push({
         role: 'assistant',
-        content: msg.content || null,
+        content: msg.content || '',
         tool_calls: msg.toolCalls.map((tc) => ({
           id: tc.id,
           type: 'function',
@@ -804,13 +806,16 @@ async function readFreeChatSse(
   return { ok: true, text, toolCalls };
 }
 
-function createGuratFreeAdapter(fetchImpl: typeof fetch): AiProviderAdapter {
+function createGuratFreeAdapter(
+  fetchImpl: typeof fetch,
+  supportsVision = true,
+): AiProviderAdapter {
   return {
     id: 'gurat-free',
     billingMode: 'free',
-    supportsVision: false,
+    supportsVision,
     async chatStep(req) {
-      const messagesPayload = formatMessagesForOpenAi(req.messages, false);
+      const messagesPayload = formatMessagesForOpenAi(req.messages, supportsVision);
       let res: Response;
       try {
         res = await fetchImpl('/api/ai/chat', {
@@ -1217,7 +1222,7 @@ function resolveAdapter(opts: GuratAiTurnOptions): AiProviderAdapter | null {
   const fetchImpl = opts.fetchImpl ?? fetch;
   switch (opts.providerId) {
     case 'gurat-free':
-      return createGuratFreeAdapter(fetchImpl);
+      return createGuratFreeAdapter(fetchImpl, opts.freeSupportsVision ?? true);
     case 'openrouter-oauth': {
       const key = opts.openRouterApiKey ?? readStoredOpenRouterKey() ?? '';
       const model = opts.openRouterModel || DEFAULT_OPENROUTER_MODEL;
@@ -1291,8 +1296,8 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
       };
     }
     const captureRes = await opts.executor.execute('capture_viewport', {
-      maxWidth: 768,
-      mimeType: 'image/png',
+      maxWidth: 640,
+      mimeType: 'image/jpeg',
     });
     if (captureRes.ok && captureRes.images && captureRes.images.length > 0) {
       initialImages = captureRes.images;

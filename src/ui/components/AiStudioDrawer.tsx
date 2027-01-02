@@ -59,7 +59,8 @@ interface DrawerMessage {
 }
 
 const OPENROUTER_MODEL_KEY = 'gurat-ai-openrouter-model-v1';
-const VISION_HINT_RE = /(gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|gemini|llava|pixtral|qwen.*vl|vision|gemma-3)/i;
+const VISION_HINT_RE =
+  /(gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|gemini|llama-4|mistral-small-3\.1|llava|pixtral|qwen.*vl|vision|gemma-3)/i;
 
 const PROVIDER_OPTIONS: ReadonlyArray<{ id: AiProviderId; labelKey: TranslationKey }> = [
   { id: 'gurat-free', labelKey: 'ai.drawer.provider.gurat-free' },
@@ -102,8 +103,16 @@ function formatResetTime(raw?: string): string {
   return parsed.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-function providerSupportsVision(providerId: AiProviderId): boolean {
-  if (providerId === 'gurat-free' || providerId === 'offline-helper') return false;
+function providerSupportsVision(
+  providerId: AiProviderId,
+  freeStatus: FreeAiStatusResponse | null,
+): boolean {
+  if (providerId === 'offline-helper') return false;
+  if (providerId === 'gurat-free') {
+    if (!freeStatus) return true;
+    if (typeof freeStatus.supportsVision === 'boolean') return freeStatus.supportsVision;
+    return VISION_HINT_RE.test(freeStatus.model);
+  }
   if (providerId === 'openrouter-oauth') {
     const model = readOpenRouterModel();
     return VISION_HINT_RE.test(model);
@@ -139,6 +148,8 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
   const aiProviderId = useGuratStore((s) => s.aiProviderId);
   const settingsOpen = useGuratStore((s) => s.settingsOpen);
   const mcpBridgeStatus = useGuratStore((s) => s.mcpBridgeStatus);
+  const mcpBridgeEnabled = useGuratStore((s) => s.mcpBridgeEnabled);
+  const currentUser = useGuratStore((s) => s.currentUser);
   const setAiDrawerOpen = useGuratStore((s) => s.setAiDrawerOpen);
   const setAiRunning = useGuratStore((s) => s.setAiRunning);
   const setAiProviderId = useGuratStore((s) => s.setAiProviderId);
@@ -178,8 +189,8 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
   } | null>(null);
 
   const visionSupported = useMemo(
-    () => providerSupportsVision(aiProviderId),
-    [aiProviderId, settingsOpen],
+    () => providerSupportsVision(aiProviderId, freeStatus),
+    [aiProviderId, freeStatus, settingsOpen],
   );
 
   useEffect(() => {
@@ -496,6 +507,7 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
           executor,
           signal: controller.signal,
           includeViewportImage: visionSupported && includeViewport,
+          freeSupportsVision: visionSupported,
           openRouterModel: readOpenRouterModel(),
           onTextDelta: (delta) => {
             setStreamingText((prev) => prev + delta);
@@ -660,8 +672,16 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
             <button
               type="button"
               onClick={() => openSettings('ai-mcp')}
-              title={t('ai.drawer.openSettings')}
-              aria-label={`${t('ai.drawer.liveBridgeButton')}: ${t(`settings.aiMcp.mcpStatus.${mcpBridgeStatus}` as TranslationKey)}`}
+              title={
+                !currentUser || (!mcpBridgeEnabled && mcpBridgeStatus === 'disconnected')
+                  ? t('ai.drawer.liveBridgeStandby')
+                  : `${t('ai.drawer.liveBridgeButton')}: ${t(`settings.aiMcp.mcpStatus.${mcpBridgeStatus}` as TranslationKey)}`
+              }
+              aria-label={
+                !currentUser || (!mcpBridgeEnabled && mcpBridgeStatus === 'disconnected')
+                  ? t('ai.drawer.liveBridgeStandby')
+                  : `${t('ai.drawer.liveBridgeButton')}: ${t(`settings.aiMcp.mcpStatus.${mcpBridgeStatus}` as TranslationKey)}`
+              }
               className="studio-chip min-h-11 gap-1.5 px-2.5 text-[11px] sm:min-h-10"
             >
               <Plug className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />

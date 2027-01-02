@@ -1,5 +1,6 @@
 import {
   consumeFreeAiQuota,
+  inferFreeAiModelSupportsVision,
   isFallbackConfigured,
   readBoundedJsonBody,
   redactSecret,
@@ -15,7 +16,7 @@ import {
 } from '../_lib/security.ts';
 import type { PagesContext } from '../_lib/types.ts';
 
-const MAX_CHAT_PAYLOAD_BYTES = 256 * 1024;
+const MAX_CHAT_PAYLOAD_BYTES = 1024 * 1024;
 const MAX_CHAT_MESSAGES = 60;
 const MAX_CHAT_TOOLS = 40;
 const DEFAULT_MAX_TOKENS = 1024;
@@ -148,6 +149,124 @@ function validateMessages(raw: unknown): Record<string, unknown>[] | null {
   return out;
 }
 
+function flattenMultimodalContentToString(parts: unknown[]): string {
+  const texts: string[] = [];
+  for (const part of parts) {
+    if (typeof part === 'string') {
+      if (part.trim()) texts.push(part);
+      continue;
+    }
+    if (!isPlainObject(part)) continue;
+    if (part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+      texts.push(part.text);
+    }
+  }
+  return texts.join('\n');
+}
+
+function sanitizeMultimodalParts(parts: unknown[]): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  for (const part of parts) {
+    if (typeof part === 'string') {
+      out.push({ type: 'text', text: part });
+      continue;
+    }
+    if (!isPlainObject(part)) continue;
+    if (part.type === 'text' && typeof part.text === 'string') {
+      out.push({ type: 'text', text: part.text });
+      continue;
+    }
+    if (part.type === 'image_url') {
+      const img = part.image_url;
+      const url =
+        typeof img === 'string'
+          ? img
+          : isPlainObject(img) && typeof img.url === 'string'
+            ? img.url
+            : '';
+      if (url) {
+        out.push({ type: 'image_url', image_url: { url } });
+      }
+    }
+  }
+  return out;
+}
+
+function sanitizeToolCallsForWorkersAi(rawCalls: unknown): Array<Record<string, unknown>> | undefined {
+  if (!Array.isArray(rawCalls) || rawCalls.length === 0) return undefined;
+  const out: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < rawCalls.length; i++) {
+    const entry = rawCalls[i];
+    if (!isPlainObject(entry)) continue;
+    const fn = isPlainObject(entry.function) ? entry.function : null;
+    const name = typeof (fn ? fn.name : entry.name) === 'string' ? String(fn ? fn.name : entry.name).trim() : '';
+    if (!name) continue;
+    const id = typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : `call_${i + 1}`;
+    const rawArgs = fn ? fn.arguments : entry.arguments;
+    const argsStr =
+      typeof rawArgs === 'string'
+        ? rawArgs
+        : rawArgs !== undefined && rawArgs !== null
+          ? JSON.stringify(rawArgs)
+          : '{}';
+    out.push({
+      id,
+      type: 'function',
+      function: {
+        name,
+        arguments: argsStr,
+      },
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function sanitizeMessagesForWorkersAi(
+  messages: Record<string, unknown>[],
+  supportsVision: boolean,
+): Record<string, unknown>[] {
+  return messages.map((msg) => {
+    const role = typeof msg.role === 'string' ? msg.role : 'user';
+    const rawContent = msg.content;
+    let content: string | Array<Record<string, unknown>>;
+
+    if (typeof rawContent === 'string') {
+      content = rawContent;
+    } else if (Array.isArray(rawContent)) {
+      if (supportsVision && role === 'user') {
+        const parts = sanitizeMultimodalParts(rawContent);
+        content = parts.length > 0 ? parts : '';
+      } else {
+        content = flattenMultimodalContentToString(rawContent);
+      }
+    } else {
+      // Workers AI rejects `content: null` on assistant tool_calls messages (error 5006).
+      content = '';
+    }
+
+    const sanitized: Record<string, unknown> = {
+      role,
+      content,
+    };
+
+    if (role === 'assistant') {
+      const toolCalls = sanitizeToolCallsForWorkersAi(msg.tool_calls);
+      if (toolCalls) {
+        sanitized.tool_calls = toolCalls;
+      }
+    } else if (role === 'tool') {
+      if (typeof msg.tool_call_id === 'string' && msg.tool_call_id.trim()) {
+        sanitized.tool_call_id = msg.tool_call_id;
+      }
+      if (typeof msg.name === 'string' && msg.name.trim()) {
+        sanitized.name = msg.name;
+      }
+    }
+
+    return sanitized;
+  });
+}
+
 function clampNumber(raw: unknown, min: number, max: number, fallback: number): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
   return Math.min(max, Math.max(min, raw));
@@ -254,8 +373,9 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
   let normalized: NormalizedAiResult;
   try {
     if (!shouldUseFallback && env.AI) {
+      const supportsVision = inferFreeAiModelSupportsVision(model);
       const aiInput: Record<string, unknown> = {
-        messages,
+        messages: sanitizeMessagesForWorkersAi(messages, supportsVision),
         max_tokens: maxTokens,
         temperature,
       };

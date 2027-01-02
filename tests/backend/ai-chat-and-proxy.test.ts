@@ -120,7 +120,8 @@ describe('Free Gurat AI Status (/api/ai/status)', () => {
       fallbackConfigured: boolean;
     };
     expect(guestStatus.freeTierAvailable).toBe(true);
-    expect(guestStatus.model).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+    expect(guestStatus.model).toBe('@cf/meta/llama-4-scout-17b-16e-instruct');
+    expect((guestStatus as { supportsVision?: boolean }).supportsVision).toBe(true);
     expect(guestStatus.dailyLimit).toBe(10);
     expect(guestStatus.remainingToday).toBe(10);
     expect(guestStatus.globalDailyLimit).toBe(200);
@@ -263,7 +264,7 @@ describe('Free Gurat AI Chat (/api/ai/chat)', () => {
     };
     expect(j1.ok).toBe(true);
     expect(j1.provider).toBe('workers-ai');
-    expect(j1.model).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+    expect(j1.model).toBe('@cf/meta/llama-4-scout-17b-16e-instruct');
     expect(j1.text).toBe('Adding a red stroke.');
     expect(j1.toolCalls).toEqual([
       { id: 'call_1', name: 'add_stroke', arguments: { color: '#ff0000' } },
@@ -881,7 +882,7 @@ describe('BYOK AI CORS Proxy (/api/ai/proxy)', () => {
       headers: {
         'Content-Type': 'application/json',
         Origin: 'https://gurat.pages.dev',
-        'Content-Length': String(256 * 1024 + 1),
+        'Content-Length': String(1024 * 1024 + 1),
       },
       body: 'not-valid-json',
     });
@@ -900,7 +901,7 @@ describe('BYOK AI CORS Proxy (/api/ai/proxy)', () => {
 
     // Actual raw body exceeding limit without Content-Length header
     const chatOversizedBody = JSON.stringify({
-      messages: [{ role: 'user', content: 'x'.repeat(256 * 1024 + 128) }],
+      messages: [{ role: 'user', content: 'x'.repeat(1024 * 1024 + 128) }],
     });
     const chatStreamReq = new Request('https://gurat.pages.dev/api/ai/chat', {
       method: 'POST',
@@ -974,10 +975,75 @@ describe('CSP headers and wrangler.jsonc configuration', () => {
       vars?: Record<string, string>;
     };
     expect(parsed.ai).toEqual({ binding: 'AI' });
-    expect(parsed.vars?.GURAT_FREE_AI_MODEL).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+    expect(parsed.vars?.GURAT_FREE_AI_MODEL).toBe('@cf/meta/llama-4-scout-17b-16e-instruct');
     expect(parsed.vars?.GURAT_FREE_DAILY_GLOBAL_LIMIT).toBe('200');
     expect(parsed.vars?.GURAT_FREE_USER_DAILY_LIMIT).toBe('30');
     expect(parsed.vars?.GURAT_FREE_GUEST_DAILY_LIMIT).toBe('10');
     expect(parsed.vars?.MAX_HEADLESS_MCP_PROJECT_BYTES).toBe('4194304');
+  });
+
+  it('sanitizes assistant content:null to empty string for Workers AI multi-turn tool calls and handles multimodal parts', async () => {
+    const ai = new MockWorkersAi(() => ({ response: 'Room complete.' }));
+    const { env } = createTestEnv({ AI: ai });
+
+    const multimodalMessages = [
+      { role: 'system', content: 'You are Gurat AI.' },
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Build a room' },
+          { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AAAA' } },
+        ],
+      },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          {
+            id: 'call_1',
+            type: 'function',
+            function: { name: 'run_studio_batch', arguments: '{"steps":[]}' },
+          },
+        ],
+      },
+      {
+        role: 'tool',
+        tool_call_id: 'call_1',
+        name: 'run_studio_batch',
+        content: '{"ok":true}',
+      },
+    ];
+
+    // Default multimodal model preserves image_url parts and coerces assistant content:null -> ""
+    const visionResp = await aiChatPost({
+      request: makeJsonRequest(
+        '/api/ai/chat',
+        'POST',
+        { messages: multimodalMessages, stream: false },
+        { ip: '198.51.100.77' },
+      ),
+      env,
+      params: {},
+    });
+    expect(visionResp.status).toBe(200);
+    const visionInput = ai.calls[0].input as { messages: Array<{ role: string; content: unknown }> };
+    expect(Array.isArray(visionInput.messages[1].content)).toBe(true);
+    expect(visionInput.messages[2].content).toBe('');
+
+    // Text-only model override flattens multimodal arrays to plain text string
+    const textOnlyResp = await aiChatPost({
+      request: makeJsonRequest(
+        '/api/ai/chat',
+        'POST',
+        { messages: multimodalMessages, stream: false },
+        { ip: '198.51.100.78' },
+      ),
+      env: { ...env, GURAT_FREE_AI_MODEL: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
+      params: {},
+    });
+    expect(textOnlyResp.status).toBe(200);
+    const textInput = ai.calls[1].input as { messages: Array<{ role: string; content: unknown }> };
+    expect(textInput.messages[1].content).toBe('Build a room');
+    expect(textInput.messages[2].content).toBe('');
   });
 });

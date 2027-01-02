@@ -1,10 +1,17 @@
 import { nowSec } from './security.ts';
 import type { D1Database, PagesEnv } from './types.ts';
 
-export const DEFAULT_FREE_AI_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+export const DEFAULT_FREE_AI_MODEL = '@cf/meta/llama-4-scout-17b-16e-instruct';
 export const DEFAULT_DAILY_GLOBAL_LIMIT = 200;
 export const DEFAULT_USER_DAILY_LIMIT = 30;
 export const DEFAULT_GUEST_DAILY_LIMIT = 10;
+
+const FREE_AI_VISION_MODEL_RE =
+  /(?:llama-4|llama-3\.2-\d+b-vision|mistral-small-3\.1|gemma-3|llava|qwen2\.?5?-vl|pixtral|vision|multimodal)/i;
+
+export function inferFreeAiModelSupportsVision(model: string): boolean {
+  return FREE_AI_VISION_MODEL_RE.test(model);
+}
 
 const BLOCKED_HOSTS = new Set([
   'localhost',
@@ -127,6 +134,7 @@ export interface FreeAiActor {
 export interface FreeAiQuotaStatus {
   freeTierAvailable: boolean;
   model: string;
+  supportsVision: boolean;
   remainingToday: number;
   dailyLimit: number;
   resetAt: string;
@@ -354,12 +362,14 @@ export async function getFreeAiQuotaStatus(
   const dailyLimit = actor.userId ? userDailyLimit : guestDailyLimit;
   const fallbackConfigured = isFallbackConfigured(env);
   const model = resolveFreeAiModel(env);
+  const supportsVision = inferFreeAiModelSupportsVision(model);
   const hasEngine = Boolean(env.AI || fallbackConfigured);
 
   if (!db) {
     return {
       freeTierAvailable: false,
       model,
+      supportsVision,
       remainingToday: 0,
       dailyLimit,
       resetAt: resetAtIso,
@@ -381,6 +391,7 @@ export async function getFreeAiQuotaStatus(
   return {
     freeTierAvailable: hasEngine,
     model,
+    supportsVision,
     remainingToday,
     dailyLimit,
     resetAt: resetAtIso,

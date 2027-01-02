@@ -522,6 +522,9 @@ export function AiMcpSettingsTab() {
       } else {
         await loadApiKeys();
       }
+      if (currentUser && !mcpBridgeEnabled && mcpBridgeStatus === 'disconnected') {
+        setMcpBridgeEnabled(true);
+      }
       setNewKeyName('');
     } catch (err) {
       setKeysError(err instanceof Error ? err.message : 'Request failed');
@@ -1070,9 +1073,27 @@ export function AiMcpSettingsTab() {
           <span
             className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${bridgeBadgeClass}`}
           >
-            {t(`settings.aiMcp.mcpStatus.${mcpBridgeStatus}` as TranslationKey)}
+            {!currentUser || (!mcpBridgeEnabled && mcpBridgeStatus === 'disconnected')
+              ? t('settings.aiMcp.mcpStatus.off')
+              : t(`settings.aiMcp.mcpStatus.${mcpBridgeStatus}` as TranslationKey)}
           </span>
         </div>
+
+        {!currentUser ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-elevated)] px-3 py-2 text-[11.5px] text-[var(--studio-fg-muted)]">
+            <span className="min-w-0 flex-1">{t('settings.aiMcp.mcpSignInNotice')}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsOpen(false);
+                openAuthModal();
+              }}
+              className="studio-chip min-h-11 px-3 text-[11.5px] font-medium text-[var(--studio-fg)] sm:min-h-10"
+            >
+              {t('settings.aiMcp.mcpSignInButton')}
+            </button>
+          </div>
+        ) : null}
 
         <div className="flex flex-col gap-1.5 border-t border-[var(--studio-divider)] pt-2.5">
           <div className="flex items-center justify-between gap-2">

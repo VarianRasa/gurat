@@ -22,7 +22,7 @@
     "APP_ORIGIN": "https://gurat.pages.dev",
     "ENABLE_SANDBOX_PAYMENTS": "true",
     "COLLAB_WORKER_URL": "https://gurat-collab.mp2n2-var-app.workers.dev",
-    "GURAT_FREE_AI_MODEL": "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    "GURAT_FREE_AI_MODEL": "@cf/meta/llama-4-scout-17b-16e-instruct",
     "GURAT_FREE_DAILY_GLOBAL_LIMIT": "200",
     "GURAT_FREE_USER_DAILY_LIMIT": "30",
     "GURAT_FREE_GUEST_DAILY_LIMIT": "10",
