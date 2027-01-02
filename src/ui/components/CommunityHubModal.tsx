@@ -2328,8 +2328,9 @@ export function CommunityHubModal({
                 <input
                   id={`${idPrefix}-tier-idr`}
                   type="number"
+                  inputMode="numeric"
                   min={0}
-                  step={1000}
+                  step={1}
                   value={tierPriceIdr}
                   onChange={(e) => handleTierPriceIdrChange(e.target.value)}
                   className="min-h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 text-[13px] tabular-nums text-[var(--studio-fg)] focus:border-[var(--studio-accent)] focus:outline-none"
@@ -2345,8 +2346,9 @@ export function CommunityHubModal({
                 <input
                   id={`${idPrefix}-tier-usd`}
                   type="number"
+                  inputMode="decimal"
                   min={0}
-                  step={0.5}
+                  step={0.01}
                   value={tierPriceUsd}
                   onChange={(e) => handleTierPriceUsdChange(e.target.value)}
                   className="min-h-10 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] px-3 text-[13px] tabular-nums text-[var(--studio-fg)] focus:border-[var(--studio-accent)] focus:outline-none"

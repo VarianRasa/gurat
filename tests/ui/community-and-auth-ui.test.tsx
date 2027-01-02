@@ -635,11 +635,16 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
       target: { value: 'Sketch Club Pass' },
     });
 
-    // Auto-convert IDR -> USD works automatically
-    fireEvent.change(screen.getByLabelText(/monthly price \(idr\)/i), {
-      target: { value: '32000' },
-    });
-    expect((screen.getByLabelText(/monthly price \(usd\)/i) as HTMLInputElement).value).toBe('2');
+    // Auto-convert IDR -> USD works automatically and keeps HTML5 step validity for exact cents/rupiah
+    const idrInput = screen.getByLabelText(/monthly price \(idr\)/i) as HTMLInputElement;
+    const usdInput = screen.getByLabelText(/monthly price \(usd\)/i) as HTMLInputElement;
+    fireEvent.change(idrInput, { target: { value: '10000' } });
+    expect(usdInput.value).toBe('0.63');
+    expect(usdInput.checkValidity()).toBe(true);
+    fireEvent.change(idrInput, { target: { value: '27500' } });
+    expect(idrInput.checkValidity()).toBe(true);
+    fireEvent.change(idrInput, { target: { value: '32000' } });
+    expect(usdInput.value).toBe('2');
 
     // Turning off Auto-convert allows independent custom IDR and USD prices
     fireEvent.click(screen.getByLabelText(/auto-convert idr \/ usd/i));
