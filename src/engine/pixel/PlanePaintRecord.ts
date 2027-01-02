@@ -2,6 +2,7 @@ import { applyTool, clamp, type PaintSample, type PixelTool } from './PixelTools
 
 export const PLANE_PAINT_SIZE = 1024;
 export const PLANE_TILE_SIZE = 32;
+export const MAX_PIXEL_DABS_TOTAL_PIXELS = 250_000;
 const PLANE_TILE_STRIDE = PLANE_PAINT_SIZE / PLANE_TILE_SIZE;
 const PLANE_TILE_COUNT = PLANE_TILE_STRIDE * PLANE_TILE_STRIDE;
 const PLANE_TILE_BYTES = PLANE_TILE_SIZE * PLANE_TILE_SIZE * 4;
@@ -133,6 +134,24 @@ export function paintDabsOnPlaneRecord(
     return tile;
   };
 
+  const prepared: Array<{
+    dab: HeadlessPixelDab;
+    tool: PixelTool;
+    u: number;
+    v: number;
+    rx: number;
+    ry: number;
+    strength: number;
+    alphaLocked: boolean;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    lastX: number;
+    lastY: number;
+  }> = [];
+
+  let totalTouchedPixels = 0;
   for (const dab of dabs) {
     const tool: PixelTool = dab.tool ?? 'replace';
     const u = dab.u;
@@ -161,10 +180,46 @@ export function paintDabsOnPlaneRecord(
     const maxY = Math.min(PLANE_PAINT_SIZE, (v + ry) * PLANE_PAINT_SIZE);
     const minX = Math.max(0, Math.floor((u - rx) * PLANE_PAINT_SIZE));
     const maxX = Math.min(PLANE_PAINT_SIZE, (u + rx) * PLANE_PAINT_SIZE);
+    if (minX >= maxX || minY >= maxY) continue;
 
-    for (let y = minY; y < maxY; y++) {
-      for (let x = minX; x < maxX; x++) {
-        const key = tileKeyForPixel(x, y);
+    const lastX = Math.min(PLANE_PAINT_SIZE - 1, Math.ceil(maxX) - 1);
+    const lastY = Math.min(PLANE_PAINT_SIZE - 1, Math.ceil(maxY) - 1);
+    totalTouchedPixels += (lastX - minX + 1) * (lastY - minY + 1);
+    if (totalTouchedPixels > MAX_PIXEL_DABS_TOTAL_PIXELS) {
+      throw new Error(
+        `Pixel dab area exceeds budget of ${MAX_PIXEL_DABS_TOTAL_PIXELS} pixels`,
+      );
+    }
+
+    prepared.push({
+      dab,
+      tool,
+      u,
+      v,
+      rx,
+      ry,
+      strength,
+      alphaLocked,
+      minX,
+      maxX,
+      minY,
+      maxY,
+      lastX,
+      lastY,
+    });
+  }
+
+  for (const item of prepared) {
+    const { dab, tool, u, v, rx, ry, strength, alphaLocked, minX, maxX, minY, maxY, lastX, lastY } =
+      item;
+
+    const tileMinY = minY >> 5;
+    const tileMaxY = lastY >> 5;
+    const tileMinX = minX >> 5;
+    const tileMaxX = lastX >> 5;
+    for (let ty = tileMinY; ty <= tileMaxY; ty++) {
+      for (let tx = tileMinX; tx <= tileMaxX; tx++) {
+        const key = ty * PLANE_TILE_STRIDE + tx;
         if (encodedTiles.has(key) && !decodedTiles.has(key)) {
           ensureTile(key);
         }

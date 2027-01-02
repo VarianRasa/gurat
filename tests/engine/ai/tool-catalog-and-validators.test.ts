@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CanvasPlaneData, Vec3 } from '../../../src/engine/core/types';
 import {
+  MAX_PIXEL_DABS_TOTAL_PIXELS,
   PLANE_PAINT_SIZE,
   PLANE_TILE_SIZE,
   paintDabsOnPlaneRecord,
@@ -265,6 +266,135 @@ describe('Studio argument validators', () => {
     expect(validateToolArgs('transform_objects', { ids: ids26, translate: [1, 0, 0] }).ok).toBe(false);
     expect(validateToolArgs('get_object_details', { ids: ids26.slice(0, 25) }).ok).toBe(true);
   });
+
+  it('rejects invalid action enums on all action-based tools', () => {
+    const actionTools: GuratAiToolName[] = [
+      'manage_canvases_and_layers',
+      'manage_3d_guides',
+      'manage_volumes_and_assets',
+      'manage_measurements_and_guides_2d',
+      'manage_bookmarks',
+      'manage_storyboard_and_audio',
+      'manage_comic',
+      'manage_projects',
+    ];
+    for (const tool of actionTools) {
+      expect(validateToolArgs(tool, { action: 'bogus_action' }).ok, tool).toBe(false);
+    }
+  });
+
+  it('enforces schema enums, numeric ranges, nested objects, and array caps across tools', () => {
+    const invalidCases: Array<[GuratAiToolName, Record<string, unknown>]> = [
+      ['inspect_scene', { section: 'invalid_section' }],
+      ['capture_viewport', { mimeType: 'image/bmp' }],
+      ['capture_viewport', { cameraOverride: { polar: 5 } }],
+      ['capture_viewport', { cameraOverride: { azimuth: 100 } }],
+      ['configure_tool', { dimensionMode: '4d' }],
+      ['configure_tool', { materialMode: 'chrome' }],
+      ['configure_tool', { pattern: 'checker' }],
+      ['configure_tool', { defaultPlaneMode: 'diagonal' }],
+      ['configure_tool', { mirror: { enabled: true, axis: 'w' } }],
+      ['configure_tool', { mirror: { enabled: true, extra: 1 } }],
+      ['configure_tool', { radialSymmetry: { count: 1 } }],
+      ['configure_tool', { radialSymmetry: { origin: [20000, 0, 0] } }],
+      ['draw_strokes', { strokes: [{ points: [[0, 0, 0], [1, 0, 0]], pattern: 'zigzag' }] }],
+      ['draw_strokes', { strokes: [{ points: [[0, 0, 0], [1, 0, 0]], dimensionMode: '4d' }] }],
+      ['draw_strokes', { strokes: [{ points: [[0, 0, 0], [1, 0, 0]], material: { color: '#ff0000' } }] }],
+      ['draw_shapes', { shapes: [{ kind: 'circle', mode: 'metal' }] }],
+      ['draw_shapes', { shapes: [{ kind: 'helix', pitch: 1e308, turns: 2 }] }],
+      ['draw_shapes', { shapes: [{ kind: 'helix', pitch: 'steep' }] }],
+      ['draw_shapes', { shapes: [{ kind: 'arc', startAngle: 1000 }] }],
+      ['draw_vector_paths', { paths: [{ mode: 'metal', anchors: [{ position: [0, 0, 0] }, { position: [1, 0, 0] }] }] }],
+      ['draw_vector_paths', { paths: [{ samplesPerSegment: 1, anchors: [{ position: [0, 0, 0] }, { position: [1, 0, 0] }] }] }],
+      ['create_fill_regions', { fills: [{ contour: [[0, 0], [1, 0], [0, 1]], mode: 'metal' }] }],
+      ['create_fill_regions', { fills: [{ contour: [[0, 0], [1, 0], [0, 1]], pattern: 'swirl' }] }],
+      ['create_custom_brush', { name: 'Test', category: 'sketch', builder: 'tube', defaultMaterialMode: 'metal' }],
+      ['create_custom_brush', { name: 'Test', category: 'sketch', builder: 'tube', packId: 'fake-pack' }],
+      ['create_custom_brush', { name: 'Test', category: 'sketch', builder: 'tube', shaderSpeed: 99 }],
+      ['manage_canvases_and_layers', { action: 'update_layer', blendMode: 'overlay' }],
+      ['manage_canvases_and_layers', { action: 'update_canvas', hinge: { angle: 10 } }],
+      ['manage_3d_guides', { action: 'bend', bendAxis: 'z' }],
+      ['manage_3d_guides', { action: 'bend', bendAngle: 50 }],
+      ['manage_3d_guides', { action: 'loft', strokeIds: Array.from({ length: 26 }, (_, i) => `s-${i}`) }],
+      ['manage_volumes_and_assets', { action: 'create_volume', contour: [[0, 0], [1, 0]] }],
+      ['manage_volumes_and_assets', { action: 'create_volume', heightMeters: 0.01 }],
+      ['manage_volumes_and_assets', { action: 'create_volume', wallThicknessMeters: 500 }],
+      ['manage_measurements_and_guides_2d', { action: 'calibrate', displayUnit: 'km' }],
+      ['manage_measurements_and_guides_2d', { action: 'calibrate', metersPerWorldUnit: 0 }],
+      ['manage_measurements_and_guides_2d', { action: 'add_annotation', kind: 'volume' }],
+      ['manage_measurements_and_guides_2d', { action: 'add_annotation', points: [[0, 0, 0]] }],
+      ['manage_measurements_and_guides_2d', { action: 'set_drawing_guides', gridMode: 'hex' }],
+      ['manage_measurements_and_guides_2d', { action: 'set_drawing_guides', gridSpacing: 0.01 }],
+      ['manage_measurements_and_guides_2d', { action: 'add_stencil', rotation: 50 }],
+      ['manage_measurements_and_guides_2d', { action: 'add_stencil', scale: 5000 }],
+      ['transform_objects', { ids: ['s-1'], mode: 'chrome' }],
+      ['transform_objects', { ids: ['s-1'], frameIndex: -1 }],
+      ['transform_objects', { ids: ['s-1'], frameIndex: 99999 }],
+      ['apply_group_modifiers', { groupId: 'g-1', boilAmplitude: 2 }],
+      ['apply_group_modifiers', { groupId: 'g-1', boilSpeed: 0 }],
+      ['apply_group_modifiers', { groupId: 'g-1', buildOnProgress: 1.5 }],
+      ['apply_group_modifiers', { groupId: 'g-1', outlineWidth: 3 }],
+      ['set_camera', { projection: 'fisheye' }],
+      ['set_camera', { polar: 0 }],
+      ['set_camera', { azimuth: 50 }],
+      ['manage_bookmarks', { action: 'create', transitionMs: 20000 }],
+      ['set_environment_and_lights', { sunMode: 'mars' }],
+      ['set_environment_and_lights', { surfaceTexture: 'marble' }],
+      ['set_environment_and_lights', { lightAction: 'flash' }],
+      ['set_environment_and_lights', { lightKind: 'area' }],
+      ['set_environment_and_lights', { bloomStrength: 9 }],
+      ['set_environment_and_lights', { paperGrainIntensity: 2 }],
+      ['set_environment_and_lights', { pixelateSize: 64 }],
+      ['set_environment_and_lights', { lightDistance: 500 }],
+      ['set_environment_and_lights', { lightAzimuth: 50 }],
+      ['set_environment_and_lights', { lightElevation: 5 }],
+      ['manage_animation', { fps: 15 }],
+      ['manage_animation', { frameCount: 999 }],
+      ['manage_animation', { currentFrame: 999 }],
+      ['manage_animation', { onionSkinOpacity: 2 }],
+      ['manage_animation', { keyframeAction: 'clear' }],
+      ['manage_animation', { keyframeFrame: 999 }],
+      ['manage_animation', { easing: 'bounce' }],
+      ['manage_storyboard_and_audio', { action: 'add_shot', transition: 'fade' }],
+      ['manage_storyboard_and_audio', { action: 'add_shot', startFrame: 999 }],
+      ['manage_storyboard_and_audio', { action: 'add_shot', endFrame: 999 }],
+      ['manage_storyboard_and_audio', { action: 'add_marker', frame: 999 }],
+      ['manage_comic', { action: 'add_decoration', decorationKind: 'sticker' }],
+      ['manage_comic', { action: 'add_panel', frameIndex: 999 }],
+      ['manage_comic', { action: 'add_panel', rect: [0, 0, 1.5, 0.5] }],
+    ];
+    for (const [tool, args] of invalidCases) {
+      expect(
+        validateToolArgs(tool, args).ok,
+        `expected ${tool} with ${JSON.stringify(args)} to fail`,
+      ).toBe(false);
+    }
+  });
+
+  it('enforces paint_pixel_layer rx minimum and cumulative pixel budget', () => {
+    expect(
+      validateToolArgs('paint_pixel_layer', {
+        canvasId: 'canvas-1',
+        dabs: [{ u: 0.5, v: 0.5, rx: 0.0005 }],
+      }).ok,
+    ).toBe(false);
+
+    const overBudget = validateToolArgs('paint_pixel_layer', {
+      canvasId: 'canvas-1',
+      dabs: [{ u: 0.5, v: 0.5, rx: 0.6, ry: 0.6 }],
+    });
+    expect(overBudget.ok).toBe(false);
+    if (!overBudget.ok) {
+      expect(overBudget.errorCode).toBe('PAYLOAD_TOO_LARGE');
+    }
+
+    expect(
+      validateToolArgs('paint_pixel_layer', {
+        canvasId: 'canvas-1',
+        dabs: [{ u: 0.5, v: 0.5, rx: 0.02, ry: 0.02, color: '#ff0000' }],
+      }).ok,
+    ).toBe(true);
+  });
 });
 
 describe('Pure geometry helpers', () => {
@@ -297,6 +427,43 @@ describe('Pure geometry helpers', () => {
       expect(isFiniteVec3(p)).toBe(true);
     }
     expect(helix[helix.length - 1][1]).toBeGreaterThan(helix[0][1] + 2.5);
+
+    const pitchHelix = generateShapePolyline({
+      kind: 'helix',
+      center: [0, 0, 0],
+      normal: [0, 1, 0],
+      radius: 1,
+      pitch: 1.5,
+      turns: 2,
+      segments: 32,
+    });
+    expectVec3Close([0, pitchHelix[pitchHelix.length - 1][1], 0], [0, 3, 0]);
+
+    const extremeHelix = generateShapePolyline({
+      kind: 'helix',
+      center: [0, 0, 0],
+      normal: [0, 1, 0],
+      radius: 1,
+      pitch: 1e308,
+      turns: 10,
+      segments: 32,
+    });
+    for (const p of extremeHelix) {
+      expect(isFiniteVec3(p)).toBe(true);
+    }
+
+    const ellipse = generateShapePolyline({
+      kind: 'ellipse',
+      center: [0, 0, 0],
+      normal: [0, 0, 1],
+      width: 4,
+      height: 2,
+      segments: 32,
+    });
+    const xs = ellipse.map((p) => p[0]);
+    const ys = ellipse.map((p) => p[1]);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(4, 4);
+    expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(2, 4);
   });
 
   it('samples smooth Catmull-Rom curves and builds tapered stroke points', () => {
@@ -405,6 +572,37 @@ describe('Headless PlanePaintRecord', () => {
     ]);
     expect(validPlanePaint(erased)).toBe(true);
     expect(erased.tiles.length).toBeLessThanOrEqual(painted.tiles.length);
+
+    const repainted = paintDabsOnPlaneRecord(painted, [
+      {
+        tool: 'replace',
+        u: 0.5,
+        v: 0.5,
+        rx: 0.015,
+        ry: 0.015,
+        strength: 1,
+        source: { color: [0, 0, 1], alpha: 1 },
+        alphaLocked: false,
+      },
+    ]);
+    expect(validPlanePaint(repainted)).toBe(true);
+    expect(repainted.tiles).toHaveLength(4);
+
+    expect(MAX_PIXEL_DABS_TOTAL_PIXELS).toBe(250_000);
+    expect(() =>
+      paintDabsOnPlaneRecord(undefined, [
+        {
+          tool: 'replace',
+          u: 0.5,
+          v: 0.5,
+          rx: 0.6,
+          ry: 0.6,
+          strength: 1,
+          source: { color: [1, 0, 0], alpha: 1 },
+          alphaLocked: false,
+        },
+      ]),
+    ).toThrow(/budget/i);
   });
 
   it('keeps PlanePaintRecord and src/engine/ai/* free of three, DOM globals, and @/ aliases', () => {

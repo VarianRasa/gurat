@@ -186,8 +186,9 @@ export function generateShapePolyline(spec: ShapeSpec): Vec3[] {
 
   switch (spec.kind) {
     case 'line': {
-      const a: Vec3 = spec.start ?? sub(center, scale(u, (spec.width ?? 1) * 0.5));
-      const b: Vec3 = spec.end ?? add(center, scale(u, (spec.width ?? 1) * 0.5));
+      const safeW = Number.isFinite(spec.width) ? clamp(spec.width!, 0.001, AI_LIMITS.MAX_COORD_ABS) : 1;
+      const a: Vec3 = spec.start ?? sub(center, scale(u, safeW * 0.5));
+      const b: Vec3 = spec.end ?? add(center, scale(u, safeW * 0.5));
       const segs = clamp(Math.floor(spec.segments ?? 1), 1, maxSegs);
       const pts: Vec3[] = [];
       for (let i = 0; i <= segs; i++) {
@@ -201,8 +202,10 @@ export function generateShapePolyline(spec: ShapeSpec): Vec3[] {
       return pts;
     }
     case 'rectangle': {
-      const hw = (spec.width ?? (spec.radius !== undefined ? spec.radius * 2 : 1)) * 0.5;
-      const hh = (spec.height ?? (spec.radius !== undefined ? spec.radius * 2 : 1)) * 0.5;
+      const rawW = spec.width ?? (spec.radius !== undefined ? spec.radius * 2 : 1);
+      const rawH = spec.height ?? (spec.radius !== undefined ? spec.radius * 2 : 1);
+      const hw = (Number.isFinite(rawW) ? clamp(rawW, 0.001, AI_LIMITS.MAX_COORD_ABS) : 1) * 0.5;
+      const hh = (Number.isFinite(rawH) ? clamp(rawH, 0.001, AI_LIMITS.MAX_COORD_ABS) : 1) * 0.5;
       const c0 = pointOnPlane(-hw, -hh);
       return [
         c0,
@@ -213,7 +216,8 @@ export function generateShapePolyline(spec: ShapeSpec): Vec3[] {
       ];
     }
     case 'circle': {
-      const r = spec.radius ?? 1;
+      const rawR = spec.radius ?? 1;
+      const r = Number.isFinite(rawR) ? clamp(rawR, 0.001, AI_LIMITS.MAX_COORD_ABS) : 1;
       const segs = clamp(Math.floor(spec.segments ?? 32), 6, maxSegs);
       const pts: Vec3[] = [];
       for (let i = 0; i < segs; i++) {
@@ -224,8 +228,12 @@ export function generateShapePolyline(spec: ShapeSpec): Vec3[] {
       return pts;
     }
     case 'ellipse': {
-      const rx = spec.radiusX ?? spec.width ?? spec.radius ?? 1.5;
-      const ry = spec.radiusY ?? spec.height ?? spec.radius ?? 1;
+      const rawRx =
+        spec.radiusX ?? (spec.width !== undefined ? spec.width * 0.5 : undefined) ?? spec.radius ?? 1.5;
+      const rawRy =
+        spec.radiusY ?? (spec.height !== undefined ? spec.height * 0.5 : undefined) ?? spec.radius ?? 1;
+      const rx = Number.isFinite(rawRx) ? clamp(rawRx, 0.001, AI_LIMITS.MAX_COORD_ABS) : 1.5;
+      const ry = Number.isFinite(rawRy) ? clamp(rawRy, 0.001, AI_LIMITS.MAX_COORD_ABS) : 1;
       const segs = clamp(Math.floor(spec.segments ?? 32), 6, maxSegs);
       const pts: Vec3[] = [];
       for (let i = 0; i < segs; i++) {
@@ -236,9 +244,12 @@ export function generateShapePolyline(spec: ShapeSpec): Vec3[] {
       return pts;
     }
     case 'arc': {
-      const r = spec.radius ?? 1;
-      const a0 = spec.startAngle ?? 0;
-      const a1 = spec.endAngle ?? Math.PI;
+      const rawR = spec.radius ?? 1;
+      const r = Number.isFinite(rawR) ? clamp(rawR, 0.001, AI_LIMITS.MAX_COORD_ABS) : 1;
+      const rawA0 = spec.startAngle ?? 0;
+      const rawA1 = spec.endAngle ?? Math.PI;
+      const a0 = Number.isFinite(rawA0) ? clamp(rawA0, -Math.PI * 64, Math.PI * 64) : 0;
+      const a1 = Number.isFinite(rawA1) ? clamp(rawA1, -Math.PI * 64, Math.PI * 64) : Math.PI;
       const segs = clamp(Math.floor(spec.segments ?? 24), 2, maxSegs);
       const pts: Vec3[] = [];
       for (let i = 0; i <= segs; i++) {
@@ -249,8 +260,10 @@ export function generateShapePolyline(spec: ShapeSpec): Vec3[] {
     }
     case 'polygon': {
       const sides = clamp(Math.floor(spec.sides ?? 6), 3, 64);
-      const r = spec.radius ?? 1;
-      const startAngle = spec.startAngle ?? 0;
+      const rawR = spec.radius ?? 1;
+      const r = Number.isFinite(rawR) ? clamp(rawR, 0.001, AI_LIMITS.MAX_COORD_ABS) : 1;
+      const rawStart = spec.startAngle ?? 0;
+      const startAngle = Number.isFinite(rawStart) ? clamp(rawStart, -Math.PI * 64, Math.PI * 64) : 0;
       const pts: Vec3[] = [];
       for (let i = 0; i < sides; i++) {
         const angle = startAngle + (i / sides) * Math.PI * 2;
@@ -261,9 +274,12 @@ export function generateShapePolyline(spec: ShapeSpec): Vec3[] {
     }
     case 'star': {
       const points = clamp(Math.floor(spec.sides ?? 5), 3, 32);
-      const outer = spec.radius ?? 1;
-      const inner = spec.innerRadius ?? outer * 0.45;
-      const startAngle = spec.startAngle ?? Math.PI / 2;
+      const rawOuter = spec.radius ?? 1;
+      const outer = Number.isFinite(rawOuter) ? clamp(rawOuter, 0.001, AI_LIMITS.MAX_COORD_ABS) : 1;
+      const rawInner = spec.innerRadius ?? outer * 0.45;
+      const inner = Number.isFinite(rawInner) ? clamp(rawInner, 0, AI_LIMITS.MAX_COORD_ABS) : outer * 0.45;
+      const rawStart = spec.startAngle ?? Math.PI / 2;
+      const startAngle = Number.isFinite(rawStart) ? clamp(rawStart, -Math.PI * 64, Math.PI * 64) : Math.PI / 2;
       const total = points * 2;
       const pts: Vec3[] = [];
       for (let i = 0; i < total; i++) {
@@ -275,9 +291,16 @@ export function generateShapePolyline(spec: ShapeSpec): Vec3[] {
       return pts;
     }
     case 'helix': {
-      const r = spec.radius ?? 1;
-      const turns = clamp(spec.turns ?? 2, 0.1, 32);
-      const totalHeight = spec.height ?? (spec.pitch ?? 1) * turns;
+      const rawR = spec.radius ?? 1;
+      const r = Number.isFinite(rawR) ? clamp(rawR, 0.001, AI_LIMITS.MAX_COORD_ABS) : 1;
+      const rawTurns = spec.turns ?? 2;
+      const turns = Number.isFinite(rawTurns) ? clamp(rawTurns, 0.1, 32) : 2;
+      const rawPitch = spec.pitch ?? 1;
+      const clampedPitch = Number.isFinite(rawPitch) ? clamp(rawPitch, -1000, 1000) : 1;
+      const rawHeight = spec.height !== undefined ? spec.height : clampedPitch * turns;
+      const totalHeight = Number.isFinite(rawHeight)
+        ? clamp(rawHeight, -AI_LIMITS.MAX_COORD_ABS, AI_LIMITS.MAX_COORD_ABS)
+        : clampedPitch * turns;
       const segs = clamp(Math.floor(spec.segments ?? 48), 8, maxSegs);
       const pts: Vec3[] = [];
       for (let i = 0; i <= segs; i++) {
@@ -288,10 +311,14 @@ export function generateShapePolyline(spec: ShapeSpec): Vec3[] {
       return pts;
     }
     case 'spiral': {
-      const outer = spec.radius ?? 1.5;
-      const inner = spec.innerRadius ?? 0.05;
-      const turns = clamp(spec.turns ?? 2.5, 0.1, 32);
-      const rise = spec.height ?? 0;
+      const rawOuter = spec.radius ?? 1.5;
+      const outer = Number.isFinite(rawOuter) ? clamp(rawOuter, 0.001, AI_LIMITS.MAX_COORD_ABS) : 1.5;
+      const rawInner = spec.innerRadius ?? 0.05;
+      const inner = Number.isFinite(rawInner) ? clamp(rawInner, 0, AI_LIMITS.MAX_COORD_ABS) : 0.05;
+      const rawTurns = spec.turns ?? 2.5;
+      const turns = Number.isFinite(rawTurns) ? clamp(rawTurns, 0.1, 32) : 2.5;
+      const rawRise = spec.height ?? 0;
+      const rise = Number.isFinite(rawRise) ? clamp(rawRise, -AI_LIMITS.MAX_COORD_ABS, AI_LIMITS.MAX_COORD_ABS) : 0;
       const segs = clamp(Math.floor(spec.segments ?? 48), 8, maxSegs);
       const pts: Vec3[] = [];
       for (let i = 0; i <= segs; i++) {
