@@ -13,6 +13,7 @@ import type {
   R2ObjectBody,
   R2PutOptions,
   UserRow,
+  WorkersAiBinding,
 } from '../../../functions/api/_lib/types.ts';
 
 interface SessionRow {
@@ -106,6 +107,28 @@ export class MockR2Bucket implements R2Bucket {
   }
 }
 
+export class MockWorkersAi implements WorkersAiBinding {
+  readonly calls: Array<{ model: string; input: Record<string, unknown> }> = [];
+  private readonly handler?: (
+    model: string,
+    input: Record<string, unknown>,
+  ) => Promise<unknown> | unknown;
+
+  constructor(
+    handler?: (model: string, input: Record<string, unknown>) => Promise<unknown> | unknown,
+  ) {
+    this.handler = handler;
+  }
+
+  async run(model: string, input: Record<string, unknown>): Promise<unknown> {
+    this.calls.push({ model, input });
+    if (this.handler) {
+      return await this.handler(model, input);
+    }
+    return { response: 'Mock AI response', tool_calls: [] };
+  }
+}
+
 export class MockD1Database implements D1Database {
   users: UserRow[] = [];
   oauthAccounts: OAuthAccountRow[] = [];
@@ -168,6 +191,26 @@ export class MockD1Database implements D1Database {
     const sql = rawSql.replace(/\s+/g, ' ').trim();
 
     // --- rate_limits ---
+    if (sql.startsWith('SELECT count, expires_at FROM rate_limits WHERE key = ?')) {
+      const [key] = args as [string];
+      const existing = this.rateLimits.get(key);
+      return this.ok(
+        existing
+          ? [{ count: existing.count, expires_at: existing.expires_at } as unknown as T]
+          : [],
+      );
+    }
+
+    if (sql.startsWith('UPDATE rate_limits SET count = MAX(0, count - 1) WHERE key = ?')) {
+      const [key] = args as [string];
+      const existing = this.rateLimits.get(key);
+      if (existing) {
+        existing.count = Math.max(0, existing.count - 1);
+        return this.ok([], 1);
+      }
+      return this.ok([], 0);
+    }
+
     if (sql.startsWith('INSERT INTO rate_limits')) {
       const [key, currentSec, newExpiresAt] = args as [string, number, number];
       const existing = this.rateLimits.get(key);
@@ -1119,12 +1162,15 @@ export function createTestEnv(overrides: Partial<PagesEnv> = {}): {
   env: PagesEnv;
   db: MockD1Database;
   bucket: MockR2Bucket;
+  ai: MockWorkersAi;
 } {
   const db = new MockD1Database();
   const bucket = new MockR2Bucket();
+  const ai = new MockWorkersAi();
   const env: PagesEnv = {
     DB: db,
     ASSETS_BUCKET: bucket,
+    AI: ai,
     APP_ORIGIN: 'https://gurat.pages.dev',
     ENABLE_SANDBOX_PAYMENTS: 'true',
     OAUTH_STATE_SECRET: 'test-oauth-signing-secret-32bytes!',
@@ -1133,7 +1179,7 @@ export function createTestEnv(overrides: Partial<PagesEnv> = {}): {
     MIDTRANS_SERVER_KEY: 'SB-Mid-server-test-key',
     ...overrides,
   };
-  return { env, db, bucket };
+  return { env, db, bucket, ai };
 }
 
 export function extractCookiePair(response: Response, name: string): string {

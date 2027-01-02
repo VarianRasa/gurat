@@ -53,9 +53,14 @@ export interface R2Bucket {
   delete(keys: string | string[]): Promise<void>;
 }
 
+export interface WorkersAiBinding {
+  run(model: string, input: Record<string, unknown>): Promise<unknown>;
+}
+
 export interface PagesEnv {
   DB?: D1Database;
   ASSETS_BUCKET?: R2Bucket;
+  AI?: WorkersAiBinding;
   APP_ORIGIN?: string;
   OAUTH_STATE_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
@@ -73,6 +78,14 @@ export interface PagesEnv {
   AI_3D_PROXY_ENDPOINT?: string;
   COLLAB_TOKEN_SECRET?: string;
   COLLAB_WORKER_URL?: string;
+  GURAT_FREE_AI_MODEL?: string;
+  GURAT_FREE_DAILY_GLOBAL_LIMIT?: string;
+  GURAT_FREE_USER_DAILY_LIMIT?: string;
+  GURAT_FREE_GUEST_DAILY_LIMIT?: string;
+  GURAT_FREE_AI_FALLBACK_URL?: string;
+  GURAT_FREE_AI_FALLBACK_KEY?: string;
+  GURAT_FREE_AI_FALLBACK_MODEL?: string;
+  MAX_HEADLESS_MCP_PROJECT_BYTES?: string;
 }
 
 export type PagesParams = Record<string, string | string[]>;
