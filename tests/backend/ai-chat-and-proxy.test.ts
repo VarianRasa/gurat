@@ -8,7 +8,11 @@ import {
   validateSafeAiProxyUrl,
 } from '../../functions/api/_lib/aiGuard.ts';
 import { onRequestPost as aiChatPost } from '../../functions/api/ai/chat.ts';
-import { onRequestPost as aiProxyPost } from '../../functions/api/ai/proxy.ts';
+import {
+  MAX_PROXY_REQUESTS_PER_WINDOW,
+  MAX_PROXY_RESPONSE_BYTES,
+  onRequestPost as aiProxyPost,
+} from '../../functions/api/ai/proxy.ts';
 import { onRequestGet as aiStatusGet } from '../../functions/api/ai/status.ts';
 import { onRequestPost as registerPost } from '../../functions/api/auth/register.ts';
 import type { PagesEnv } from '../../functions/api/_lib/types.ts';
@@ -696,6 +700,238 @@ describe('BYOK AI CORS Proxy (/api/ai/proxy)', () => {
     expect(netErr.status).toBe(502);
     const netErrText = await netErr.text();
     expect(netErrText).not.toContain(openaiKey);
+  });
+
+  it('enforces per-IP rate limiting with 429 and Retry-After while keeping other IPs and DB-less mode working', async () => {
+    const { env } = createTestEnv();
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    for (let i = 0; i < MAX_PROXY_REQUESTS_PER_WINDOW; i++) {
+      const resp = await aiProxyPost({
+        request: makeJsonRequest(
+          '/api/ai/proxy',
+          'POST',
+          {
+            provider: 'openai-compatible',
+            targetUrl: 'https://openrouter.ai/api/v1/chat/completions',
+            apiKey: 'sk-rate-test',
+            payload: { model: 'gpt-4o-mini', messages: [] },
+          },
+          { ip: '198.51.100.200' },
+        ),
+        env,
+        params: {},
+      });
+      expect(resp.status).toBe(200);
+    }
+
+    const limitedResp = await aiProxyPost({
+      request: makeJsonRequest(
+        '/api/ai/proxy',
+        'POST',
+        {
+          provider: 'openai-compatible',
+          targetUrl: 'https://openrouter.ai/api/v1/chat/completions',
+          apiKey: 'sk-rate-test',
+          payload: { model: 'gpt-4o-mini', messages: [] },
+        },
+        { ip: '198.51.100.200' },
+      ),
+      env,
+      params: {},
+    });
+    expect(limitedResp.status).toBe(429);
+    const retryAfter = Number(limitedResp.headers.get('Retry-After'));
+    expect(Number.isFinite(retryAfter) && retryAfter > 0).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(MAX_PROXY_REQUESTS_PER_WINDOW);
+
+    const otherIpResp = await aiProxyPost({
+      request: makeJsonRequest(
+        '/api/ai/proxy',
+        'POST',
+        {
+          provider: 'openai-compatible',
+          targetUrl: 'https://openrouter.ai/api/v1/chat/completions',
+          apiKey: 'sk-rate-test',
+          payload: { model: 'gpt-4o-mini', messages: [] },
+        },
+        { ip: '198.51.100.201' },
+      ),
+      env,
+      params: {},
+    });
+    expect(otherIpResp.status).toBe(200);
+
+    const dbLessEnv = createTestEnv({ DB: undefined }).env;
+    const dbLessResp = await aiProxyPost({
+      request: makeJsonRequest('/api/ai/proxy', 'POST', {
+        provider: 'openai-compatible',
+        targetUrl: 'https://openrouter.ai/api/v1/chat/completions',
+        apiKey: 'sk-rate-test',
+        payload: { model: 'gpt-4o-mini', messages: [] },
+      }),
+      env: dbLessEnv,
+      params: {},
+    });
+    expect(dbLessResp.status).toBe(200);
+  });
+
+  it('rejects oversized upstream responses (via Content-Length and streaming body) and cancels the stream', async () => {
+    const { env } = createTestEnv();
+
+    // Declared Content-Length > MAX_PROXY_RESPONSE_BYTES
+    const cancelSpyHeader = vi.fn();
+    const headerStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(1024));
+      },
+      cancel: cancelSpyHeader,
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(headerStream, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              'Content-Length': String(MAX_PROXY_RESPONSE_BYTES + 1),
+            },
+          }),
+      ),
+    );
+    const headerTooBig = await aiProxyPost({
+      request: makeJsonRequest(
+        '/api/ai/proxy',
+        'POST',
+        {
+          provider: 'openai-compatible',
+          targetUrl: 'https://openrouter.ai/api/v1/chat/completions',
+          apiKey: 'sk-size-test',
+          payload: { model: 'gpt-4o-mini', messages: [] },
+        },
+        { ip: '198.51.100.210' },
+      ),
+      env,
+      params: {},
+    });
+    expect(headerTooBig.status).toBe(502);
+    expect(cancelSpyHeader).toHaveBeenCalledTimes(1);
+
+    // Chunked stream with no Content-Length exceeding MAX_PROXY_RESPONSE_BYTES
+    const cancelSpyChunk = vi.fn();
+    let chunksSent = 0;
+    const chunkSize = 1024 * 1024;
+    const bigStream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          chunksSent += 1;
+          controller.enqueue(new Uint8Array(chunkSize));
+        },
+        cancel: cancelSpyChunk,
+      },
+      { highWaterMark: 0 },
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(bigStream, {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      ),
+    );
+    const chunkTooBig = await aiProxyPost({
+      request: makeJsonRequest(
+        '/api/ai/proxy',
+        'POST',
+        {
+          provider: 'openai-compatible',
+          targetUrl: 'https://openrouter.ai/api/v1/chat/completions',
+          apiKey: 'sk-size-test',
+          payload: { model: 'gpt-4o-mini', messages: [] },
+        },
+        { ip: '198.51.100.211' },
+      ),
+      env,
+      params: {},
+    });
+    expect(chunkTooBig.status).toBe(502);
+    expect(cancelSpyChunk).toHaveBeenCalledTimes(1);
+    expect(chunksSent).toBe(5);
+  });
+
+  it('rejects oversized request envelopes with 413 before JSON.parse on both /api/ai/chat and /api/ai/proxy', async () => {
+    const ai = new MockWorkersAi();
+    const { env } = createTestEnv({ AI: ai });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    // Invalid JSON with oversized Content-Length MUST return 413 (not 400 from JSON.parse)
+    const chatHeaderReq = new Request('https://gurat.pages.dev/api/ai/chat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://gurat.pages.dev',
+        'Content-Length': String(256 * 1024 + 1),
+      },
+      body: 'not-valid-json',
+    });
+    expect((await aiChatPost({ request: chatHeaderReq, env, params: {} })).status).toBe(413);
+
+    const proxyHeaderReq = new Request('https://gurat.pages.dev/api/ai/proxy', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://gurat.pages.dev',
+        'Content-Length': String(512 * 1024 + 1),
+      },
+      body: 'not-valid-json',
+    });
+    expect((await aiProxyPost({ request: proxyHeaderReq, env, params: {} })).status).toBe(413);
+
+    // Actual raw body exceeding limit without Content-Length header
+    const chatOversizedBody = JSON.stringify({
+      messages: [{ role: 'user', content: 'x'.repeat(256 * 1024 + 128) }],
+    });
+    const chatStreamReq = new Request('https://gurat.pages.dev/api/ai/chat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://gurat.pages.dev',
+      },
+      body: chatOversizedBody,
+    });
+    expect((await aiChatPost({ request: chatStreamReq, env, params: {} })).status).toBe(413);
+
+    // Oversized proxy envelope even when body.payload itself is tiny
+    const proxyOversizedEnvelope = JSON.stringify({
+      provider: 'openai-compatible',
+      targetUrl: 'https://openrouter.ai/api/v1/chat/completions',
+      apiKey: 'sk-ok',
+      payload: { model: 'gpt-4o-mini', messages: [] },
+      extraPadding: 'p'.repeat(512 * 1024 + 128),
+    });
+    const proxyStreamReq = new Request('https://gurat.pages.dev/api/ai/proxy', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'https://gurat.pages.dev',
+      },
+      body: proxyOversizedEnvelope,
+    });
+    expect((await aiProxyPost({ request: proxyStreamReq, env, params: {} })).status).toBe(413);
+
+    expect(ai.calls).toHaveLength(0);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
 

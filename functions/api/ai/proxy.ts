@@ -1,8 +1,13 @@
-import { redactSecret, validateSafeAiProxyUrl } from '../_lib/aiGuard.ts';
 import {
+  readBoundedBodyBytes,
+  readBoundedJsonBody,
+  redactSecret,
+  validateSafeAiProxyUrl,
+} from '../_lib/aiGuard.ts';
+import {
+  checkRateLimit,
   errorResponse,
-  readJsonBody,
-  utf8ByteLength,
+  getClientIpHash,
   validateCsrfOrigin,
 } from '../_lib/security.ts';
 import type { PagesContext } from '../_lib/types.ts';
@@ -10,9 +15,13 @@ import type { PagesContext } from '../_lib/types.ts';
 const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 const DEFAULT_ANTHROPIC_VERSION = '2023-06-01';
 const ANTHROPIC_VERSION_RE = /^\d{4}-\d{2}-\d{2}$/;
-const MAX_PROXY_PAYLOAD_BYTES = 512 * 1024;
+export const MAX_PROXY_REQUEST_BYTES = 512 * 1024;
+export const MAX_PROXY_RESPONSE_BYTES = 4 * 1024 * 1024;
+export const MAX_PROXY_REQUESTS_PER_WINDOW = 60;
+export const PROXY_RATE_LIMIT_WINDOW_SEC = 600;
 const MAX_API_KEY_LENGTH = 512;
 const UPSTREAM_TIMEOUT_MS = 30_000;
+const responseDecoder = new TextDecoder('utf-8', { fatal: false });
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -22,17 +31,36 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
   const csrfErr = validateCsrfOrigin(request, env);
   if (csrfErr) return csrfErr;
 
-  const body = await readJsonBody<{
+  if (env.DB) {
+    const ipHash = await getClientIpHash(request);
+    const limit = await checkRateLimit(
+      env.DB,
+      `ai_proxy:${ipHash}`,
+      MAX_PROXY_REQUESTS_PER_WINDOW,
+      PROXY_RATE_LIMIT_WINDOW_SEC,
+    );
+    if (!limit.allowed) {
+      return errorResponse(
+        'Too many AI proxy requests. Please wait before trying again.',
+        429,
+        undefined,
+        { 'Retry-After': String(limit.retryAfterSec) },
+      );
+    }
+  }
+
+  const parsedBody = await readBoundedJsonBody<{
     provider?: unknown;
     targetUrl?: unknown;
     apiKey?: unknown;
     payload?: unknown;
     anthropicVersion?: unknown;
-  }>(request);
+  }>(request, MAX_PROXY_REQUEST_BYTES, 'Proxy payload');
 
-  if (!body) {
-    return errorResponse('Invalid JSON payload.', 400);
+  if (!parsedBody.ok) {
+    return errorResponse(parsedBody.error, parsedBody.status);
   }
+  const body = parsedBody.data;
 
   if (body.provider !== 'anthropic' && body.provider !== 'openai-compatible') {
     return errorResponse(
@@ -59,9 +87,6 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
   }
 
   const serializedPayload = JSON.stringify(body.payload);
-  if (utf8ByteLength(serializedPayload) > MAX_PROXY_PAYLOAD_BYTES) {
-    return errorResponse('Proxy payload exceeds the 512 KB limit.', 413);
-  }
 
   let upstreamUrl: string;
   const headers: Record<string, string> = {
@@ -125,7 +150,23 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
     });
   }
 
-  const rawText = await upstream.text().catch(() => '');
+  const boundedResponse = await readBoundedBodyBytes(upstream, MAX_PROXY_RESPONSE_BYTES);
+  if (!boundedResponse.ok) {
+    if (boundedResponse.reason === 'too_large') {
+      return errorResponse(
+        'Upstream AI provider response exceeds the 4 MB size limit.',
+        502,
+        { provider },
+      );
+    }
+    return errorResponse(
+      'Failed while reading upstream AI provider response.',
+      502,
+      { provider },
+    );
+  }
+
+  const rawText = responseDecoder.decode(boundedResponse.bytes);
   const safeText = redactSecret(rawText, apiKey);
   const responseContentType = upstreamContentType.toLowerCase().includes('application/json')
     ? 'application/json; charset=utf-8'

@@ -1,6 +1,7 @@
 import {
   consumeFreeAiQuota,
   isFallbackConfigured,
+  readBoundedJsonBody,
   redactSecret,
   resolveFreeAiModel,
   validateSafeAiProxyUrl,
@@ -10,8 +11,6 @@ import {
   errorResponse,
   getClientIpHash,
   jsonResponse,
-  readJsonBody,
-  utf8ByteLength,
   validateCsrfOrigin,
 } from '../_lib/security.ts';
 import type { PagesContext } from '../_lib/types.ts';
@@ -174,7 +173,7 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
     );
   }
 
-  const body = await readJsonBody<{
+  const parsedBody = await readBoundedJsonBody<{
     messages?: unknown;
     tools?: unknown;
     tool_choice?: unknown;
@@ -183,15 +182,12 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
     maxTokens?: unknown;
     temperature?: unknown;
     stream?: unknown;
-  }>(request);
+  }>(request, MAX_CHAT_PAYLOAD_BYTES, 'Chat payload');
 
-  if (!body) {
-    return errorResponse('Invalid JSON payload.', 400);
+  if (!parsedBody.ok) {
+    return errorResponse(parsedBody.error, parsedBody.status);
   }
-
-  if (utf8ByteLength(JSON.stringify(body)) > MAX_CHAT_PAYLOAD_BYTES) {
-    return errorResponse('Chat payload exceeds the 256 KB limit.', 413);
-  }
+  const body = parsedBody.data;
 
   const messages = validateMessages(body.messages);
   if (!messages) {

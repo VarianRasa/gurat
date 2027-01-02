@@ -16,6 +16,106 @@ const BLOCKED_HOSTS = new Set([
 ]);
 
 const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
+const bodyTextDecoder = new TextDecoder('utf-8', { fatal: false });
+
+export type BoundedBodyResult =
+  | { ok: true; bytes: Uint8Array<ArrayBuffer> }
+  | { ok: false; reason: 'too_large' | 'read_error' };
+
+export type BoundedJsonResult<T = Record<string, unknown>> =
+  | { ok: true; data: T }
+  | { ok: false; status: 400 | 413; error: string };
+
+export async function readBoundedBodyBytes(
+  source: {
+    headers: Headers;
+    body: ReadableStream<Uint8Array> | null;
+    arrayBuffer(): Promise<ArrayBuffer>;
+  },
+  maxBytes: number,
+): Promise<BoundedBodyResult> {
+  const contentLengthHeader = source.headers.get('content-length');
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      if (source.body) {
+        await source.body.cancel().catch(() => {});
+      }
+      return { ok: false, reason: 'too_large' };
+    }
+  }
+
+  if (!source.body) {
+    let buf: ArrayBuffer;
+    try {
+      buf = await source.arrayBuffer();
+    } catch {
+      return { ok: false, reason: 'read_error' };
+    }
+    if (buf.byteLength > maxBytes) {
+      return { ok: false, reason: 'too_large' };
+    }
+    return { ok: true, bytes: new Uint8Array(buf) };
+  }
+
+  const reader = source.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, reason: 'too_large' };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { ok: false, reason: 'read_error' };
+  }
+
+  const merged = new Uint8Array(new ArrayBuffer(total));
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes: merged };
+}
+
+export async function readBoundedJsonBody<T = Record<string, unknown>>(
+  request: Request,
+  maxBytes: number,
+  label = 'Request payload',
+): Promise<BoundedJsonResult<T>> {
+  const bounded = await readBoundedBodyBytes(request, maxBytes);
+  if (!bounded.ok) {
+    if (bounded.reason === 'too_large') {
+      const kb = Math.round(maxBytes / 1024);
+      return {
+        ok: false,
+        status: 413,
+        error: `${label} exceeds the ${kb} KB limit.`,
+      };
+    }
+    return { ok: false, status: 400, error: 'Failed to read request body.' };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bodyTextDecoder.decode(bounded.bytes));
+  } catch {
+    return { ok: false, status: 400, error: 'Invalid JSON payload.' };
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return { ok: false, status: 400, error: 'Invalid JSON payload.' };
+  }
+  return { ok: true, data: parsed as T };
+}
 
 export type QuotaScope = 'global' | 'user' | 'guest';
 
