@@ -1696,6 +1696,25 @@ export class GuratEngine {
     this.emitSnapshot();
   }
 
+  isReadOnlyViewerMode(): boolean {
+    return Boolean(this.readOnlyViewerMode);
+  }
+
+  selectStrokesByIds(ids: string[]): string[] {
+    const prev = this.tools.getSelection();
+    const valid: string[] = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      if (!id || seen.has(id) || !this.strokes.has(id)) continue;
+      seen.add(id);
+      valid.push(id);
+    }
+    this.tools.setSelection(valid);
+    this.updateSelectionOverlay();
+    this.emitSnapshot();
+    return prev;
+  }
+
   applyRemoteLiveStroke(peerId: string, stroke: StrokeData | null): void {
     if (this.disposed || !peerId) return;
     if (!stroke || !Array.isArray(stroke.points) || stroke.points.length === 0) {
@@ -7764,6 +7783,83 @@ export class GuratEngine {
     }
   }
 
+  captureViewportForAi(opts?: {
+    maxWidth?: number;
+    format?: 'png' | 'jpeg' | 'webp';
+    quality?: number;
+    transparentBackground?: boolean;
+    cameraOverride?: Partial<CameraState>;
+    projectionOverride?: CameraProjection;
+  }): { dataUrl: string; mimeType: 'image/png' | 'image/jpeg' | 'image/webp' } {
+    const maxWidth = clamp(Math.round(opts?.maxWidth ?? 1024), 1, 1024);
+    const requestedFormat = opts?.format ?? 'png';
+    const exportFormat: 'png' | 'jpeg' = requestedFormat === 'jpeg' ? 'jpeg' : 'png';
+    const hasCameraOverride = Boolean(
+      opts?.cameraOverride && Object.keys(opts.cameraOverride).length > 0,
+    );
+    const hasProjectionOverride =
+      opts?.projectionOverride === 'perspective' ||
+      opts?.projectionOverride === 'orthographic';
+
+    const prevCamera = this.cameraRig.getState();
+    const prevProjection: CameraProjection =
+      typeof this.cameraRig.getProjection === 'function'
+        ? this.cameraRig.getProjection()
+        : 'perspective';
+    const prevFollow = this.isFollowingRemoteCamera;
+
+    try {
+      if (hasCameraOverride || hasProjectionOverride) {
+        this.isFollowingRemoteCamera = true;
+        if (hasProjectionOverride && typeof this.cameraRig.setProjection === 'function') {
+          this.cameraRig.setProjection(opts!.projectionOverride!);
+          if (this.transformControls) {
+            this.transformControls.camera = this.cameraRig.camera;
+          }
+        }
+        if (hasCameraOverride) {
+          const ov = opts!.cameraOverride!;
+          this.cameraRig.setState({
+            target: ov.target ? cloneVec3(ov.target) : cloneVec3(prevCamera.target),
+            azimuth: ov.azimuth ?? prevCamera.azimuth,
+            polar: ov.polar ?? prevCamera.polar,
+            distance: ov.distance ?? prevCamera.distance,
+            fov: ov.fov ?? prevCamera.fov,
+          });
+        }
+      }
+
+      const dataUrl = this.exportImage({
+        format: exportFormat,
+        scale: 1,
+        transparentBackground:
+          Boolean(opts?.transparentBackground) && requestedFormat !== 'jpeg',
+        maxWidth,
+      });
+      const headerMatch = /^data:(image\/(?:png|jpeg|webp));base64,/i.exec(dataUrl);
+      const mimeType = headerMatch
+        ? (headerMatch[1].toLowerCase() as 'image/png' | 'image/jpeg' | 'image/webp')
+        : requestedFormat === 'jpeg'
+          ? 'image/jpeg'
+          : 'image/png';
+      return { dataUrl, mimeType };
+    } finally {
+      if (hasCameraOverride || hasProjectionOverride) {
+        try {
+          if (hasProjectionOverride && typeof this.cameraRig.setProjection === 'function') {
+            this.cameraRig.setProjection(prevProjection);
+            if (this.transformControls) {
+              this.transformControls.camera = this.cameraRig.camera;
+            }
+          }
+          this.cameraRig.setState(prevCamera);
+        } finally {
+          this.isFollowingRemoteCamera = prevFollow;
+        }
+      }
+    }
+  }
+
   recordVideo(opts: VideoExportOptions): Promise<Blob> {
     if (this.disposed) {
       return Promise.reject(new Error('Engine is disposed.'));
@@ -8631,7 +8727,86 @@ export class GuratEngine {
     return project;
   }
 
+  replaceProjectStatePreservingHistory(project: GuratProject): void {
+    if (this.disposed) return;
+    const preservedViewerMode = Boolean(this.readOnlyViewerMode);
+    const shouldSyncCollab = !this.isApplyingRemoteOp && !this.isHydratingProject;
+    const prevStrokes = shouldSyncCollab ? new Map(this.strokes) : null;
+    const prevFills = shouldSyncCollab ? new Map(this.fills) : null;
+    try {
+      this.hydrateProjectInternal(project, true);
+    } finally {
+      this.readOnlyViewerMode = preservedViewerMode;
+    }
+    this.emitSnapshot();
+    this.events.emit('mutated', undefined);
+    if (shouldSyncCollab && prevStrokes && prevFills) {
+      this.emitCollabScenePatch();
+      for (const id of prevStrokes.keys()) {
+        if (!this.strokes.has(id)) {
+          this.events.emit('collabStrokeDelete', id);
+        }
+      }
+      for (const [id, stroke] of this.strokes) {
+        const prev = prevStrokes.get(id);
+        if (!prev || JSON.stringify(prev) !== JSON.stringify(stroke)) {
+          this.events.emit('collabStrokeUpsert', cloneStroke(stroke));
+        }
+      }
+      for (const id of prevFills.keys()) {
+        if (!this.fills.has(id)) {
+          this.events.emit('collabFillDelete', id);
+        }
+      }
+      for (const [id, fill] of this.fills) {
+        const prev = prevFills.get(id);
+        if (!prev || JSON.stringify(prev) !== JSON.stringify(fill)) {
+          this.events.emit('collabFillUpsert', cloneFill(fill));
+        }
+      }
+    }
+  }
+
+  commitCompositeSnapshot(
+    label: string,
+    before: GuratProject,
+    after: GuratProject,
+  ): boolean {
+    if (this.disposed || this.readOnlyViewerMode) return false;
+    const cloneSnap = (proj: GuratProject): GuratProject =>
+      typeof structuredClone === 'function'
+        ? structuredClone(proj)
+        : (JSON.parse(JSON.stringify(proj)) as GuratProject);
+    const beforeSnapshot = cloneSnap(before);
+    const afterSnapshot = cloneSnap(after);
+    try {
+      this.replaceProjectStatePreservingHistory(afterSnapshot);
+    } catch {
+      try {
+        this.replaceProjectStatePreservingHistory(beforeSnapshot);
+      } catch {
+        // Leave history untouched if rollback also fails.
+      }
+      return false;
+    }
+    this.history.pushExecuted({
+      label,
+      execute: () => {
+        this.replaceProjectStatePreservingHistory(cloneSnap(afterSnapshot));
+      },
+      undo: () => {
+        this.replaceProjectStatePreservingHistory(cloneSnap(beforeSnapshot));
+      },
+    });
+    this.emitSnapshot();
+    return true;
+  }
+
   hydrateProject(project: GuratProject): void {
+    this.hydrateProjectInternal(project, false);
+  }
+
+  private hydrateProjectInternal(project: GuratProject, preserveHistory: boolean): void {
     this.isHydratingProject = true;
     try {
       this.audio?.stopPlayback();
@@ -8713,9 +8888,13 @@ export class GuratEngine {
       this.audioMarkers = (project.audioMarkers ?? []).map((m) => ({ ...m }));
       this.rebuildStudioMeshes();
       this.clearSelectedLight();
-      this.tools.clearClipboard();
+      if (!preserveHistory) {
+        this.tools.clearClipboard();
+      }
       this.tools.clearSelection();
-      this.history.clear();
+      if (!preserveHistory) {
+        this.history.clear();
+      }
 
       for (const id of Array.from(this.strokeMeshes.keys())) {
         this.removeStrokeInternal(id);
@@ -8789,7 +8968,9 @@ export class GuratEngine {
       this.applyRadialSymmetryVisual();
       this.updateAxisPlaneOverlay();
       this.updateSelectionOverlay();
-      this.emitSnapshot();
+      if (!preserveHistory) {
+        this.emitSnapshot();
+      }
     } finally {
       this.isHydratingProject = false;
     }
