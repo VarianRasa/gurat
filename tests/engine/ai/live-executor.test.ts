@@ -719,4 +719,208 @@ describe('LiveEngineExecutor', () => {
     const redoRes = await executor.execute('undo_redo', { direction: 'redo', steps: 1 });
     expect(redoRes.ok).toBe(true);
   });
+
+  it('preserves unused project customBrushes across subsequent composite mutations and undo/redo', async () => {
+    const h = createLiveEngineHarness();
+    const executor = new LiveEngineExecutor(h.engine);
+
+    const created = await executor.execute('create_custom_brush', {
+      id: 'ai-unused-ribbon',
+      name: 'Unused Ribbon',
+      category: 'ink',
+      builder: 'tube',
+    });
+    expect(created.ok).toBe(true);
+
+    const fillRes = await executor.execute('create_fill_regions', {
+      fills: [
+        {
+          contour: [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 1],
+          ],
+          color: '#10b981',
+        },
+      ],
+    });
+    expect(fillRes.ok).toBe(true);
+
+    const drawRes = await executor.execute('draw_strokes', {
+      strokes: [
+        {
+          points: [
+            [0, 0, 0],
+            [1, 0, 0],
+          ],
+        },
+      ],
+    });
+    expect(drawRes.ok).toBe(true);
+
+    const listAfter = await executor.execute('list_brushes', { query: 'unused ribbon' });
+    expect(listAfter.ok).toBe(true);
+    const brushesAfter = listAfter.data?.brushes as Array<{ id: string }>;
+    expect(brushesAfter.some((b) => b.id === 'ai-unused-ribbon')).toBe(true);
+    expect(
+      h.engine.serializeProject().customBrushes?.some((b) => b.id === 'ai-unused-ribbon'),
+    ).toBe(true);
+
+    // Undo draw_strokes: unused brush still exists.
+    h.engine.undo();
+    expect(brushRegistry.getProjectBrushes().some((b) => b.id === 'ai-unused-ribbon')).toBe(true);
+
+    // Undo create_fill_regions: unused brush still exists.
+    h.engine.undo();
+    expect(brushRegistry.getProjectBrushes().some((b) => b.id === 'ai-unused-ribbon')).toBe(true);
+
+    // Undo create_custom_brush: unused brush is removed.
+    h.engine.undo();
+    expect(brushRegistry.getProjectBrushes().some((b) => b.id === 'ai-unused-ribbon')).toBe(false);
+
+    // Redo create_custom_brush: unused brush is restored.
+    h.engine.redo();
+    expect(brushRegistry.getProjectBrushes().some((b) => b.id === 'ai-unused-ribbon')).toBe(true);
+  });
+
+  it('suppresses uncommitted events on mixed render_panel batch rollback and emits once against before on success', async () => {
+    const h = createLiveEngineHarness();
+    const executor = new LiveEngineExecutor(h.engine);
+
+    expect((await executor.execute('manage_comic', { action: 'init' })).ok).toBe(true);
+    expect(
+      (
+        await executor.execute('manage_comic', {
+          action: 'add_panel',
+          pageId: 'page-1',
+          panelId: 'panel-1',
+          frameIndex: 0,
+        })
+      ).ok,
+    ).toBe(true);
+
+    const mutatedSpy = vi.fn();
+    const scenePatchSpy = vi.fn();
+    const strokeUpsertSpy = vi.fn();
+    const strokeDeleteSpy = vi.fn();
+    h.events.on('mutated', mutatedSpy);
+    h.events.on('collabScenePatch', scenePatchSpy);
+    h.events.on('collabStrokeUpsert', strokeUpsertSpy);
+    h.events.on('collabStrokeDelete', strokeDeleteSpy);
+
+    const undoBeforeRollback = h.history.getUndoCount();
+    const rolledBack = await executor.execute('run_studio_batch', {
+      label: 'Mixed Render Rollback',
+      steps: [
+        {
+          tool: 'draw_strokes',
+          args: {
+            strokes: [
+              {
+                points: [
+                  [0, 0, 0],
+                  [1, 1, 0],
+                ],
+                color: '#ef4444',
+              },
+            ],
+          },
+        },
+        {
+          tool: 'manage_comic',
+          args: {
+            action: 'render_panel',
+            pageId: 'page-1',
+            panelId: 'panel-1',
+          },
+        },
+        {
+          tool: 'manage_3d_guides',
+          args: {
+            action: 'revolve',
+            strokeIds: ['missing-stroke'],
+          },
+        },
+      ],
+    });
+    expect(rolledBack.ok).toBe(false);
+    expect(h.strokes.size).toBe(0);
+    expect(h.history.getUndoCount()).toBe(undoBeforeRollback);
+    expect(mutatedSpy).not.toHaveBeenCalled();
+    expect(scenePatchSpy).not.toHaveBeenCalled();
+    expect(strokeUpsertSpy).not.toHaveBeenCalled();
+    expect(strokeDeleteSpy).not.toHaveBeenCalled();
+
+    const succeeded = await executor.execute('run_studio_batch', {
+      label: 'Mixed Render Success',
+      steps: [
+        {
+          tool: 'draw_strokes',
+          args: {
+            strokes: [
+              {
+                points: [
+                  [0, 0, 0],
+                  [1, 1, 0],
+                ],
+                color: '#22c55e',
+              },
+            ],
+          },
+        },
+        {
+          tool: 'manage_comic',
+          args: {
+            action: 'render_panel',
+            pageId: 'page-1',
+            panelId: 'panel-1',
+          },
+        },
+      ],
+    });
+    expect(succeeded.ok).toBe(true);
+    expect(h.strokes.size).toBe(1);
+    expect(h.history.getUndoCount()).toBe(undoBeforeRollback + 1);
+    expect(mutatedSpy).toHaveBeenCalledTimes(1);
+    expect(scenePatchSpy).toHaveBeenCalledTimes(1);
+    expect(strokeUpsertSpy).toHaveBeenCalledTimes(1);
+    expect(strokeDeleteSpy).not.toHaveBeenCalled();
+  });
+
+  it('merges live tool defaults across partial configure_tool steps in pure-headless run_studio_batch', async () => {
+    const h = createLiveEngineHarness();
+    const executor = new LiveEngineExecutor(h.engine);
+
+    const cfg = await executor.execute('configure_tool', { color: '#ff0000' });
+    expect(cfg.ok).toBe(true);
+
+    const batch = await executor.execute('run_studio_batch', {
+      label: 'Partial Configure Batch',
+      steps: [
+        {
+          tool: 'configure_tool',
+          args: { size: 0.2 },
+        },
+        {
+          tool: 'draw_strokes',
+          args: {
+            strokes: [
+              {
+                points: [
+                  [0, 0, 0],
+                  [1, 0, 0],
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(batch.ok).toBe(true);
+    expect(h.strokes.size).toBe(1);
+    const createdStroke = Array.from(h.strokes.values())[0];
+    expect(createdStroke.material.color).toBe('#ff0000');
+    expect(createdStroke.size).toBeCloseTo(0.2, 5);
+  });
 });

@@ -192,6 +192,22 @@ function findComicPanel(
   return null;
 }
 
+function mergeToolDefaults(target: ToolDefaults, stepArgs: Record<string, unknown>): void {
+  if (typeof stepArgs.brushId === 'string') target.brushId = stepArgs.brushId;
+  if (typeof stepArgs.dimensionMode === 'string') {
+    target.dimensionMode = stepArgs.dimensionMode as BrushDimensionMode;
+  }
+  if (typeof stepArgs.size === 'number') target.size = stepArgs.size;
+  if (typeof stepArgs.color === 'string') target.color = stepArgs.color;
+  if (typeof stepArgs.opacity === 'number') target.opacity = stepArgs.opacity;
+  if (typeof stepArgs.materialMode === 'string') {
+    target.materialMode = stepArgs.materialMode as MaterialMode;
+  }
+  if (typeof stepArgs.pattern === 'string') {
+    target.pattern = stepArgs.pattern as PatternType;
+  }
+}
+
 function applyToolDefaults(
   tool: GuratAiToolName,
   args: Record<string, unknown>,
@@ -944,19 +960,19 @@ export class LiveEngineExecutor implements GuratCommandExecutor {
 
     if (!hasLiveStep) {
       const before = cloneProjectData(this.engine.serializeProject());
-      const defaults = this.getCurrentToolDefaults();
-      let seenConfigure = false;
+      const localDefaults = this.getCurrentToolDefaults();
       const enrichedSteps = steps.map((step) => {
-        if (step.tool === 'configure_tool') {
-          seenConfigure = true;
+        if (!step.args || typeof step.args !== 'object') {
           return step;
         }
-        if (seenConfigure || !step.args || typeof step.args !== 'object') {
+        const stepArgs = step.args as Record<string, unknown>;
+        if (step.tool === 'configure_tool') {
+          mergeToolDefaults(localDefaults, stepArgs);
           return step;
         }
         return {
           ...step,
-          args: applyToolDefaults(step.tool, step.args as Record<string, unknown>, defaults),
+          args: applyToolDefaults(step.tool, stepArgs, localDefaults),
         };
       });
       const out = await executeHeadlessTool(
@@ -991,7 +1007,7 @@ export class LiveEngineExecutor implements GuratCommandExecutor {
 
     const rollbackIfNeeded = () => {
       if (appliedDraftToEngine) {
-        this.engine.replaceProjectStatePreservingHistory(before);
+        this.engine.replaceProjectStatePreservingHistory(before, { silent: true });
         appliedDraftToEngine = false;
       }
     };
@@ -1019,19 +1035,7 @@ export class LiveEngineExecutor implements GuratCommandExecutor {
       const stepArgs = stepCheck.value;
 
       if (step.tool === 'configure_tool') {
-        if (typeof stepArgs.brushId === 'string') localDefaults.brushId = stepArgs.brushId;
-        if (typeof stepArgs.dimensionMode === 'string') {
-          localDefaults.dimensionMode = stepArgs.dimensionMode as BrushDimensionMode;
-        }
-        if (typeof stepArgs.size === 'number') localDefaults.size = stepArgs.size;
-        if (typeof stepArgs.color === 'string') localDefaults.color = stepArgs.color;
-        if (typeof stepArgs.opacity === 'number') localDefaults.opacity = stepArgs.opacity;
-        if (typeof stepArgs.materialMode === 'string') {
-          localDefaults.materialMode = stepArgs.materialMode as MaterialMode;
-        }
-        if (typeof stepArgs.pattern === 'string') {
-          localDefaults.pattern = stepArgs.pattern as PatternType;
-        }
+        mergeToolDefaults(localDefaults, stepArgs);
         const out = await executeHeadlessTool(draft, step.tool, stepArgs, { mode: 'live' });
         if (!out.result.ok) {
           rollbackIfNeeded();
@@ -1089,7 +1093,7 @@ export class LiveEngineExecutor implements GuratCommandExecutor {
             `Batch rolled back at step ${i} (manage_comic): Comic panel not found.`,
           );
         }
-        this.engine.replaceProjectStatePreservingHistory(draft);
+        this.engine.replaceProjectStatePreservingHistory(draft, { silent: true });
         appliedDraftToEngine = true;
         const restorePanel: ComicPanel = {
           ...found.panel,
@@ -1154,9 +1158,9 @@ export class LiveEngineExecutor implements GuratCommandExecutor {
     }
 
     if (anyChanged) {
+      rollbackIfNeeded();
       const committed = this.engine.commitCompositeSnapshot(label, before, draft);
       if (!committed) {
-        rollbackIfNeeded();
         return failResult('run_studio_batch', 'READ_ONLY_VIEWER', 'Unable to commit batch update.');
       }
     } else {

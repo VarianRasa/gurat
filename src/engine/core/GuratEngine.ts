@@ -8636,6 +8636,12 @@ export class GuratEngine {
       if (stripLocked && resolved.lockedSource === true) continue;
       customBrushes.push({ ...resolved, isBuiltIn: false });
     }
+    for (const brush of brushRegistry.getProjectBrushes()) {
+      if (!brush.id || seenBrushIds.has(brush.id) || brushRegistry.hasBuiltIn(brush.id)) continue;
+      seenBrushIds.add(brush.id);
+      if (stripLocked && brush.lockedSource === true) continue;
+      customBrushes.push({ ...brush, isBuiltIn: false });
+    }
 
     const project: GuratProject = {
       schemaVersion: this.comic ? 5 : 3,
@@ -8727,10 +8733,14 @@ export class GuratEngine {
     return project;
   }
 
-  replaceProjectStatePreservingHistory(project: GuratProject): void {
+  replaceProjectStatePreservingHistory(
+    project: GuratProject,
+    opts?: { silent?: boolean },
+  ): void {
     if (this.disposed) return;
+    const silent = opts?.silent === true;
     const preservedViewerMode = Boolean(this.readOnlyViewerMode);
-    const shouldSyncCollab = !this.isApplyingRemoteOp && !this.isHydratingProject;
+    const shouldSyncCollab = !silent && !this.isApplyingRemoteOp && !this.isHydratingProject;
     const prevStrokes = shouldSyncCollab ? new Map(this.strokes) : null;
     const prevFills = shouldSyncCollab ? new Map(this.fills) : null;
     try {
@@ -8738,6 +8748,7 @@ export class GuratEngine {
     } finally {
       this.readOnlyViewerMode = preservedViewerMode;
     }
+    if (silent) return;
     this.emitSnapshot();
     this.events.emit('mutated', undefined);
     if (shouldSyncCollab && prevStrokes && prevFills) {
