@@ -1,20 +1,24 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
   Check,
   Copy,
   FileText,
   Globe,
   GripHorizontal,
+  History,
   Image as ImageIcon,
   ImagePlus,
   Loader2,
   Maximize2,
+  MessageSquarePlus,
   Minimize2,
   PenTool,
   Plug,
   RefreshCw,
   RotateCcw,
+  Search,
   Send,
   ShieldCheck,
   Square,
@@ -51,6 +55,17 @@ import {
   runOfflineArtRecipe,
   type OfflineArtRecipeId,
 } from '../../services/offlineArtHelper';
+import {
+  createAiSessionId,
+  deleteAiChatSession,
+  deriveAiSessionTitle,
+  formatAiSessionTimestamp,
+  loadActiveAiSessionId,
+  loadAiChatSessions,
+  saveActiveAiSessionId,
+  upsertAiChatSession,
+  type AiChatSession,
+} from '../../services/aiChatHistory';
 import { readStoredOpenRouterKey } from '../../services/openRouterOAuth';
 import { useGuratStore } from '../store/useGuratStore';
 
@@ -396,7 +411,25 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
 
   const isLeftHanded = handedness === 'left';
 
-  const [messages, setMessages] = useState<DrawerMessage[]>([]);
+  const [sessions, setSessions] = useState<AiChatSession[]>(() => loadAiChatSessions());
+  const sessionsRef = useRef<AiChatSession[]>(sessions);
+  sessionsRef.current = sessions;
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => {
+    const savedSessions = loadAiChatSessions();
+    const storedActive = loadActiveAiSessionId();
+    if (storedActive && savedSessions.some((s) => s.id === storedActive)) {
+      return storedActive;
+    }
+    return createAiSessionId();
+  });
+  const [messages, setMessages] = useState<DrawerMessage[]>(() => {
+    const savedSessions = loadAiChatSessions();
+    const storedActive = loadActiveAiSessionId();
+    const matched = storedActive ? savedSessions.find((s) => s.id === storedActive) : undefined;
+    return matched ? (matched.messages as DrawerMessage[]) : [];
+  });
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState('');
   const [undoneMessageIds, setUndoneMessageIds] = useState<ReadonlySet<string>>(() => new Set());
   const [draft, setDraft] = useState('');
   const [includeViewport, setIncludeViewport] = useState(false);
@@ -651,6 +684,78 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView?.({ block: 'end' });
   }, [messages.length, streamingText, activeSteps.length]);
+
+  // Auto-persist active conversation into local chat session history
+  useEffect(() => {
+    if (messages.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const prev = sessionsRef.current;
+    const existing = prev.find((s) => s.id === activeSessionId);
+    const nextSession: AiChatSession = {
+      id: activeSessionId,
+      title:
+        existing?.title && existing.title !== t('ai.drawer.historyUntitled')
+          ? existing.title
+          : deriveAiSessionTitle(messages, t('ai.drawer.historyUntitled')),
+      createdAt: existing?.createdAt ?? nowIso,
+      updatedAt: nowIso,
+      providerId: aiProviderId,
+      modelId: capabilities.activeModel.id,
+      messages,
+    };
+    const nextSessions = upsertAiChatSession(prev, nextSession);
+    sessionsRef.current = nextSessions;
+    setSessions(nextSessions);
+    saveActiveAiSessionId(activeSessionId);
+  }, [messages, activeSessionId, aiProviderId, capabilities.activeModel.id, t]);
+
+  const handleStartNewSession = () => {
+    if (isRunning) return;
+    const nextId = createAiSessionId();
+    setActiveSessionId(nextId);
+    setMessages([]);
+    setUndoneMessageIds(new Set());
+    setDraft('');
+    setAttachedFiles([]);
+    setReferenceError(null);
+    setHistoryOpen(false);
+    saveActiveAiSessionId(null);
+  };
+
+  const handleSelectSession = (session: AiChatSession) => {
+    if (isRunning) return;
+    setActiveSessionId(session.id);
+    setMessages(session.messages as DrawerMessage[]);
+    setUndoneMessageIds(new Set());
+    setDraft('');
+    setAttachedFiles([]);
+    setReferenceError(null);
+    setHistoryOpen(false);
+    setAiProviderId(session.providerId);
+    saveActiveAiSessionId(session.id);
+  };
+
+  const handleDeleteSession = (sessionId: string) => {
+    if (isRunning) return;
+    setSessions((prev) => deleteAiChatSession(prev, sessionId));
+    if (sessionId === activeSessionId) {
+      const nextId = createAiSessionId();
+      setActiveSessionId(nextId);
+      setMessages([]);
+      setUndoneMessageIds(new Set());
+      saveActiveAiSessionId(null);
+    }
+  };
+
+  const filteredSessions = useMemo(() => {
+    const q = historyQuery.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        s.messages.some((m) => m.text.toLowerCase().includes(q)),
+    );
+  }, [sessions, historyQuery]);
 
   const handlePanelDragStart = (e: React.PointerEvent<HTMLElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -1148,10 +1253,46 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
 
             <button
               type="button"
+              disabled={isRunning}
+              onClick={() => setHistoryOpen((prev) => !prev)}
+              aria-label={t('ai.drawer.history')}
+              aria-expanded={historyOpen}
+              title={t('ai.drawer.history')}
+              className={`studio-btn relative min-h-11 min-w-11 sm:min-h-10 sm:min-w-10 ${
+                historyOpen ? 'bg-[var(--studio-active-bg)] text-[var(--studio-active-fg)]' : ''
+              }`}
+            >
+              <History className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+              {sessions.length > 0 ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1 top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-[var(--studio-accent)] px-1 text-[9px] font-semibold leading-none text-white"
+                >
+                  {sessions.length > 9 ? '9+' : sessions.length}
+                </span>
+              ) : null}
+            </button>
+
+            <button
+              type="button"
+              disabled={isRunning || (messages.length === 0 && !historyOpen)}
+              onClick={handleStartNewSession}
+              aria-label={t('ai.drawer.newChat')}
+              title={t('ai.drawer.newChat')}
+              className="studio-btn min-h-11 min-w-11 sm:min-h-10 sm:min-w-10"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+
+            <button
+              type="button"
               disabled={messages.length === 0 || isRunning}
               onClick={() => {
+                setSessions((prev) => deleteAiChatSession(prev, activeSessionId));
+                setActiveSessionId(createAiSessionId());
                 setMessages([]);
                 setUndoneMessageIds(new Set());
+                saveActiveAiSessionId(null);
               }}
               aria-label={t('ai.drawer.clear')}
               title={t('ai.drawer.clear')}
@@ -1302,12 +1443,128 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
         ) : null}
       </div>
 
-      {/* Body / Message Log */}
-      <div
-        role="log"
-        aria-live="polite"
-        className="studio-scrollbar flex flex-1 flex-col gap-3 overflow-y-auto px-3 py-3"
-      >
+      {/* Body / Session History OR Message Log */}
+      {historyOpen ? (
+        <div
+          role="region"
+          aria-label={t('ai.drawer.history')}
+          className="studio-scrollbar flex flex-1 flex-col gap-2.5 overflow-y-auto px-3 py-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(false)}
+              className="studio-chip min-h-11 gap-1.5 px-2.5 text-[11.5px] sm:min-h-9"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+              <span>{t('ai.drawer.historyBack')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleStartNewSession}
+              className="studio-chip min-h-11 gap-1.5 bg-[var(--studio-active-bg)] px-2.5 text-[11.5px] text-[var(--studio-active-fg)] sm:min-h-9"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+              <span>{t('ai.drawer.newChat')}</span>
+            </button>
+          </div>
+
+          <p className="px-0.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--studio-fg-muted)]">
+            {t('ai.drawer.historyTitle', { count: sessions.length })}
+          </p>
+
+          {sessions.length >= 3 ? (
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--studio-fg-muted)]"
+                strokeWidth={1.8}
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={historyQuery}
+                onChange={(e) => setHistoryQuery(e.target.value)}
+                placeholder={t('ai.drawer.historySearchPlaceholder')}
+                aria-label={t('ai.drawer.historySearchPlaceholder')}
+                className="min-h-11 w-full rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] pl-8 pr-3 text-[12px] text-[var(--studio-fg)] placeholder:text-[var(--studio-fg-muted)] sm:min-h-9"
+              />
+            </div>
+          ) : null}
+
+          {sessions.length === 0 ? (
+            <div className="rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3 text-[12px] leading-relaxed text-[var(--studio-fg-muted)]">
+              {t('ai.drawer.historyEmpty')}
+            </div>
+          ) : filteredSessions.length === 0 ? (
+            <div className="rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3 text-[12px] leading-relaxed text-[var(--studio-fg-muted)]">
+              {t('ai.drawer.historyNoMatch', { query: historyQuery.trim() })}
+            </div>
+          ) : (
+            <ul className="flex flex-col gap-1.5">
+              {filteredSessions.map((session) => {
+                const isActive = session.id === activeSessionId && messages.length > 0;
+                const providerLabel = t(
+                  `ai.drawer.provider.${session.providerId}` as TranslationKey,
+                );
+                const timeLabel = formatAiSessionTimestamp(session.updatedAt, locale);
+                return (
+                  <li
+                    key={session.id}
+                    className={`flex items-stretch gap-1 rounded-2xl border transition-colors ${
+                      isActive
+                        ? 'border-[var(--studio-accent)] bg-[var(--studio-hover)]'
+                        : 'border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] hover:bg-[var(--studio-hover)]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSession(session)}
+                      className="flex min-h-11 min-w-0 flex-1 flex-col items-start gap-1 px-3 py-2 text-left"
+                    >
+                      <div className="flex w-full items-center justify-between gap-1.5">
+                        <span className="line-clamp-1 text-[12.5px] font-semibold text-[var(--studio-fg)]">
+                          {session.title}
+                        </span>
+                        {isActive ? (
+                          <span className="shrink-0 rounded-full bg-[var(--studio-active-bg)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--studio-active-fg)]">
+                            {t('ai.drawer.historyActive')}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-[var(--studio-fg-muted)]">
+                        <span>{t('ai.drawer.historyMessagesCount', { count: session.messages.length })}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate">{providerLabel}</span>
+                        {timeLabel ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{timeLabel}</span>
+                          </>
+                        ) : null}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSession(session.id)}
+                      aria-label={t('ai.drawer.historyDeleteSession', { title: session.title })}
+                      title={t('ai.drawer.historyDeleteSession', { title: session.title })}
+                      className="studio-btn my-auto mr-1 min-h-11 min-w-11 shrink-0 text-[var(--studio-fg-muted)] hover:text-[var(--studio-danger)] sm:min-h-9 sm:min-w-9"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      ) : (
+        <div
+          role="log"
+          aria-live="polite"
+          className="studio-scrollbar flex flex-1 flex-col gap-3 overflow-y-auto px-3 py-3"
+        >
         {messages.length === 0 && !isRunning ? (
           <div className="flex flex-col gap-3">
             <div className="rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3">
@@ -1692,8 +1949,10 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
 
         <div ref={scrollEndRef} />
       </div>
+      )}
 
       {/* Composer */}
+      {!historyOpen ? (
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -1959,6 +2218,7 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
           </p>
         ) : null}
       </form>
+      ) : null}
     </aside>
   );
 }

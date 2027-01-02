@@ -96,6 +96,17 @@ export const EN_MESSAGES = {
   'ai.drawer.openRouterConnectedToast': 'OpenRouter connected.',
   'ai.drawer.openRouterNotConfigured': 'Connect OpenRouter in AI & MCP settings before sending a message.',
   'ai.drawer.stepsUndoHint': '{{count}} scene change(s)',
+  'ai.drawer.history': 'Chat history',
+  'ai.drawer.historyTitle': 'Chat history ({{count}})',
+  'ai.drawer.historyBack': 'Back to chat',
+  'ai.drawer.historyEmpty': 'No saved sessions yet. Send a prompt to start a conversation that you can reopen anytime.',
+  'ai.drawer.historySearchPlaceholder': 'Search past sessions...',
+  'ai.drawer.historyNoMatch': 'No sessions match "{{query}}".',
+  'ai.drawer.historyActive': 'Active',
+  'ai.drawer.historyMessagesCount': '{{count}} msg(s)',
+  'ai.drawer.historyUntitled': 'Untitled session',
+  'ai.drawer.historyDeleteSession': 'Delete session "{{title}}"',
+  'ai.drawer.newChat': 'New chat',
 
   // Free quota
   'ai.quota.remaining': '{{remaining}} of {{limit}} free prompts left today',

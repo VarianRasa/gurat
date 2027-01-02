@@ -98,6 +98,17 @@ export const ID_MESSAGES: Record<keyof typeof EN_MESSAGES, string> = {
   'ai.drawer.openRouterConnectedToast': 'OpenRouter terhubung.',
   'ai.drawer.openRouterNotConfigured': 'Hubungkan OpenRouter di pengaturan AI & MCP sebelum mengirim pesan.',
   'ai.drawer.stepsUndoHint': '{{count}} perubahan adegan',
+  'ai.drawer.history': 'Riwayat sesi',
+  'ai.drawer.historyTitle': 'Riwayat sesi ({{count}})',
+  'ai.drawer.historyBack': 'Kembali ke chat',
+  'ai.drawer.historyEmpty': 'Belum ada sesi tersimpan. Kirim prompt untuk memulai percakapan yang bisa dibuka dan dilanjutkan kapan saja.',
+  'ai.drawer.historySearchPlaceholder': 'Cari sesi sebelumnya...',
+  'ai.drawer.historyNoMatch': 'Tidak ada sesi yang cocok dengan "{{query}}".',
+  'ai.drawer.historyActive': 'Aktif',
+  'ai.drawer.historyMessagesCount': '{{count}} pesan',
+  'ai.drawer.historyUntitled': 'Sesi tanpa judul',
+  'ai.drawer.historyDeleteSession': 'Hapus sesi "{{title}}"',
+  'ai.drawer.newChat': 'Chat baru',
 
   // Free quota
   'ai.quota.remaining': '{{remaining}} dari {{limit}} kuota gratis tersisa hari ini',

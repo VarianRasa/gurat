@@ -1033,4 +1033,119 @@ describe('Task 6: Gurat AI Studio Drawer, TopBar Entry & AI/MCP Settings Tab', (
     });
     expect(executor.execute).toHaveBeenCalledWith('add_house', expect.objectContaining({ roofStyle: 'gable' }));
   });
+
+  it('persists AI chat history sessions, lists them, starts a new chat, reopens a previous session, and continues the conversation with prior context', async () => {
+    const { engine } = createMockEngine({ canUndo: true });
+    detach = useGuratStore.getState().attachEngine(engine);
+    const executor = createMockExecutor();
+    const sentHistories: Array<Array<{ role: string; content: unknown }>> = [];
+    let callNum = 0;
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/ai/status') {
+        return new Response(
+          JSON.stringify({
+            freeTierAvailable: true,
+            model: '@cf/meta/llama-4-scout-17b-16e-instruct',
+            supportsVision: true,
+            remainingToday: 10,
+            dailyLimit: 10,
+            resetAt: '2027-01-03T00:00:00.000Z',
+            globalRemainingToday: 200,
+            globalDailyLimit: 200,
+            fallbackConfigured: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/ai/chat') {
+        callNum++;
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          messages?: Array<{ role: string; content: unknown }>;
+        };
+        sentHistories.push(body.messages ?? []);
+        // Odd calls execute a tool, even calls return final text
+        if (callNum % 2 === 1) {
+          return new Response(
+            JSON.stringify({
+              text: '',
+              toolCalls: [{ id: `tc-hist-${callNum}`, name: 'add_tree', arguments: { style: 'pine' } }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ text: `Reply #${callNum / 2} completed.`, toolCalls: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    act(() => {
+      useGuratStore.setState({ aiDrawerOpen: true, aiProviderId: 'gurat-free' });
+    });
+
+    const { unmount } = render(<AiStudioDrawer executor={executor} />);
+
+    // Session 1: send prompt
+    const input = screen.getByLabelText(/prompt/i);
+    fireEvent.change(input, { target: { value: 'Build a pine forest cabin' } });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/reply #1 completed\./i)).toBeTruthy();
+    });
+
+    // Start a New Chat -> Session 1 stays saved in history
+    fireEvent.click(screen.getByRole('button', { name: /new chat/i }));
+    expect(screen.queryByText(/reply #1 completed\./i)).toBeNull();
+
+    // Session 2: send a different prompt
+    const input2 = screen.getByLabelText(/prompt/i);
+    fireEvent.change(input2, { target: { value: 'Design a cozy isometric studio' } });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/reply #2 completed\./i)).toBeTruthy();
+    });
+
+    // Unmount and remount drawer (simulating close/reopen or page reload) -> active session restored
+    unmount();
+    render(<AiStudioDrawer executor={executor} />);
+    expect(screen.getByText(/design a cozy isometric studio/i)).toBeTruthy();
+    expect(screen.getByText(/reply #2 completed\./i)).toBeTruthy();
+
+    // Open Chat History list -> both sessions appear
+    fireEvent.click(screen.getByRole('button', { name: /^chat history$/i }));
+    expect(screen.getByText(/chat history \(2\)/i)).toBeTruthy();
+    expect(screen.getByText(/build a pine forest cabin/i)).toBeTruthy();
+    expect(screen.getByText(/design a cozy isometric studio/i)).toBeTruthy();
+
+    // Reopen Session 1 ("Build a pine forest cabin")
+    fireEvent.click(screen.getByRole('button', { name: /^build a pine forest cabin/i }));
+    expect(screen.getByText(/reply #1 completed\./i)).toBeTruthy();
+    expect(screen.queryByText(/reply #2 completed\./i)).toBeNull();
+
+    // Continue conversation in reopened Session 1 -> previous messages sent as history context!
+    const input3 = screen.getByLabelText(/prompt/i);
+    fireEvent.change(input3, { target: { value: 'Now add snow on the roof' } });
+    fireEvent.click(screen.getByRole('button', { name: /^send$/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/reply #3 completed\./i)).toBeTruthy();
+    });
+
+    const continuedRequestMessages = sentHistories[4] ?? [];
+    const serializedContext = JSON.stringify(continuedRequestMessages);
+    expect(serializedContext).toContain('Build a pine forest cabin');
+    expect(serializedContext).toContain('Reply #1 completed.');
+    expect(serializedContext).toContain('Now add snow on the roof');
+
+    // Delete Session 2 from history list -> only 1 session remains
+    fireEvent.click(screen.getByRole('button', { name: /^chat history$/i }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /delete session "design a cozy isometric studio"/i }),
+    );
+    expect(screen.getByText(/chat history \(1\)/i)).toBeTruthy();
+    expect(screen.queryByText(/design a cozy isometric studio/i)).toBeNull();
+  });
 });
