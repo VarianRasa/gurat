@@ -3092,8 +3092,14 @@ export async function importExternalBrushBuffer(
         return await parseProcreateArchive(bytes, fileName, 'procreate-brush', options);
       case '.brushset':
         return await parseProcreateArchive(bytes, fileName, 'procreate-brushset', options);
-      case '.zip':
+      case '.zip': {
+        if (await isKritaBundleZip(bytes)) {
+          return await parseKritaBundle(bytes, fileName, options);
+        }
+        const procreateZip = await parseProcreateArchive(bytes, fileName, null, options);
+        if (procreateZip.ok) return procreateZip;
         return await parseGenericBrushZip(bytes, fileName, options);
+      }
       default: {
         // Magic-byte fallback for extensionless files.
         if (hasSqlite3Header(bytes)) {
@@ -3120,6 +3126,13 @@ export async function importExternalBrushBuffer(
           const kppRes = await parseKritaKpp(bytes, fileName, options);
           if (kppRes.ok) return kppRes;
           return await parsePngBrushTip(bytes, fileName, options);
+        }
+        if (bytes.length >= 8) {
+          const ver = (bytes[0] << 8) | bytes[1];
+          if (ver === 1 || ver === 2 || ver === 6 || ver === 10) {
+            const abrRes = await parsePhotoshopAbr(bytes, fileName);
+            if (abrRes.ok) return abrRes;
+          }
         }
         const trimmedStart = utf8Decoder.decode(bytes.subarray(0, Math.min(bytes.length, 64))).trimStart();
         if (trimmedStart.startsWith('{')) {

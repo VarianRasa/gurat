@@ -563,25 +563,30 @@ export function BrushLibraryPopover({
       setVisibleLimit(PAGE_SIZE);
       setImportError(null);
       setPendingStandaloneImport(null);
+      setQrImportOpen(false);
+    } else if (!isOpen && wasOpenRef.current) {
+      setQrImportOpen(false);
+      setPendingStandaloneImport(null);
     }
     wasOpenRef.current = isOpen;
   }, [openPopover, snapshot.brushId]);
 
   useEffect(() => {
-    if (openPopover !== 'brush' || pendingStandaloneImport !== null) return;
+    if (openPopover !== 'brush' || pendingStandaloneImport !== null || qrImportOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
       if (popoverRef.current?.contains(target)) return;
       const el = target instanceof Element ? target : target.parentElement;
       if (el?.closest('[aria-label="Brush controls"]')) return;
+      if (el?.closest('[data-studio-modal="true"]')) return;
       setOpenPopover('none');
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
     };
-  }, [openPopover, pendingStandaloneImport, setOpenPopover]);
+  }, [openPopover, pendingStandaloneImport, qrImportOpen, setOpenPopover]);
 
   const userBrushes = useMemo<CustomBrushDefinition[]>(() => {
     const regBrushes = brushRegistry.getUserBrushes();
@@ -825,30 +830,32 @@ export function BrushLibraryPopover({
     setVisibleLimit(PAGE_SIZE);
   };
 
-  const processBrushFileImport = async (file: File) => {
+  const processBrushFileImport = async (
+    file: File,
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
     setImportError(null);
     try {
       if (onImportBrushFile) {
         const result = await onImportBrushFile(file);
         if (!result.ok) {
           setImportError(result.error);
-          return;
+          return { ok: false, error: result.error };
         }
         if ('pendingBatch' in result && result.pendingBatch) {
-          return;
+          return { ok: true };
         }
         setSearchQuery('');
         setPackId(null);
         setBuilderFilter('all');
         setViewMode('custom');
         setVisibleLimit(PAGE_SIZE);
-        return;
+        return { ok: true };
       }
 
       const parsed = await importExternalBrushFile(file);
       if (!parsed.ok) {
         setImportError(parsed.error);
-        return;
+        return { ok: false, error: parsed.error };
       }
       if (parsed.format === 'guratbrush' && parsed.candidates.length === 1) {
         const candidate = parsed.candidates[0];
@@ -868,12 +875,15 @@ export function BrushLibraryPopover({
         setViewMode('custom');
         setVisibleLimit(PAGE_SIZE);
         showToast(`Imported custom brush: ${nextBrush.name}`);
-        return;
+        return { ok: true };
       }
 
       setPendingStandaloneImport({ fileName: file.name, result: parsed });
+      return { ok: true };
     } catch (err) {
-      setImportError(err instanceof Error ? err.message : 'Failed to import brush file.');
+      const msg = err instanceof Error ? err.message : 'Failed to import brush file.';
+      setImportError(msg);
+      return { ok: false, error: msg };
     }
   };
 
