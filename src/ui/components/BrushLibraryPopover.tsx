@@ -12,6 +12,7 @@ import {
   PenLine,
   PenTool,
   Plus,
+  QrCode,
   Search,
   Sparkles,
   Star,
@@ -51,6 +52,7 @@ import {
   downloadBrushFile,
   getBrushGeometryTag,
 } from './CustomBrushModal';
+import { BrushQrImportModal } from './BrushQrImportModal';
 import { ExternalBrushImportModal } from './ExternalBrushImportModal';
 
 export type ImportBrushResult =
@@ -532,6 +534,7 @@ export function BrushLibraryPopover({
   const [packExportFormat, setPackExportFormat] =
     useState<ExternalBrushPackExportFormat>('krita-bundle');
   const [importError, setImportError] = useState<string | null>(null);
+  const [qrImportOpen, setQrImportOpen] = useState(false);
   const [pendingStandaloneImport, setPendingStandaloneImport] = useState<{
     fileName: string;
     result: Extract<ExternalImportResult, { ok: true }>;
@@ -822,10 +825,7 @@ export function BrushLibraryPopover({
     setVisibleLimit(PAGE_SIZE);
   };
 
-  const handleImportChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const processBrushFileImport = async (file: File) => {
     setImportError(null);
     try {
       if (onImportBrushFile) {
@@ -875,6 +875,13 @@ export function BrushLibraryPopover({
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Failed to import brush file.');
     }
+  };
+
+  const handleImportChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await processBrushFileImport(file);
   };
 
   const handleConfirmStandaloneImport = (brushes: CustomBrushDefinition[]) => {
@@ -1216,7 +1223,7 @@ export function BrushLibraryPopover({
             ) : null}
           </div>
 
-          <div className="grid shrink-0 grid-cols-[1fr_auto] gap-1.5 sm:flex">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={() => openCustomBrushStudio(null)}
@@ -1228,7 +1235,7 @@ export function BrushLibraryPopover({
             <input
               ref={importInputRef}
               type="file"
-              accept=".guratbrush,.kpp,.bundle,.abr,.sut,.brush,.brushset,.gbr,.myb,.json,.png"
+              accept=".guratbrush,.kpp,.bundle,.abr,.sut,.brush,.brushset,.gbr,.myb,.json,.png,.zip"
               aria-label="Import brush file"
               onChange={(e) => {
                 void handleImportChange(e);
@@ -1238,11 +1245,24 @@ export function BrushLibraryPopover({
             <button
               type="button"
               onClick={() => importInputRef.current?.click()}
-              title="Import .guratbrush, Krita (.kpp/.bundle), Clip Studio (.sut/.abr), Procreate (.brush/.brushset), Photoshop (.abr), GIMP (.gbr), MyPaint (.myb), or PNG tip"
+              title="Import .guratbrush, Krita (.kpp/.bundle), Clip Studio (.sut/.abr), Procreate (.brush/.brushset), Photoshop (.abr), GIMP (.gbr), MyPaint (.myb), PNG tip, or .zip pack"
               className="studio-chip gap-1.5 whitespace-nowrap px-3 text-[11.5px]"
             >
-              <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <Upload className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
               <span>Import</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setImportError(null);
+                setQrImportOpen(true);
+              }}
+              aria-label="Import brush from QR code or link"
+              title="Scan or upload a brush QR code image, or paste a download link"
+              className="studio-chip gap-1.5 whitespace-nowrap px-3 text-[11.5px]"
+            >
+              <QrCode className="h-3.5 w-3.5 shrink-0" strokeWidth={1.85} aria-hidden="true" />
+              <span>QR</span>
             </button>
           </div>
         </div>
@@ -1710,6 +1730,13 @@ export function BrushLibraryPopover({
       truncatedCount={pendingStandaloneImport?.result.truncatedCount ?? 0}
       onClose={() => setPendingStandaloneImport(null)}
       onConfirmImport={handleConfirmStandaloneImport}
+    />
+
+    <BrushQrImportModal
+      open={qrImportOpen}
+      onClose={() => setQrImportOpen(false)}
+      onImportBrushFile={processBrushFileImport}
+      onOpenFilePicker={() => importInputRef.current?.click()}
     />
     </>
   );

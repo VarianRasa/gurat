@@ -2916,6 +2916,128 @@ async function parsePngBrushTip(
   };
 }
 
+const ZIP_INNER_BRUSH_EXTS = new Set([
+  '.bundle',
+  '.kpp',
+  '.brushset',
+  '.brush',
+  '.sut',
+  '.abr',
+  '.gbr',
+  '.myb',
+  '.guratbrush',
+]);
+
+async function parseGenericBrushZip(
+  bytes: Uint8Array,
+  fileName: string,
+  options?: ImportExternalBrushOptions,
+): Promise<ExternalImportResult> {
+  if (!hasZipSignature(bytes)) {
+    return { ok: false, error: 'Invalid ZIP archive: missing ZIP header.' };
+  }
+  if (await isKritaBundleZip(bytes)) {
+    return await parseKritaBundle(bytes, fileName, options);
+  }
+  const listed = listZipEntries(bytes);
+  if (!listed.ok) {
+    return { ok: false, error: `Invalid ZIP archive: ${listed.error}` };
+  }
+  const hasProcreateManifest = listed.entries.some((e) => {
+    const lower = e.name.toLowerCase();
+    return lower.endsWith('brushset.plist') || lower.endsWith('brush.archive');
+  });
+  if (hasProcreateManifest) {
+    return await parseProcreateArchive(bytes, fileName, null, options);
+  }
+
+  const brushEntries = listed.entries.filter((entry) => {
+    if (entry.name.endsWith('/')) return false;
+    const lower = entry.name.toLowerCase();
+    if (lower.includes('__macosx/') || lower.split('/').pop()?.startsWith('._')) {
+      return false;
+    }
+    return ZIP_INNER_BRUSH_EXTS.has(getExtension(entry.name));
+  });
+
+  if (brushEntries.length === 0) {
+    return {
+      ok: false,
+      error:
+        'ZIP archive contains no supported brush files (.bundle, .kpp, .brushset, .brush, .sut, .abr, .gbr, .myb, or .guratbrush).',
+    };
+  }
+
+  const candidates: ImportedBrushCandidate[] = [];
+  const warningSet = new Set<string>();
+  let detectedFormat: ExternalBrushFormat | null = null;
+  let truncatedCount = 0;
+  let totalExtractedBytes = 0;
+
+  for (const entry of brushEntries) {
+    if (candidates.length >= MAX_IMPORT_BATCH) {
+      truncatedCount += 1;
+      continue;
+    }
+    if (entry.uncompressedSize > MAX_IMPORT_FILE_BYTES) {
+      warningSet.add(`Skipped oversized archive entry: ${entry.name}`);
+      continue;
+    }
+    if (totalExtractedBytes + entry.uncompressedSize > MAX_ZIP_TOTAL_BYTES) {
+      warningSet.add('Stopped extracting ZIP entries at the 48 MB safety limit.');
+      break;
+    }
+
+    const extracted = await extractZipEntry(bytes, entry, MAX_IMPORT_FILE_BYTES);
+    if (!extracted) {
+      warningSet.add(`Skipped unreadable entry: ${entry.name}`);
+      continue;
+    }
+    totalExtractedBytes += extracted.byteLength;
+
+    const copy = new ArrayBuffer(extracted.byteLength);
+    new Uint8Array(copy).set(extracted);
+    const leaf = entry.name.split('/').pop() || entry.name;
+    const innerResult = await importExternalBrushBuffer(leaf, copy, options);
+    if (!innerResult.ok) {
+      warningSet.add(`Skipped ${leaf}: ${innerResult.error}`);
+      continue;
+    }
+    if (!detectedFormat) {
+      detectedFormat = innerResult.format;
+    }
+    for (const w of innerResult.warnings) {
+      warningSet.add(w);
+    }
+    truncatedCount += innerResult.truncatedCount;
+    for (const candidate of innerResult.candidates) {
+      if (candidates.length >= MAX_IMPORT_BATCH) {
+        truncatedCount += 1;
+        continue;
+      }
+      candidates.push({
+        ...candidate,
+        tempId: `${candidate.tempId}-z${candidates.length}`,
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
+    return {
+      ok: false,
+      error: 'No valid brushes could be extracted from the ZIP archive.',
+    };
+  }
+
+  return {
+    ok: true,
+    format: detectedFormat ?? 'krita-bundle',
+    candidates,
+    warnings: Array.from(warningSet),
+    truncatedCount,
+  };
+}
+
 export async function importExternalBrushBuffer(
   fileName: string,
   buffer: ArrayBuffer,
@@ -2970,6 +3092,8 @@ export async function importExternalBrushBuffer(
         return await parseProcreateArchive(bytes, fileName, 'procreate-brush', options);
       case '.brushset':
         return await parseProcreateArchive(bytes, fileName, 'procreate-brushset', options);
+      case '.zip':
+        return await parseGenericBrushZip(bytes, fileName, options);
       default: {
         // Magic-byte fallback for extensionless files.
         if (hasSqlite3Header(bytes)) {
@@ -2979,7 +3103,9 @@ export async function importExternalBrushBuffer(
           if (await isKritaBundleZip(bytes)) {
             return await parseKritaBundle(bytes, fileName, options);
           }
-          return await parseProcreateArchive(bytes, fileName, null, options);
+          const procreateRes = await parseProcreateArchive(bytes, fileName, null, options);
+          if (procreateRes.ok) return procreateRes;
+          return await parseGenericBrushZip(bytes, fileName, options);
         }
         if (
           bytes.length >= 24 &&
