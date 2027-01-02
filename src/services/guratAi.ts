@@ -125,6 +125,7 @@ export interface GuratAiTurnOptions {
   byokApiKey?: string;
   openRouterApiKey?: string;
   openRouterModel?: string;
+  openRouterSupportsVision?: boolean;
   ollamaConfig?: LocalOllamaConfig;
   fetchImpl?: typeof fetch;
 }
@@ -503,6 +504,13 @@ function formatMessagesForOpenAi(
   includeImages: boolean,
 ): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
+  const deferredToolImages: Record<string, unknown>[] = [];
+  const flushDeferredToolImages = () => {
+    if (deferredToolImages.length === 0) return;
+    out.push(...deferredToolImages);
+    deferredToolImages.length = 0;
+  };
+
   for (const msg of messages) {
     if (msg.role === 'tool') {
       out.push({
@@ -512,7 +520,7 @@ function formatMessagesForOpenAi(
         content: msg.content,
       });
       if (includeImages && msg.images && msg.images.length > 0) {
-        out.push({
+        deferredToolImages.push({
           role: 'user',
           content: [
             { type: 'text', text: `Viewport image from ${msg.name ?? 'tool'}:` },
@@ -525,6 +533,8 @@ function formatMessagesForOpenAi(
       }
       continue;
     }
+
+    flushDeferredToolImages();
 
     if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
       out.push({
@@ -561,6 +571,8 @@ function formatMessagesForOpenAi(
       content: msg.content,
     });
   }
+
+  flushDeferredToolImages();
   return out;
 }
 
@@ -1204,13 +1216,14 @@ function resolveAdapter(opts: GuratAiTurnOptions): AiProviderAdapter | null {
       return createGuratFreeAdapter(fetchImpl);
     case 'openrouter-oauth': {
       const key = opts.openRouterApiKey ?? readStoredOpenRouterKey() ?? '';
+      const model = opts.openRouterModel || DEFAULT_OPENROUTER_MODEL;
       return createByokAdapter(
         'openrouter-oauth',
         {
           vendor: 'openrouter',
-          model: opts.openRouterModel || DEFAULT_OPENROUTER_MODEL,
+          model,
           rememberKeyLocally: false,
-          supportsVision: true,
+          supportsVision: inferSupportsVision(model, opts.openRouterSupportsVision, false),
         },
         key,
         fetchImpl,

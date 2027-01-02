@@ -219,6 +219,34 @@ describe('Offline Art Helper', () => {
 
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it('generates unique IDs when the same offline recipe is run twice on one executor', async () => {
+    for (const recipe of OFFLINE_ART_RECIPES) {
+      const exec = createHeadlessExecutor(createDefaultProject(`${recipe.id} repeat`));
+      const first = await runOfflineArtRecipe(exec, recipe.id);
+      const second = await runOfflineArtRecipe(exec, recipe.id);
+      expect(first.ok, `first run of ${recipe.id} failed`).toBe(true);
+      expect(second.ok, `second run of ${recipe.id} failed`).toBe(true);
+
+      const project = exec.getProject();
+      const assertUnique = (label: string, ids: string[]) => {
+        expect(new Set(ids).size, `duplicate ${label} IDs in ${recipe.id}`).toBe(ids.length);
+      };
+
+      assertUnique('group', project.groups.map((g) => g.id));
+      assertUnique('canvas', project.canvases.map((c) => c.id));
+      assertUnique(
+        'layer',
+        project.canvases.flatMap((c) => c.layers.map((l) => l.id)),
+      );
+      assertUnique('guide', project.guides.map((g) => g.id));
+      assertUnique('light', project.lights.map((l) => l.id));
+      assertUnique(
+        'assetInstance',
+        (project.assetInstances ?? []).map((a) => a.id),
+      );
+    }
+  });
 });
 
 describe('runGuratAiTurn agentic loop & provider behavior', () => {
@@ -550,6 +578,120 @@ describe('runGuratAiTurn agentic loop & provider behavior', () => {
       '/api/ai/proxy',
       expect.objectContaining({ method: 'POST' }),
     );
+  });
+
+  it('keeps parallel tool messages contiguous and flushes deferred tool images afterward', async () => {
+    const mockExec: GuratCommandExecutor = {
+      mode: 'live',
+      async execute(tool: GuratAiToolName): Promise<ToolCallResult> {
+        if (tool === 'capture_viewport') {
+          return {
+            ok: true,
+            tool,
+            summary: 'captured',
+            images: [{ mimeType: 'image/png', base64: 'cGFyYWxsZWwtaW1n', width: 256, height: 256 }],
+          };
+        }
+        return { ok: true, tool, summary: `${tool} ok` };
+      },
+    };
+
+    const requestBodies: Array<{ messages: Array<Record<string, unknown>> }> = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+        messages: Array<Record<string, unknown>>;
+      };
+      requestBodies.push(parsed);
+      if (requestBodies.length === 1) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: '',
+                  tool_calls: [
+                    { id: 'tc-1', type: 'function', function: { name: 'capture_viewport', arguments: '{}' } },
+                    { id: 'tc-2', type: 'function', function: { name: 'draw_strokes', arguments: '{"strokes":[]}' } },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'Done.' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const result = await runGuratAiTurn({
+      providerId: 'byok',
+      byokConfig: {
+        vendor: 'openai',
+        model: 'gpt-4o-mini',
+        rememberKeyLocally: false,
+        supportsVision: true,
+      },
+      byokApiKey: 'sk-test-parallel',
+      userMessage: 'Capture and draw',
+      locale: 'en',
+      executor: mockExec,
+      fetchImpl: fetchMock,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(requestBodies).toHaveLength(2);
+    const tailRoles = requestBodies[1].messages.slice(-4).map((m) => m.role);
+    expect(tailRoles).toEqual(['assistant', 'tool', 'tool', 'user']);
+    const deferredUser = requestBodies[1].messages[requestBodies[1].messages.length - 1];
+    expect(Array.isArray(deferredUser.content)).toBe(true);
+    expect(JSON.stringify(deferredUser.content)).toContain('cGFyYWxsZWwtaW1n');
+  });
+
+  it('infers vision support for openrouter-oauth instead of hardcoding true', async () => {
+    const calledTools: string[] = [];
+    const mockExec: GuratCommandExecutor = {
+      mode: 'live',
+      async execute(tool: GuratAiToolName): Promise<ToolCallResult> {
+        calledTools.push(tool);
+        if (tool === 'capture_viewport') {
+          return {
+            ok: true,
+            tool,
+            summary: 'captured',
+            images: [{ mimeType: 'image/png', base64: 'c2hvdWxkLW5vdC1zZW5k' }],
+          };
+        }
+        return { ok: true, tool, summary: 'overview', data: { counts: { strokes: 0 } } };
+      },
+    };
+
+    const requestBodies: Array<string> = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      requestBodies.push(String(init?.body ?? ''));
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: 'Text only reply.' } }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const textOnlyRes = await runGuratAiTurn({
+      providerId: 'openrouter-oauth',
+      openRouterApiKey: 'sk-or-test-key',
+      openRouterModel: 'meta-llama/llama-3.3-70b-instruct',
+      userMessage: 'Review scene',
+      locale: 'en',
+      executor: mockExec,
+      includeViewportImage: true,
+      fetchImpl: fetchMock,
+    });
+
+    expect(textOnlyRes.ok).toBe(true);
+    expect(calledTools).not.toContain('capture_viewport');
+    expect(requestBodies[0]).not.toContain('image_url');
+    expect(requestBodies[0]).not.toContain('c2hvdWxkLW5vdC1zZW5k');
   });
 });
 
