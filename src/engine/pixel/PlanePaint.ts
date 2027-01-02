@@ -1,31 +1,17 @@
 import * as THREE from 'three';
 import { applyTool, clamp, type PaintSample, type PixelTool } from './PixelTools';
+import {
+  PLANE_PAINT_SIZE,
+  PLANE_TILE_SIZE,
+  validPlanePaint,
+  type PlaneRecord,
+} from './PlanePaintRecord';
 
-const size = 1024;
-const tile = 32;
+export { validPlanePaint, type PlaneRecord };
+
+const size = PLANE_PAINT_SIZE;
+const tile = PLANE_TILE_SIZE;
 const stride = size / tile;
-export type PlaneRecord = { tiles: [number, string][] };
-
-export function validPlanePaint(value: unknown): value is PlaneRecord {
-  const doc = value as PlaneRecord;
-  if (!doc || !Array.isArray(doc.tiles) || doc.tiles.length > stride * stride) return false;
-  let last = -1;
-  for (const pair of doc.tiles) {
-    if (
-      !Array.isArray(pair) ||
-      pair.length !== 2 ||
-      !Number.isInteger(pair[0]) ||
-      pair[0] <= last ||
-      pair[0] >= stride * stride ||
-      typeof pair[1] !== 'string' ||
-      pair[1].length !== 5464 ||
-      !/^[A-Za-z0-9+/]+==$/.test(pair[1])
-    )
-      return false;
-    last = pair[0];
-  }
-  return true;
-}
 
 function offset(key: number, row: number) {
   return 4 * ((Math.floor(key / stride) * tile + row) * size + (key % stride) * tile);
