@@ -603,13 +603,55 @@ describe('Task 6: Gurat AI Studio Drawer, TopBar Entry & AI/MCP Settings Tab', (
     // Drag handle is native button (no div role="button")
     expect(aiDrawerRaw).not.toContain('role="button"');
 
-    // App.tsx Escape precedence handles local modals before aiDrawerOpen and stops propagation
+    // App.tsx Escape precedence handles local modals before aiDrawerOpen and passes suppressEscape
     expect(appRaw.indexOf('if (galleryOpen)')).toBeLessThan(appRaw.indexOf('if (aiDrawerOpen)'));
     expect(appRaw).toContain('e.stopPropagation();');
+    expect(appRaw.replace(/\s+/g, ' ')).toContain(
+      'suppressEscape={ comicOpen || exportOpen || galleryOpen || pendingExternalImport !== null }',
+    );
     expect(appRaw).toContain("throw new Error('Failed to save current project before switching.');");
     expect(appRaw).toContain('return await handleRenameProject(projectId, name);');
     expect(appRaw).toContain('Promise<{ ok: boolean; error?: string }>');
-    expect(aiDrawerRaw).toContain('if (e.key !== \'Escape\' || e.defaultPrevented || e.isComposing) return;');
+    expect(aiDrawerRaw).toContain(
+      "if (e.key !== 'Escape' || suppressEscape || e.defaultPrevented || e.isComposing) return;",
+    );
+  });
+
+  it('respects suppressEscape prop for real un-prevented Escape keydown events', () => {
+    const { engine } = createMockEngine();
+    detach = useGuratStore.getState().attachEngine(engine);
+    const executor = createMockExecutor();
+
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          freeTierAvailable: true,
+          model: 'workers-ai',
+          remainingToday: 10,
+          dailyLimit: 20,
+          resetAt: '2027-01-03T00:00:00.000Z',
+          globalRemainingToday: 100,
+          globalDailyLimit: 200,
+          fallbackConfigured: false,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+
+    act(() => {
+      useGuratStore.setState({ aiDrawerOpen: true, aiProviderId: 'gurat-free' });
+    });
+
+    const { rerender } = render(<AiStudioDrawer executor={executor} suppressEscape={true} />);
+
+    // Un-prevented Escape does NOT close drawer while suppressEscape is true
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useGuratStore.getState().aiDrawerOpen).toBe(true);
+
+    // Un-prevented Escape DOES close drawer once suppressEscape is false
+    rerender(<AiStudioDrawer executor={executor} suppressEscape={false} />);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(useGuratStore.getState().aiDrawerOpen).toBe(false);
   });
 
   it('enforces 44px mobile touch targets on quota refresh, Live Bridge switch, and Workspace language select, and gates Undo to latest mutating turn', async () => {

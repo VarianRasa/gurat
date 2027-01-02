@@ -3686,7 +3686,14 @@ export default function App() {
           />
         ) : null}
 
-        {aiDrawerOpen ? <AiStudioDrawer executor={aiExecutor} /> : null}
+        {aiDrawerOpen ? (
+          <AiStudioDrawer
+            executor={aiExecutor}
+            suppressEscape={
+              comicOpen || exportOpen || galleryOpen || pendingExternalImport !== null
+            }
+          />
+        ) : null}
 
         {customBrushModalOpen ? (
           <CustomBrushModal

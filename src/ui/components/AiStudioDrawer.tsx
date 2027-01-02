@@ -43,6 +43,7 @@ import { useGuratStore } from '../store/useGuratStore';
 
 export interface AiStudioDrawerProps {
   executor: LiveEngineExecutor | null;
+  suppressEscape?: boolean;
 }
 
 interface DrawerMessage {
@@ -128,7 +129,7 @@ async function copyToClipboard(text: string): Promise<boolean> {
   return false;
 }
 
-export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
+export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDrawerProps) {
   const { locale, t } = useI18n();
   const idPrefix = useId();
 
@@ -212,7 +213,7 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+      if (e.key !== 'Escape' || suppressEscape || e.defaultPrevented || e.isComposing) return;
       const st = useGuratStore.getState();
       if (
         st.settingsOpen ||
@@ -233,7 +234,7 @@ export function AiStudioDrawer({ executor }: AiStudioDrawerProps) {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setAiDrawerOpen]);
+  }, [setAiDrawerOpen, suppressEscape]);
 
   const loadFreeStatus = useCallback(async () => {
     setFreeStatusLoading(true);
