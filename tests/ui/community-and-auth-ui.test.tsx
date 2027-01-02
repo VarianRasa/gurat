@@ -477,6 +477,16 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
     expect(await screen.findByRole('button', { name: /^following$/i })).toBeTruthy();
 
     fireEvent.click(sandboxBtn);
+    expect(await screen.findByText(/confirm 30-day test pass activation/i)).toBeTruthy();
+    // Canceling does not activate pass
+    fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+    expect(screen.queryByText(/confirm 30-day test pass activation/i)).toBeNull();
+    expect(screen.queryByText(/active until/i)).toBeNull();
+
+    // Confirming with Yes activates the pass
+    fireEvent.click(sandboxBtn);
+    expect(await screen.findByText(/confirm 30-day test pass activation/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /yes, activate pass/i }));
     await waitFor(() => {
       expect(screen.getByText(/active until/i)).toBeTruthy();
     });
@@ -594,6 +604,21 @@ describe('Community Hub, AuthModal, PublishCommunityModal & TopBar integration',
       target: { value: '4.5' },
     });
     fireEvent.click(screen.getByRole('button', { name: /save tier/i }));
+
+    // Confirmation popup appears before saving active Creator Pass
+    expect(await screen.findByText(/confirm creator pass activation/i)).toBeTruthy();
+    expect(putTierPayload).toBeNull();
+
+    // Pressing Escape dismisses confirmation without closing CommunityHub or saving
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByText(/confirm creator pass activation/i)).toBeNull();
+    expect(useGuratStore.getState().communityOpen).toBe(true);
+    expect(putTierPayload).toBeNull();
+
+    // Re-submit and click Yes to confirm activation
+    fireEvent.click(screen.getByRole('button', { name: /save tier/i }));
+    expect(await screen.findByText(/confirm creator pass activation/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /yes, activate creator pass/i }));
 
     await waitFor(() => {
       expect(putTierPayload).toEqual({

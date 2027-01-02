@@ -335,6 +335,25 @@ export function CommunityHubModal({
   const [tierActive, setTierActive] = useState(true);
   const [tierSaving, setTierSaving] = useState(false);
   const [tierError, setTierError] = useState<string | null>(null);
+  const [passConfirm, setPassConfirm] = useState<
+    | {
+        kind: 'save-tier';
+        payload: {
+          title: string;
+          description: string;
+          priceIdr: number;
+          priceUsdCents: number;
+          isActive: boolean;
+        };
+      }
+    | {
+        kind: 'checkout';
+        profile: CreatorProfileResponse;
+        provider: PaymentProvider;
+        currency?: CurrencyCode;
+      }
+    | null
+  >(null);
   const [myArtworks, setMyArtworks] = useState<CommunityArtwork[]>([]);
   const [myBrushes, setMyBrushes] = useState<CommunityBrush[]>([]);
   const [myMemberships, setMyMemberships] = useState<MembershipItem[]>([]);
@@ -378,6 +397,7 @@ export function CommunityHubModal({
       setCreatorUsername(initialCreatorUsername);
     }
     setConfirmDeleteKey(null);
+    setPassConfirm(null);
     setReportTarget(null);
     setReportError(null);
     setMembershipFeedback(null);
@@ -394,7 +414,7 @@ export function CommunityHubModal({
     return () => clearTimeout(timer);
   }, [searchInput]);
 
-  // Close on Escape when topmost modal (dismiss inline report form first)
+  // Close on Escape when topmost modal (dismiss confirmation or inline report form first)
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -402,6 +422,12 @@ export function CommunityHubModal({
         const state = useGuratStore.getState();
         if (state.authModalOpen || state.publishModalOpen || previewState !== null) return;
         e.stopPropagation();
+        if (passConfirm !== null) {
+          if (!tierSaving && creatorBusyAction === null) {
+            setPassConfirm(null);
+          }
+          return;
+        }
         if (reportTarget !== null) {
           setReportTarget(null);
           setReportDetails('');
@@ -413,7 +439,7 @@ export function CommunityHubModal({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, previewState, reportTarget, closeCommunity]);
+  }, [open, previewState, passConfirm, tierSaving, creatorBusyAction, reportTarget, closeCommunity]);
 
   const loadArtworks = useCallback(async () => {
     setArtworksLoading(true);
@@ -803,6 +829,21 @@ export function CommunityHubModal({
     [currentUser, openAuthModal, showToast],
   );
 
+  const requestCheckoutConfirm = useCallback(
+    (
+      profile: CreatorProfileResponse,
+      provider: PaymentProvider,
+      currency?: CurrencyCode,
+    ) => {
+      if (!currentUser) {
+        openAuthModal('login');
+        return;
+      }
+      setPassConfirm({ kind: 'checkout', profile, provider, currency });
+    },
+    [currentUser, openAuthModal],
+  );
+
   const handleCheckout = useCallback(
     async (
       profile: CreatorProfileResponse,
@@ -820,6 +861,7 @@ export function CommunityHubModal({
           provider,
           currency,
         });
+        setPassConfirm(null);
         if (res.mode === 'sandbox') {
           showToast(
             `Activated 30-day sandbox pass for @${profile.creator.username}`,
@@ -830,6 +872,7 @@ export function CommunityHubModal({
         const redirectTarget = res.mode === 'stripe' ? res.checkoutUrl : res.redirectUrl;
         window.location.assign(redirectTarget);
       } catch (err) {
+        setPassConfirm(null);
         if (err instanceof CommunityApiError && err.status === 401) {
           openAuthModal('login');
           return;
@@ -1028,6 +1071,31 @@ export function CommunityHubModal({
     }
   };
 
+  const commitSaveTier = async (payload: {
+    title: string;
+    description: string;
+    priceIdr: number;
+    priceUsdCents: number;
+    isActive: boolean;
+  }) => {
+    setTierSaving(true);
+    setTierError(null);
+    try {
+      await upsertMyCreatorTier(payload);
+      setPassConfirm(null);
+      showToast(
+        payload.isActive
+          ? 'Creator Pass activated and saved'
+          : 'Creator Pass tier saved',
+      );
+    } catch (err) {
+      setPassConfirm(null);
+      setTierError(err instanceof Error ? err.message : 'Could not save Creator Pass tier.');
+    } finally {
+      setTierSaving(false);
+    }
+  };
+
   const handleSaveTier = async (e: FormEvent) => {
     e.preventDefault();
     setTierError(null);
@@ -1046,21 +1114,20 @@ export function CommunityHubModal({
       return;
     }
 
-    setTierSaving(true);
-    try {
-      await upsertMyCreatorTier({
-        title: trimmedTitle,
-        description: tierDescription.trim(),
-        priceIdr,
-        priceUsdCents,
-        isActive: tierActive,
-      });
-      showToast('Creator Pass tier saved');
-    } catch (err) {
-      setTierError(err instanceof Error ? err.message : 'Could not save Creator Pass tier.');
-    } finally {
-      setTierSaving(false);
+    const payload = {
+      title: trimmedTitle,
+      description: tierDescription.trim(),
+      priceIdr,
+      priceUsdCents,
+      isActive: tierActive,
+    };
+
+    if (tierActive) {
+      setPassConfirm({ kind: 'save-tier', payload });
+      return;
     }
+
+    await commitSaveTier(payload);
   };
 
   const handleToggleItemAccess = async (kind: 'artwork' | 'brush', id: string, current: AccessLevel) => {
@@ -1721,7 +1788,7 @@ export function CommunityHubModal({
                       <button
                         type="button"
                         disabled={creatorBusyAction !== null}
-                        onClick={() => void handleCheckout(creatorProfile, 'midtrans', 'IDR')}
+                        onClick={() => requestCheckoutConfirm(creatorProfile, 'midtrans', 'IDR')}
                         className="studio-chip studio-chip-active min-h-10 gap-2 px-4 font-semibold"
                       >
                         {creatorBusyAction === 'pay-midtrans' ? (
@@ -1737,7 +1804,7 @@ export function CommunityHubModal({
                       <button
                         type="button"
                         disabled={creatorBusyAction !== null}
-                        onClick={() => void handleCheckout(creatorProfile, 'stripe', 'USD')}
+                        onClick={() => requestCheckoutConfirm(creatorProfile, 'stripe', 'USD')}
                         className="studio-chip studio-chip-active min-h-10 gap-2 px-4 font-semibold"
                       >
                         {creatorBusyAction === 'pay-stripe' ? (
@@ -1753,7 +1820,7 @@ export function CommunityHubModal({
                       <button
                         type="button"
                         disabled={creatorBusyAction !== null}
-                        onClick={() => void handleCheckout(creatorProfile, 'sandbox')}
+                        onClick={() => requestCheckoutConfirm(creatorProfile, 'sandbox')}
                         className={`studio-chip min-h-10 gap-2 px-4 font-semibold ${
                           !canMidtrans && !canStripe
                             ? 'studio-chip-active'
@@ -2729,6 +2796,244 @@ export function CommunityHubModal({
         showToast(`Downloaded ${previewState.filename}`);
       }}
     />
+
+    {passConfirm !== null ? (() => {
+      const isBusy = tierSaving || creatorBusyAction !== null;
+      const isTierSave = passConfirm.kind === 'save-tier';
+      const tierForCheckout = !isTierSave ? passConfirm.profile.tier : null;
+      const formattedPrices = isTierSave
+        ? [
+            passConfirm.payload.priceIdr > 0 ? formatIdr(passConfirm.payload.priceIdr) : null,
+            passConfirm.payload.priceUsdCents > 0
+              ? formatUsdCents(passConfirm.payload.priceUsdCents)
+              : null,
+          ]
+            .filter(Boolean)
+            .join(' / ')
+        : passConfirm.provider === 'midtrans'
+          ? formatIdr(tierForCheckout?.priceIdr ?? 0)
+          : passConfirm.provider === 'stripe'
+            ? formatUsdCents(tierForCheckout?.priceUsdCents ?? 0)
+            : [
+                (tierForCheckout?.priceIdr ?? 0) > 0
+                  ? formatIdr(tierForCheckout?.priceIdr ?? 0)
+                  : null,
+                (tierForCheckout?.priceUsdCents ?? 0) > 0
+                  ? formatUsdCents(tierForCheckout?.priceUsdCents ?? 0)
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' / ') || 'Rp0';
+
+      const confirmHeading = isTierSave
+        ? 'Confirm Creator Pass Activation'
+        : passConfirm.provider === 'sandbox'
+          ? 'Confirm 30-Day Test Pass Activation'
+          : 'Confirm Creator Pass Purchase';
+
+      const confirmActionLabel = isTierSave
+        ? tierSaving
+          ? 'Activating...'
+          : 'Yes, Activate Creator Pass'
+        : passConfirm.provider === 'sandbox'
+          ? creatorBusyAction !== null
+            ? 'Activating...'
+            : 'Yes, Activate Pass'
+          : creatorBusyAction !== null
+            ? 'Starting Payment...'
+            : `Yes, Continue to ${formatProviderLabel(passConfirm.provider)}`;
+
+      return (
+        <div
+          className="studio-backdrop fixed inset-0 z-[60] flex items-center justify-center p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isBusy) {
+              setPassConfirm(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={`${idPrefix}-pass-confirm-title`}
+            className="studio-popover flex w-full max-w-md flex-col gap-4 rounded-[22px] border border-[var(--studio-border)] p-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <CreditCard
+                  className="h-5 w-5 shrink-0 text-[var(--studio-accent)]"
+                  strokeWidth={1.85}
+                  aria-hidden="true"
+                />
+                <h3
+                  id={`${idPrefix}-pass-confirm-title`}
+                  className="text-[16px] font-semibold tracking-tight text-[var(--studio-fg)]"
+                >
+                  {confirmHeading}
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={isBusy}
+                aria-label="Close confirmation"
+                onClick={() => setPassConfirm(null)}
+                className="studio-chip min-h-10 min-w-10 shrink-0 px-2"
+              >
+                <X className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
+              </button>
+            </div>
+
+            <p className="text-[13px] leading-relaxed text-[var(--studio-fg-muted)]">
+              {isTierSave
+                ? 'Please review your 30-Day Creator Pass details carefully before making it active.'
+                : 'Please review the pass summary below before proceeding.'}
+            </p>
+
+            <dl className="flex flex-col gap-2 rounded-2xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-3.5 text-[13px]">
+              {isTierSave ? (
+                <>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-[var(--studio-fg-muted)]">Tier Title</dt>
+                    <dd className="text-right font-semibold text-[var(--studio-fg)]">
+                      {passConfirm.payload.title}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-[var(--studio-fg-muted)]">Price (30 days)</dt>
+                    <dd className="text-right font-semibold tabular-nums text-[var(--studio-fg)]">
+                      {formattedPrices}
+                    </dd>
+                  </div>
+                  {passConfirm.payload.description ? (
+                    <div className="flex flex-col gap-0.5 border-t border-[var(--studio-divider)] pt-2">
+                      <dt className="text-[12px] text-[var(--studio-fg-muted)]">Description</dt>
+                      <dd className="text-[12.5px] leading-snug text-[var(--studio-fg)]">
+                        {passConfirm.payload.description}
+                      </dd>
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-[var(--studio-fg-muted)]">Creator</dt>
+                    <dd className="text-right font-semibold text-[var(--studio-fg)]">
+                      {passConfirm.profile.creator.displayName} (@{passConfirm.profile.creator.username})
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-[var(--studio-fg-muted)]">Pass Tier</dt>
+                    <dd className="text-right font-semibold text-[var(--studio-fg)]">
+                      {tierForCheckout?.title ?? 'Creator Pass'}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-[var(--studio-fg-muted)]">Duration</dt>
+                    <dd className="text-right font-medium text-[var(--studio-fg)]">30 days</dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-[var(--studio-fg-muted)]">Amount</dt>
+                    <dd className="text-right font-semibold tabular-nums text-[var(--studio-fg)]">
+                      {formattedPrices}
+                    </dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="text-[var(--studio-fg-muted)]">Payment Method</dt>
+                    <dd className="text-right font-medium text-[var(--studio-fg)]">
+                      {passConfirm.provider === 'midtrans'
+                        ? 'Midtrans (IDR)'
+                        : passConfirm.provider === 'stripe'
+                          ? 'Stripe (USD)'
+                          : 'Sandbox Test Mode'}
+                    </dd>
+                  </div>
+                </>
+              )}
+            </dl>
+
+            <ul className="flex list-disc flex-col gap-1.5 pl-4 text-[12px] leading-relaxed text-[var(--studio-fg-muted)]">
+              {isTierSave ? (
+                <>
+                  <li>
+                    Your Creator Pass price will be publicly visible on Community Hub and Gurat Hub.
+                  </li>
+                  <li>
+                    Supporters unlock all artworks and custom brushes marked as Subscribers Only for 30 days.
+                  </li>
+                  <li>
+                    You can update pricing or disable this tier anytime from My Studio.
+                  </li>
+                </>
+              ) : passConfirm.provider === 'sandbox' ? (
+                <>
+                  <li>
+                    Sandbox mode is for testing only and does not charge real money.
+                  </li>
+                  <li>
+                    Sandbox test passes may be revoked automatically when live billing is enforced.
+                  </li>
+                </>
+              ) : (
+                <>
+                  <li>
+                    You will be redirected to {formatProviderLabel(passConfirm.provider)} to complete payment securely.
+                  </li>
+                  <li>
+                    Your 30-day access activates automatically once payment settles.
+                  </li>
+                </>
+              )}
+              <li>
+                By continuing, you agree to the{' '}
+                <a
+                  href="/terms.html"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline underline-offset-2 text-[var(--studio-fg)]"
+                >
+                  Gurat Terms of Service
+                </a>
+                .
+              </li>
+            </ul>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--studio-divider)] pt-3">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => setPassConfirm(null)}
+                className="studio-chip min-h-[44px] border border-[var(--studio-border)] px-4 font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => {
+                  if (passConfirm.kind === 'save-tier') {
+                    void commitSaveTier(passConfirm.payload);
+                  } else {
+                    void handleCheckout(
+                      passConfirm.profile,
+                      passConfirm.provider,
+                      passConfirm.currency,
+                    );
+                  }
+                }}
+                className="studio-chip studio-chip-active min-h-[44px] gap-2 px-4 font-semibold"
+              >
+                {isBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} aria-hidden="true" />
+                ) : (
+                  <Check className="h-4 w-4 shrink-0" strokeWidth={2} aria-hidden="true" />
+                )}
+                <span>{confirmActionLabel}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    })() : null}
     </>
   );
 }
