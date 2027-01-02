@@ -320,12 +320,29 @@ function sendHtml(
     escapeHtml(message),
     '</p></body></html>',
   ].join('');
-  res.writeHead(statusCode, {
-    'Content-Type': 'text/html; charset=utf-8',
-    'Cache-Control': 'no-store',
-    Connection: 'close',
-  });
-  res.end(html, onFlushed);
+  let finished = false;
+  const done = () => {
+    if (!finished) {
+      finished = true;
+      onFlushed?.();
+    }
+  };
+  if (res.destroyed || res.writableEnded) {
+    done();
+    return;
+  }
+  res.once('close', done);
+  res.once('error', done);
+  try {
+    res.writeHead(statusCode, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'close',
+    });
+    res.end(html, done);
+  } catch {
+    done();
+  }
 }
 
 export async function runOAuthLoopbackLogin(

@@ -75,9 +75,12 @@ declare module 'node:http' {
 
   export interface ServerResponse extends NodeJS.WritableStream {
     statusCode: number;
+    destroyed?: boolean;
+    writableEnded?: boolean;
     setHeader(name: string, value: string | number | readonly string[]): this;
     writeHead(statusCode: number, headers?: Record<string, string | number>): this;
     end(chunk?: string | Uint8Array, cb?: () => void): this;
+    once(event: string, listener: (...args: any[]) => void): this;
   }
 
   export interface AddressInfo {
@@ -103,6 +106,7 @@ declare module 'node:http' {
 declare module 'node:net' {
   export interface Socket {
     on(event: string, listener: (...args: any[]) => void): this;
+    write(data: string | Uint8Array): boolean;
     destroy(): this;
     end(): this;
   }

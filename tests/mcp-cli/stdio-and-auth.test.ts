@@ -482,6 +482,82 @@ describe('runOAuthLoopbackLogin', () => {
       }
     }
   });
+
+  it('resolves promptly with saved credentials even if callback socket drops while token exchange is in-flight', async () => {
+    const configDir = await makeTempDir('gurat-mcp-drop-sock-');
+    const env = { GURAT_MCP_CONFIG_DIR: configDir };
+    const sockets: Socket[] = [];
+    let clientClosedBeforeTokenResponse = false;
+    let notifyTokenStarted: (() => void) | null = null;
+    const tokenStarted = new Promise<void>((resolve) => {
+      notifyTokenStarted = resolve;
+    });
+
+    const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/api/oauth/register')) {
+        const payload = JSON.parse(String(init?.body ?? '{}')) as { redirect_uris: string[] };
+        return new Response(
+          JSON.stringify({
+            client_id: 'grt_cli_drop',
+            redirect_uris: payload.redirect_uris,
+            grant_types: ['authorization_code', 'refresh_token'],
+            token_endpoint_auth_method: 'none',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      notifyTokenStarted?.();
+      // Give the client socket time to reset before sending the response.
+      await new Promise<void>((resolve) => setTimeout(resolve, 40));
+      return new Response(
+        JSON.stringify({
+          access_token: 'grt_oat_dropped_ok',
+          refresh_token: 'grt_ort_dropped_ok',
+          expires_in: 3600,
+          token_type: 'Bearer',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    try {
+      const creds = await runOAuthLoopbackLogin('https://gurat.pages.dev', {
+        env,
+        fetchImpl: fetchMock as unknown as typeof fetch,
+        timeoutMs: 3000,
+        openBrowser: async (authUrl) => {
+          const parsed = new URL(authUrl);
+          const callbackUrl = new URL(parsed.searchParams.get('redirect_uri') ?? '');
+          const port = Number(callbackUrl.port);
+          const state = parsed.searchParams.get('state') ?? '';
+
+          const sock = createConnection(port, '127.0.0.1');
+          sockets.push(sock);
+          await new Promise<void>((resolve, reject) => {
+            sock.on('connect', () => resolve());
+            sock.on('error', (err: Error) => reject(err));
+          });
+          sock.write(
+            `GET /callback?code=dropped_code&state=${encodeURIComponent(state)} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`,
+          );
+          await tokenStarted;
+          sock.destroy();
+          clientClosedBeforeTokenResponse = true;
+        },
+      });
+
+      expect(clientClosedBeforeTokenResponse).toBe(true);
+      expect(creds.accessToken).toBe('grt_oat_dropped_ok');
+      const stored = await loadCredentials('https://gurat.pages.dev', env);
+      expect(stored?.accessToken).toBe('grt_oat_dropped_ok');
+      expect(stored?.refreshToken).toBe('grt_ort_dropped_ok');
+    } finally {
+      for (const socket of sockets) {
+        socket.destroy();
+      }
+    }
+  });
 });
 
 describe('createStdioMcpServer', () => {
