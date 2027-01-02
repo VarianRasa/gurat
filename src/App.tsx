@@ -3437,6 +3437,7 @@ export default function App() {
   const mcpBridgeClientRef = useRef<McpBridgeClient | null>(null);
   const mcpStatusCacheRef = useRef<McpBridgeStatusResponse | null>(null);
   const mcpStatusLoadedForUserRef = useRef<string | null>(null);
+  const mcpActiveUserIdRef = useRef<string | null>(null);
   const snapshotBridgeCtxRef = useRef({
     projectId: snapshot.projectId,
     projectName: snapshot.projectName,
@@ -3451,9 +3452,10 @@ export default function App() {
   // Lazy MCP Live Bridge lifecycle: only connect when logged in AND (has active MCP credentials OR manual toggle ON).
   useEffect(() => {
     if (!currentUser) {
+      mcpActiveUserIdRef.current = null;
       mcpStatusCacheRef.current = null;
       mcpStatusLoadedForUserRef.current = null;
-      mcpBridgeClientRef.current?.disconnect();
+      mcpBridgeClientRef.current?.switchUser(null);
       return;
     }
 
@@ -3479,17 +3481,25 @@ export default function App() {
     }
 
     const client = mcpBridgeClientRef.current;
+    const expectedUserId = currentUser.id;
+    if (mcpActiveUserIdRef.current !== expectedUserId) {
+      mcpActiveUserIdRef.current = expectedUserId;
+      mcpStatusCacheRef.current = null;
+      mcpStatusLoadedForUserRef.current = null;
+      client.switchUser(expectedUserId);
+    }
+
     const detachFocus = client.attachWindowFocusListeners();
     let cancelled = false;
 
-    if (mcpStatusLoadedForUserRef.current !== currentUser.id) {
+    if (mcpStatusLoadedForUserRef.current !== expectedUserId) {
       if (mcpBridgeEnabled) {
         void client.connect();
       }
       void client.checkStatus().then((status) => {
-        if (cancelled) return;
+        if (cancelled || mcpActiveUserIdRef.current !== expectedUserId) return;
         mcpStatusCacheRef.current = status;
-        mcpStatusLoadedForUserRef.current = currentUser.id;
+        mcpStatusLoadedForUserRef.current = expectedUserId;
         void client.syncLazyConnection({
           loggedIn: true,
           manualEnabled: useGuratStore.getState().mcpBridgeEnabled,

@@ -2125,10 +2125,32 @@ export class GuratAgentBridge {
     return jsonResponse({ error: 'Not found.' }, 404);
   }
 
+  private settleOversizedRpcResponse(ws: HibernationWebSocket, rawText: string): boolean {
+    const head = rawText.slice(0, 2048);
+    if (!/"type"\s*:\s*"rpc:response"/.test(head)) return false;
+    const idMatch = /"requestId"\s*:\s*"([^"]{1,128})"/.exec(head);
+    if (!idMatch) return false;
+    const pending = this.pendingRpcs.get(idMatch[1]);
+    if (!pending || pending.ws !== ws) return false;
+    this.pendingRpcs.delete(idMatch[1]);
+    clearTimeout(pending.timer);
+    pending.resolve({
+      connected: true,
+      ok: false,
+      tabId: pending.tab.tabId,
+      projectId: pending.tab.projectId,
+      errorCode: 'PAYLOAD_TOO_LARGE',
+      error: 'Live browser tab response exceeded the 8 MiB limit.',
+      durationMs: Math.max(0, Date.now() - pending.startedAt),
+    });
+    return true;
+  }
+
   async webSocketMessage(ws: HibernationWebSocket, message: string | ArrayBuffer): Promise<void> {
     let rawText: string;
     if (typeof message === 'string') {
       if (textEncoder.encode(message).byteLength > MAX_WS_MESSAGE_BYTES) {
+        this.settleOversizedRpcResponse(ws, message);
         this.sendJson(ws, {
           type: 'error',
           code: 'PAYLOAD_TOO_LARGE',
@@ -2139,6 +2161,7 @@ export class GuratAgentBridge {
       rawText = message;
     } else if (message instanceof ArrayBuffer) {
       if (message.byteLength > MAX_WS_MESSAGE_BYTES) {
+        this.settleOversizedRpcResponse(ws, textDecoder.decode(message.slice(0, 2048)));
         this.sendJson(ws, {
           type: 'error',
           code: 'PAYLOAD_TOO_LARGE',

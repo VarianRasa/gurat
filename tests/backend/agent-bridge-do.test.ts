@@ -873,12 +873,15 @@ describe('Lazy McpBridgeClient', () => {
       expect(sockets[0].sent.some((m) => m.type === 'rpc:response')).toBe(true);
     });
     expect(executor.execute).toHaveBeenCalledWith('capture_viewport', { maxWidth: 640 });
-    expect(sockets[0].sent.find((m) => m.type === 'rpc:response')).toMatchObject({
+    const rpcResp = sockets[0].sent.find((m) => m.type === 'rpc:response') as Record<string, unknown>;
+    expect(rpcResp).toMatchObject({
       type: 'rpc:response',
       requestId: 'req-42',
       ok: true,
       images: [{ mimeType: 'image/png', base64: 'AAA=' }],
     });
+    expect(rpcResp.result).toBeDefined();
+    expect('images' in (rpcResp.result as Record<string, unknown>)).toBe(false);
     expect(activities).toEqual([
       { tool: 'capture_viewport', ok: true, callerName: 'Claude Code' },
     ]);
@@ -907,5 +910,218 @@ describe('Lazy McpBridgeClient', () => {
     expect(client.isConnected()).toBe(false);
     expect(sockets[0].closed).toBe(true);
     expect(statuses[statuses.length - 1]).toBe('disconnected');
+  });
+
+  it('disconnects immediately on switchUser and rejects oversized RPC payloads without hanging', async () => {
+    const sockets: FakeBrowserWebSocket[] = [];
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/mcp/bridge-token')) {
+        return new Response(
+          JSON.stringify({
+            wsUrl: 'wss://gurat-collab.example.workers.dev/agent-bridge/ws',
+            token: `tok-${sockets.length + 1}`,
+            expiresAt: Math.floor(Date.now() / 1000) + 900,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const hugeBase64 = 'A'.repeat(8 * 1024 * 1024);
+    const executor: GuratCommandExecutor = {
+      mode: 'live',
+      execute: vi.fn(async (tool): Promise<ToolCallResult> => ({
+        ok: true,
+        tool,
+        executionMode: 'live',
+        summary: 'Huge screenshot',
+        images: [{ mimeType: 'image/png', base64: hugeBase64 }],
+      })),
+    };
+
+    const client = new McpBridgeClient({
+      getExecutor: () => executor,
+      getTabContext: () => ({
+        projectId: 'proj-a',
+        projectName: 'Scene A',
+        activeStudio: 'draw',
+      }),
+      fetchImpl: mockFetch as unknown as typeof fetch,
+      webSocketFactory: (url: string) => {
+        const ws = new FakeBrowserWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    // User A connects
+    client.switchUser('user-a');
+    await client.connect();
+    sockets[0].triggerOpen();
+    expect(client.isConnected()).toBe(true);
+
+    // Oversized rpc:response sends compact PAYLOAD_TOO_LARGE immediately
+    sockets[0].triggerMessage({
+      type: 'rpc:request',
+      requestId: 'req-huge',
+      tool: 'capture_viewport',
+      args: {},
+    });
+    await vi.waitFor(() => {
+      expect(sockets[0].sent.some((m) => m.type === 'rpc:response')).toBe(true);
+    });
+    expect(sockets[0].sent.find((m) => m.type === 'rpc:response')).toMatchObject({
+      type: 'rpc:response',
+      requestId: 'req-huge',
+      ok: false,
+      errorCode: 'PAYLOAD_TOO_LARGE',
+    });
+
+    // Direct switchUser('user-b') immediately disconnects User A socket
+    client.switchUser('user-b');
+    expect(sockets[0].closed).toBe(true);
+    expect(client.isConnected()).toBe(false);
+    expect(client.getStatus()).toBe('disconnected');
+
+    // DO defense-in-depth: raw > 8 MiB rpc:response settles pending dispatch with PAYLOAD_TOO_LARGE
+    const { pairs } = installMockWebSocketPair();
+    const state = new MockDurableObjectState();
+    const bridge = new GuratAgentBridge(state, {
+      COLLAB_ROOMS: {
+        idFromName: (n: string) => n,
+        get: () => ({ fetch: async () => new Response('ok') }),
+      },
+      COLLAB_TOKEN_SECRET: TEST_BRIDGE_SECRET,
+    });
+    const now = Math.floor(Date.now() / 1000);
+    const token = await signAgentBridgeToken(
+      { userId: 'user-big', purpose: 'agent-bridge', iat: now, exp: now + 900 },
+      TEST_BRIDGE_SECRET,
+    );
+    await bridge.fetch(
+      new Request(`https://gurat-collab.example.workers.dev/agent-bridge/ws?token=${token}`, {
+        headers: { Upgrade: 'websocket' },
+      }),
+    );
+    const serverSocket = pairs[0][1];
+    await bridge.webSocketMessage(
+      serverSocket,
+      JSON.stringify({
+        type: 'bridge:register',
+        tabId: 'tab-big',
+        projectId: 'proj-big',
+        projectName: 'Big',
+        activeStudio: 'draw',
+        focusedAt: 1000,
+      }),
+    );
+
+    const dispatchPromise = bridge.fetch(
+      await makeSignedDispatchRequest({
+        userId: 'user-big',
+        tool: 'capture_viewport',
+        args: {},
+        timeoutMs: 25_000,
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(serverSocket.sent.some((m) => m.type === 'rpc:request')).toBe(true);
+    });
+    const rpcReq = serverSocket.sent.find((m) => m.type === 'rpc:request')!;
+    const oversizedMsg = `{"type":"rpc:response","requestId":"${String(rpcReq.requestId)}","ok":true,"pad":"${'B'.repeat(8 * 1024 * 1024 + 100)}"}`;
+    const startMs = Date.now();
+    await bridge.webSocketMessage(serverSocket, oversizedMsg);
+    const dispatchResp = await dispatchPromise;
+    expect(Date.now() - startMs).toBeLessThan(2000);
+    expect(await dispatchResp.json()).toMatchObject({
+      connected: true,
+      ok: false,
+      errorCode: 'PAYLOAD_TOO_LARGE',
+    });
+  });
+
+  it('keeps active socket open during token refresh until replacement opens and survives transient refresh failures', async () => {
+    vi.useFakeTimers();
+    const baseNow = 1_700_000_000_000;
+    const sockets: FakeBrowserWebSocket[] = [];
+    const statuses: string[] = [];
+    let tokenCall = 0;
+    let shouldThrowSocket = false;
+
+    const mockFetch = vi.fn(async () => {
+      tokenCall += 1;
+      if (tokenCall === 2) {
+        return new Response('temporary outage', { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({
+          wsUrl: 'wss://gurat-collab.example.workers.dev/agent-bridge/ws',
+          token: `tok-${tokenCall}`,
+          expiresAt: Math.floor(baseNow / 1000) + 10,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    const client = new McpBridgeClient({
+      getExecutor: () => null,
+      getTabContext: () => ({
+        projectId: 'proj-refresh',
+        projectName: 'Refresh Test',
+        activeStudio: 'draw',
+      }),
+      fetchImpl: mockFetch as unknown as typeof fetch,
+      webSocketFactory: (url: string) => {
+        if (shouldThrowSocket) {
+          throw new Error('Socket creation failed');
+        }
+        const ws = new FakeBrowserWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      onStatusChange: (s) => statuses.push(s),
+      tokenRefreshLeadMs: 5_000,
+      refreshRetryDelayMs: 1_000,
+      now: () => baseNow,
+    });
+
+    // Initial connect
+    await client.connect();
+    expect(sockets).toHaveLength(1);
+    sockets[0].triggerOpen();
+    expect(client.getStatus()).toBe('connected');
+
+    // 1. Trigger token refresh -> tokenCall=2 fails with 503 -> active socket stays open and connected!
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(tokenCall).toBe(2);
+    expect(sockets[0].closed).toBe(false);
+    expect(client.getStatus()).toBe('connected');
+    expect(statuses).not.toContain('error');
+
+    // 2. Retry fires after refreshRetryDelayMs -> webSocketFactory throws -> active socket STILL open and connected!
+    shouldThrowSocket = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(tokenCall).toBe(3);
+    expect(sockets[0].closed).toBe(false);
+    expect(client.getStatus()).toBe('connected');
+
+    // 3. Next retry opens replacement socket -> old socket stays OPEN until replacement fires onopen!
+    shouldThrowSocket = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(tokenCall).toBe(4);
+    expect(sockets).toHaveLength(2);
+    expect(sockets[0].closed).toBe(false);
+    expect(sockets[1].url).toContain('token=tok-4');
+
+    // Replacement opens -> registers replacement tab, THEN closes previous socket
+    sockets[1].triggerOpen();
+    expect(sockets[1].sent[0]).toMatchObject({ type: 'bridge:register', projectId: 'proj-refresh' });
+    expect(sockets[0].closed).toBe(true);
+    expect(client.isConnected()).toBe(true);
+    expect(client.getStatus()).toBe('connected');
+
+    client.disconnect();
   });
 });
