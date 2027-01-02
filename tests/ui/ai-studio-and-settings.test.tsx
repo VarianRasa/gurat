@@ -859,4 +859,97 @@ describe('Task 6: Gurat AI Studio Drawer, TopBar Entry & AI/MCP Settings Tab', (
     fireEvent.click(undoBtn);
     expect(engine.undo).toHaveBeenCalledTimes(2);
   });
+
+  it('uploads a reference image in AiStudioDrawer, previews it, rejects unsupported types, and sends it to /api/ai/chat', async () => {
+    const { engine } = createMockEngine({ canUndo: true });
+    detach = useGuratStore.getState().attachEngine(engine);
+
+    const executor = createMockExecutor();
+    let capturedChatPayload: Record<string, unknown> | null = null;
+    let chatTurn = 0;
+
+    globalThis.fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      if (url === '/api/ai/status') {
+        return new Response(
+          JSON.stringify({
+            freeTierAvailable: true,
+            model: '@cf/meta/llama-4-scout-17b-16e-instruct',
+            supportsVision: true,
+            remainingToday: 10,
+            dailyLimit: 10,
+            resetAt: '2027-01-03T00:00:00.000Z',
+            globalRemainingToday: 200,
+            globalDailyLimit: 200,
+            fallbackConfigured: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/ai/chat') {
+        chatTurn++;
+        if (chatTurn === 1) {
+          capturedChatPayload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          return new Response(
+            JSON.stringify({
+              text: '',
+              toolCalls: [{ id: 'tc-ref-1', name: 'add_house', arguments: { roofStyle: 'gable' } }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ text: 'Built 3D house matching your reference.', toolCalls: [] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    act(() => {
+      useGuratStore.setState({ aiDrawerOpen: true, aiProviderId: 'gurat-free' });
+    });
+
+    render(<AiStudioDrawer executor={executor} />);
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+
+    // Reject invalid file type
+    const badFile = new File(['hello'], 'notes.txt', { type: 'text/plain' });
+    fireEvent.change(fileInput, { target: { files: [badFile] } });
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toMatch(/unsupported file type/i);
+    });
+
+    // Attach valid PNG reference image
+    const validFile = new File([new Uint8Array([137, 80, 78, 71])], 'cabin-ref.png', {
+      type: 'image/png',
+    });
+    fireEvent.change(fileInput, { target: { files: [validFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByAltText(/reference image preview: cabin-ref\.png/i)).toBeTruthy();
+    });
+
+    // Send without typing prompt (uses default reference prompt)
+    const sendBtn = screen.getByRole('button', { name: /^send$/i });
+    expect((sendBtn as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(sendBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/built 3d house matching your reference\./i)).toBeTruthy();
+    });
+
+    expect(capturedChatPayload).toBeTruthy();
+    const sentMessages = (
+      capturedChatPayload as unknown as { messages: Array<{ role: string; content: unknown }> }
+    ).messages;
+    const userMsg = sentMessages.find((m) => m.role === 'user');
+    expect(Array.isArray(userMsg?.content)).toBe(true);
+    const parts = userMsg?.content as Array<{ type: string; image_url?: { url: string } }>;
+    expect(parts.some((p) => p.type === 'image_url' && p.image_url?.url.startsWith('data:image/'))).toBe(
+      true,
+    );
+  });
 });

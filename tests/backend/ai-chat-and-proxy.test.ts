@@ -882,7 +882,7 @@ describe('BYOK AI CORS Proxy (/api/ai/proxy)', () => {
       headers: {
         'Content-Type': 'application/json',
         Origin: 'https://gurat.pages.dev',
-        'Content-Length': String(1024 * 1024 + 1),
+        'Content-Length': String(1536 * 1024 + 1),
       },
       body: 'not-valid-json',
     });
@@ -901,7 +901,7 @@ describe('BYOK AI CORS Proxy (/api/ai/proxy)', () => {
 
     // Actual raw body exceeding limit without Content-Length header
     const chatOversizedBody = JSON.stringify({
-      messages: [{ role: 'user', content: 'x'.repeat(1024 * 1024 + 128) }],
+      messages: [{ role: 'user', content: 'x'.repeat(1536 * 1024 + 128) }],
     });
     const chatStreamReq = new Request('https://gurat.pages.dev/api/ai/chat', {
       method: 'POST',

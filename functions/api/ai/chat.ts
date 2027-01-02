@@ -16,7 +16,7 @@ import {
 } from '../_lib/security.ts';
 import type { PagesContext } from '../_lib/types.ts';
 
-const MAX_CHAT_PAYLOAD_BYTES = 1024 * 1024;
+const MAX_CHAT_PAYLOAD_BYTES = 1536 * 1024;
 const MAX_CHAT_MESSAGES = 60;
 const MAX_CHAT_TOOLS = 40;
 const DEFAULT_MAX_TOKENS = 2048;

@@ -1090,6 +1090,7 @@ describe('HeadlessProjectExecutor', () => {
     const rawSources = import.meta.glob(
       [
         '../../../src/engine/ai/HeadlessProjectExecutor.ts',
+        '../../../src/engine/ai/procedural3d.ts',
         '../../../src/engine/ai/projectValidation.ts',
         '../../../src/engine/brushes/BrushGrainMeta.ts',
         '../../../src/engine/brushes/BrushPackCatalog.ts',
@@ -1098,7 +1099,7 @@ describe('HeadlessProjectExecutor', () => {
       { query: '?raw', import: 'default', eager: true },
     ) as Record<string, string>;
 
-    expect(Object.keys(rawSources)).toHaveLength(5);
+    expect(Object.keys(rawSources)).toHaveLength(6);
     for (const [pathKey, source] of Object.entries(rawSources)) {
       expect(source, `${pathKey} must not reference three`).not.toMatch(/\bthree\b/i);
       expect(source, `${pathKey} must not reference window`).not.toMatch(/\bwindow\b/);
@@ -1106,5 +1107,61 @@ describe('HeadlessProjectExecutor', () => {
       expect(source, `${pathKey} must not use @/ alias`).not.toMatch(/from\s+['"]@\//);
       expect(source, `${pathKey} must not contain em dash`).not.toContain('\u2014');
     }
+  });
+
+  it('builds true 3D procedural house, mountain range, tree, and extruded shapes and frames full scene with fit_camera', async () => {
+    const project = createHeadlessProjectFromTemplate('3d-procedural-test', '3D Procedural Test');
+    const executor = createHeadlessExecutor(project);
+
+    const batch = await executor.execute('run_studio_batch', {
+      label: 'Alpine Village',
+      steps: [
+        {
+          tool: 'add_mountain_range',
+          args: { position: [0, 0, -6], width: 14, depth: 6, maxHeight: 5.5, peakCount: 4, style: 'alpine' },
+        },
+        {
+          tool: 'add_house',
+          args: { position: [0, 0, 1], width: 3.6, depth: 3.0, wallHeight: 2.2, roofHeight: 1.4, roofStyle: 'gable' },
+        },
+        {
+          tool: 'add_tree',
+          args: { position: [-3.2, 0, 0.8], height: 3.0, style: 'pine' },
+        },
+        {
+          tool: 'extrude_shape',
+          args: { kind: 'circle', position: [2.8, 0, 1.2], radius: 0.45, height: 1.1, topScale: 0.55, color: '#fde68a', mode: 'glow' },
+        },
+        {
+          tool: 'fit_camera',
+          args: { view: 'hero', padding: 1.35 },
+        },
+      ],
+    });
+
+    expect(batch.ok).toBe(true);
+    const updated = executor.getProject();
+    expect(updated.fills.length).toBeGreaterThan(30);
+    expect(updated.strokes.length).toBeGreaterThan(20);
+
+    // Verify genuine 3D height (+Y) and depth spread (Z), not flat 2D!
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const stroke of updated.strokes) {
+      for (const pt of stroke.points) {
+        minY = Math.min(minY, pt.position[1]);
+        maxY = Math.max(maxY, pt.position[1]);
+        minZ = Math.min(minZ, pt.position[2]);
+        maxZ = Math.max(maxZ, pt.position[2]);
+      }
+    }
+    expect(maxY - minY).toBeGreaterThan(4.0);
+    expect(maxZ - minZ).toBeGreaterThan(6.0);
+
+    // Verify fit_camera centered target and pushed distance far enough to frame the full 14u+ landscape
+    expect(updated.camera.distance).toBeGreaterThan(15);
+    expect(updated.camera.target[1]).toBeGreaterThan(1.0);
   });
 });

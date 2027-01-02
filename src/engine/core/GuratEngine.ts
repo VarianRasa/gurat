@@ -2344,6 +2344,15 @@ export class GuratEngine {
     this.emitSnapshot();
   }
 
+  setCameraStatePreservingHistory(camera: CameraState): void {
+    if (this.disposed) return;
+    this.cameraRig.setState({
+      ...camera,
+      target: cloneVec3(camera.target),
+    });
+    this.emitCameraChangeIfNeeded();
+  }
+
   toggleCameraProjection(): void {
     const next: CameraProjection =
       this.cameraRig.getProjection() === 'orthographic' ? 'perspective' : 'orthographic';

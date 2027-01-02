@@ -480,6 +480,62 @@ function coerceCommonModelToolArgs(
     return next;
   }
 
+  if (tool === 'extrude_shape') {
+    const next: Record<string, unknown> = { ...args };
+    for (const numKey of ['height', 'width', 'depth', 'radius', 'topScale', 'sides', 'strokeSize', 'rotationY']) {
+      if (next[numKey] !== undefined) next[numKey] = coerceFiniteNumber(next[numKey]);
+    }
+    for (const colKey of ['color', 'sideColor', 'strokeColor']) {
+      if (next[colKey] !== undefined) next[colKey] = coerceHexColor(next[colKey]);
+    }
+    if (next.kind === 'box' || next.kind === 'cube') next.kind = 'rectangle';
+    if (next.kind === 'cylinder' || next.kind === 'cone') next.kind = 'circle';
+    return next;
+  }
+
+  if (tool === 'add_house') {
+    const next: Record<string, unknown> = { ...args };
+    for (const numKey of ['width', 'depth', 'wallHeight', 'roofHeight', 'rotationY']) {
+      if (next[numKey] !== undefined) next[numKey] = coerceFiniteNumber(next[numKey]);
+    }
+    for (const colKey of ['wallColor', 'roofColor', 'trimColor', 'windowColor', 'doorColor']) {
+      if (next[colKey] !== undefined) next[colKey] = coerceHexColor(next[colKey]);
+    }
+    return next;
+  }
+
+  if (tool === 'add_mountain_range') {
+    const next: Record<string, unknown> = { ...args };
+    for (const numKey of ['width', 'depth', 'maxHeight', 'peakCount', 'snowLine', 'seed']) {
+      if (next[numKey] !== undefined) next[numKey] = coerceFiniteNumber(next[numKey]);
+    }
+    for (const colKey of ['baseColor', 'shadowColor', 'snowColor', 'groundColor']) {
+      if (next[colKey] !== undefined) next[colKey] = coerceHexColor(next[colKey]);
+    }
+    return next;
+  }
+
+  if (tool === 'add_tree') {
+    const next: Record<string, unknown> = { ...args };
+    for (const numKey of ['height', 'radius']) {
+      if (next[numKey] !== undefined) next[numKey] = coerceFiniteNumber(next[numKey]);
+    }
+    for (const colKey of ['trunkColor', 'foliageColor']) {
+      if (next[colKey] !== undefined) next[colKey] = coerceHexColor(next[colKey]);
+    }
+    return next;
+  }
+
+  if (tool === 'fit_camera') {
+    const next: Record<string, unknown> = { ...args };
+    if (next.padding !== undefined) next.padding = coerceFiniteNumber(next.padding);
+    if (next.fov !== undefined) next.fov = coerceFiniteNumber(next.fov);
+    if (typeof next.view === 'string' && /quarter|3\/4/i.test(next.view)) {
+      next.view = 'hero';
+    }
+    return next;
+  }
+
   if (tool === 'manage_3d_guides') {
     const next: Record<string, unknown> = { ...args };
     if ((next.action === 'add' || next.action === 'create') && typeof next.primitiveKind === 'string') {

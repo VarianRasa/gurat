@@ -949,4 +949,66 @@ describe('anti-hallucination enforcement and model arg coercion', () => {
     expect(res.errorCode).toBe('NO_TOOL_CALL_EXECUTED');
     expect(res.undoableMutations).toBe(0);
   });
+
+  it('forwards uploaded referenceImages to vision adapters, includes 3D few-shot prompt, and auto-fits camera when omitted', async () => {
+    let seenSystemPrompt = '';
+    let seenImages: unknown[] = [];
+    let stepNum = 0;
+
+    const adapter: AiProviderAdapter = {
+      id: 'gurat-free',
+      billingMode: 'free',
+      supportsVision: true,
+      async chatStep(req) {
+        stepNum++;
+        if (stepNum === 1) {
+          seenSystemPrompt = req.messages.find((m) => m.role === 'system')?.content ?? '';
+          const userMsg = req.messages.find((m) => m.role === 'user');
+          seenImages = userMsg?.images ?? [];
+          return {
+            ok: true,
+            text: '',
+            toolCalls: [
+              {
+                id: 'call_house_1',
+                name: 'add_house',
+                arguments: { position: [0, 0, 0], roofStyle: 'gable' },
+              },
+            ],
+          };
+        }
+        return { ok: true, text: 'Built the 3D house from your reference.', toolCalls: [] };
+      },
+    };
+
+    const frameSceneSilently = vi.fn(async () => {});
+    const executor: GuratCommandExecutor & { frameSceneSilently: typeof frameSceneSilently } = {
+      mode: 'live',
+      frameSceneSilently,
+      async execute(tool) {
+        if (tool === 'inspect_scene') return { ok: true, tool, summary: 'ok', data: {} };
+        return { ok: true, tool, summary: 'Built 3D gable house.', undoStepsPushed: 1 };
+      },
+    };
+
+    const res = await runGuratAiTurn({
+      providerId: 'gurat-free',
+      adapter,
+      userMessage: 'Build this house in 3D',
+      locale: 'en',
+      executor,
+      autoFitCamera: true,
+      referenceImages: [{ mimeType: 'image/jpeg', base64: 'cmVmLWltYWdl', width: 512, height: 384 }],
+    });
+
+    expect(res.ok).toBe(true);
+    expect(seenSystemPrompt).toContain('Few-Shot 3D Examples');
+    expect(seenSystemPrompt).toContain('add_mountain_range');
+    expect(seenSystemPrompt).toContain('fit_camera');
+    expect(seenSystemPrompt).toContain('attached a reference image');
+    expect(seenImages).toHaveLength(1);
+    expect(seenImages[0]).toMatchObject({ mimeType: 'image/jpeg', base64: 'cmVmLWltYWdl' });
+    expect(frameSceneSilently).toHaveBeenCalledTimes(1);
+    expect(frameSceneSilently).toHaveBeenCalledWith('hero', 1.35);
+  });
 });

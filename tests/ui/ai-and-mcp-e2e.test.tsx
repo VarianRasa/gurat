@@ -1159,7 +1159,7 @@ describe('Task 12: End-to-End AI Studio, Live Bridge RPC, OAuth Consent & Remote
     const toolsBody = (await toolsRes.json()) as {
       result: { tools: Array<{ name: string }> };
     };
-    expect(toolsBody.result.tools).toHaveLength(28);
+    expect(toolsBody.result.tools).toHaveLength(33);
     expect(toolsBody.result.tools).toHaveLength(GURAT_AI_TOOLS.length);
     const toolNames = new Set(toolsBody.result.tools.map((t) => t.name));
     for (const expectedTool of GURAT_AI_TOOLS) {

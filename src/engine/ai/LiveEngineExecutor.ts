@@ -500,6 +500,9 @@ export class LiveEngineExecutor implements GuratCommandExecutor {
         case 'set_camera':
           result = await this.executeSetCamera(args);
           break;
+        case 'fit_camera':
+          result = await this.executeFitCamera(args);
+          break;
         case 'run_studio_batch':
           result = await this.executeBatch(args);
           break;
@@ -964,6 +967,35 @@ export class LiveEngineExecutor implements GuratCommandExecutor {
     return out.result;
   }
 
+  private async executeFitCamera(args: Record<string, unknown>): Promise<ToolCallResult> {
+    const before = cloneProjectData(this.engine.serializeProject());
+    const out = await executeHeadlessTool(before, 'fit_camera', args, { mode: 'live' });
+    if (!out.result.ok) {
+      return out.result;
+    }
+    if (out.changed) {
+      const committed = this.engine.commitCompositeSnapshot('AI: Fit Camera', before, out.project);
+      if (!committed) {
+        return failResult('fit_camera', 'READ_ONLY_VIEWER', 'Unable to commit camera update.');
+      }
+    }
+    if (typeof args.projection === 'string') {
+      this.engine.setCameraProjection(args.projection as CameraProjection);
+    }
+    return out.result;
+  }
+
+  async frameSceneSilently(view: 'iso' | 'hero' | 'keep' = 'hero', padding = 1.35): Promise<void> {
+    const current = cloneProjectData(this.engine.serializeProject());
+    const out = await executeHeadlessTool(current, 'fit_camera', { view, padding }, { mode: 'live' });
+    if (!out.result.ok || !out.changed) return;
+    const setCam = (this.engine as { setCameraStatePreservingHistory?: (cam: CameraState) => void })
+      .setCameraStatePreservingHistory;
+    if (typeof setCam === 'function') {
+      setCam.call(this.engine, out.project.camera);
+    }
+  }
+
   private async executeCompositeHeadlessTool(
     tool: GuratAiToolName,
     args: Record<string, unknown>,
@@ -1181,7 +1213,10 @@ export class LiveEngineExecutor implements GuratCommandExecutor {
         );
       }
       draft = out.project;
-      if (step.tool === 'set_camera' && typeof stepArgs.projection === 'string') {
+      if (
+        (step.tool === 'set_camera' || step.tool === 'fit_camera') &&
+        typeof stepArgs.projection === 'string'
+      ) {
         pendingProjection = stepArgs.projection as CameraProjection;
       }
       if (out.changed) anyChanged = true;

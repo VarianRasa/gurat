@@ -39,6 +39,10 @@ const EXPECTED_TOOLS: readonly GuratAiToolName[] = [
   'configure_tool',
   'draw_strokes',
   'draw_shapes',
+  'extrude_shape',
+  'add_house',
+  'add_mountain_range',
+  'add_tree',
   'draw_vector_paths',
   'create_fill_regions',
   'paint_pixel_layer',
@@ -51,6 +55,7 @@ const EXPECTED_TOOLS: readonly GuratAiToolName[] = [
   'apply_group_modifiers',
   'undo_redo',
   'set_camera',
+  'fit_camera',
   'manage_bookmarks',
   'set_environment_and_lights',
   'manage_animation',
@@ -68,11 +73,11 @@ function expectVec3Close(actual: Vec3, expected: Vec3, eps = 1e-5): void {
 }
 
 describe('Studio tool catalog', () => {
-  it('registers all 28 unique tools matching GuratAiToolName', () => {
-    expect(GURAT_AI_TOOL_NAMES).toHaveLength(28);
-    expect(GURAT_AI_TOOLS).toHaveLength(28);
+  it('registers all 33 unique tools matching GuratAiToolName', () => {
+    expect(GURAT_AI_TOOL_NAMES).toHaveLength(33);
+    expect(GURAT_AI_TOOLS).toHaveLength(33);
     const catalogNames = GURAT_AI_TOOLS.map((spec) => spec.name);
-    expect(new Set(catalogNames).size).toBe(28);
+    expect(new Set(catalogNames).size).toBe(33);
     expect([...catalogNames].sort()).toEqual([...EXPECTED_TOOLS].sort());
     expect([...GURAT_AI_TOOL_NAMES].sort()).toEqual([...EXPECTED_TOOLS].sort());
 
@@ -85,8 +90,8 @@ describe('Studio tool catalog', () => {
   it('produces compact tool definitions strictly smaller than full definitions', () => {
     const full = getToolDefinitions('full');
     const compact = getToolDefinitions('compact');
-    expect(full).toHaveLength(28);
-    expect(compact).toHaveLength(28);
+    expect(full).toHaveLength(33);
+    expect(compact).toHaveLength(33);
     const encoder = new TextEncoder();
     const fullBytes = encoder.encode(JSON.stringify(full)).byteLength;
     const compactBytes = encoder.encode(JSON.stringify(compact)).byteLength;

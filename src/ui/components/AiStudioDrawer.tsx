@@ -5,6 +5,7 @@ import {
   Copy,
   GripHorizontal,
   Image as ImageIcon,
+  ImagePlus,
   Loader2,
   Maximize2,
   Minimize2,
@@ -19,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import type { LiveEngineExecutor } from '../../engine/ai/LiveEngineExecutor';
+import type { ToolImagePayload } from '../../engine/ai/types';
 import { useI18n, type TranslationKey } from '../../i18n';
 import {
   BYOK_VENDOR_PRESETS,
@@ -46,16 +48,143 @@ export interface AiStudioDrawerProps {
   suppressEscape?: boolean;
 }
 
+interface AttachedReferenceImage {
+  name: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  base64: string;
+  dataUrl: string;
+  width?: number;
+  height?: number;
+}
+
 interface DrawerMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  referenceImage?: AttachedReferenceImage;
   steps?: AiLoopStepInfo[];
   undoableMutations?: number;
   errorCode?: string;
   error?: string;
   resetAt?: string;
   retryPrompt?: string;
+  retryReferenceImage?: AttachedReferenceImage;
+}
+
+const MAX_REFERENCE_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_REFERENCE_EDGE_PX = 768;
+const ALLOWED_REFERENCE_MIME_RE = /^image\/(png|jpeg|webp)$/i;
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('Invalid FileReader result'));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error('File read error'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function parseDataUrlParts(
+  dataUrl: string,
+): { mimeType: 'image/png' | 'image/jpeg' | 'image/webp'; base64: string } | null {
+  const m = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl.trim());
+  if (!m) return null;
+  return {
+    mimeType: m[1].toLowerCase() as 'image/png' | 'image/jpeg' | 'image/webp',
+    base64: m[2],
+  };
+}
+
+async function prepareReferenceImageFile(
+  file: File,
+): Promise<{ ok: true; image: AttachedReferenceImage } | { ok: false; errorKey: TranslationKey }> {
+  const mimeLower = (file.type || '').toLowerCase();
+  if (!ALLOWED_REFERENCE_MIME_RE.test(mimeLower)) {
+    return { ok: false, errorKey: 'ai.drawer.referenceImageInvalidType' };
+  }
+  if (file.size > MAX_REFERENCE_FILE_BYTES) {
+    return { ok: false, errorKey: 'ai.drawer.referenceImageTooLarge' };
+  }
+
+  let rawDataUrl: string;
+  try {
+    rawDataUrl = await readFileAsDataUrl(file);
+  } catch {
+    return { ok: false, errorKey: 'ai.drawer.referenceImageReadError' };
+  }
+
+  const rawParts = parseDataUrlParts(rawDataUrl);
+  if (!rawParts) {
+    return { ok: false, errorKey: 'ai.drawer.referenceImageInvalidType' };
+  }
+
+  const isJsdom = typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent ?? '');
+  if (!isJsdom && typeof window !== 'undefined' && typeof Image !== 'undefined' && typeof document !== 'undefined') {
+    try {
+      const scaled = await new Promise<AttachedReferenceImage | null>((resolve) => {
+        const img = new Image();
+        const timer = window.setTimeout(() => resolve(null), 3000);
+        img.onload = () => {
+          window.clearTimeout(timer);
+          const origW = img.naturalWidth || img.width;
+          const origH = img.naturalHeight || img.height;
+          if (!origW || !origH) {
+            resolve(null);
+            return;
+          }
+          const scale = Math.min(1, MAX_REFERENCE_EDGE_PX / Math.max(origW, origH));
+          const targetW = Math.max(1, Math.round(origW * scale));
+          const targetH = Math.max(1, Math.round(origH * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const encoded = canvas.toDataURL('image/jpeg', 0.82);
+          const encodedParts = parseDataUrlParts(encoded);
+          if (!encodedParts) {
+            resolve(null);
+            return;
+          }
+          resolve({
+            name: file.name || 'reference.jpg',
+            mimeType: encodedParts.mimeType,
+            base64: encodedParts.base64,
+            dataUrl: encoded,
+            width: targetW,
+            height: targetH,
+          });
+        };
+        img.onerror = () => {
+          window.clearTimeout(timer);
+          resolve(null);
+        };
+        img.src = rawDataUrl;
+      });
+      if (scaled) {
+        return { ok: true, image: scaled };
+      }
+    } catch {
+      // Fallback to raw data URL (e.g. jsdom without canvas)
+    }
+  }
+
+  return {
+    ok: true,
+    image: {
+      name: file.name || 'reference',
+      mimeType: rawParts.mimeType,
+      base64: rawParts.base64,
+      dataUrl: rawDataUrl,
+    },
+  };
 }
 
 const OPENROUTER_MODEL_KEY = 'gurat-ai-openrouter-model-v1';
@@ -162,6 +291,9 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
   const [undoneMessageIds, setUndoneMessageIds] = useState<ReadonlySet<string>>(() => new Set());
   const [draft, setDraft] = useState('');
   const [includeViewport, setIncludeViewport] = useState(false);
+  const [attachedReference, setAttachedReference] = useState<AttachedReferenceImage | null>(null);
+  const [referenceError, setReferenceError] = useState<string | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [activeSteps, setActiveSteps] = useState<AiLoopStepInfo[]>([]);
@@ -177,6 +309,7 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
 
   const panelRef = useRef<HTMLElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const panelDragRef = useRef<{
@@ -429,15 +562,38 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
     }
   };
 
+  const handleAttachReferenceFile = useCallback(
+    async (file: File | null | undefined) => {
+      if (!file) return;
+      setReferenceError(null);
+      const prepared = await prepareReferenceImageFile(file);
+      if (!prepared.ok) {
+        setReferenceError(t(prepared.errorKey));
+        return;
+      }
+      setAttachedReference(prepared.image);
+    },
+    [t],
+  );
+
   const submitPrompt = useCallback(
-    async (rawPrompt: string) => {
-      const trimmed = rawPrompt.trim();
+    async (rawPrompt: string, overrideReference?: AttachedReferenceImage | null) => {
+      const activeReference =
+        overrideReference !== undefined ? overrideReference : attachedReference;
+      const trimmed =
+        rawPrompt.trim() ||
+        (activeReference ? t('ai.drawer.referenceImageDefaultPrompt') : '');
       if (!trimmed || !executor || isRunning) return;
 
       if (aiProviderId === 'byok' && !readByokApiKey()) {
         setMessages((prev) => [
           ...prev,
-          { id: createMessageId(), role: 'user', text: trimmed },
+          {
+            id: createMessageId(),
+            role: 'user',
+            text: trimmed,
+            ...(activeReference ? { referenceImage: activeReference } : {}),
+          },
           {
             id: createMessageId(),
             role: 'assistant',
@@ -445,16 +601,23 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
             errorCode: 'MISSING_API_KEY',
             error: t('ai.drawer.missingApiKey'),
             retryPrompt: trimmed,
+            ...(activeReference ? { retryReferenceImage: activeReference } : {}),
           },
         ]);
         setDraft('');
+        if (overrideReference === undefined) setAttachedReference(null);
         return;
       }
 
       if (aiProviderId === 'openrouter-oauth' && !readStoredOpenRouterKey()) {
         setMessages((prev) => [
           ...prev,
-          { id: createMessageId(), role: 'user', text: trimmed },
+          {
+            id: createMessageId(),
+            role: 'user',
+            text: trimmed,
+            ...(activeReference ? { referenceImage: activeReference } : {}),
+          },
           {
             id: createMessageId(),
             role: 'assistant',
@@ -462,16 +625,23 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
             errorCode: 'MISSING_API_KEY',
             error: t('ai.drawer.openRouterNotConfigured'),
             retryPrompt: trimmed,
+            ...(activeReference ? { retryReferenceImage: activeReference } : {}),
           },
         ]);
         setDraft('');
+        if (overrideReference === undefined) setAttachedReference(null);
         return;
       }
 
       if (aiProviderId === 'local-ollama' && !readOllamaConfig().model.trim()) {
         setMessages((prev) => [
           ...prev,
-          { id: createMessageId(), role: 'user', text: trimmed },
+          {
+            id: createMessageId(),
+            role: 'user',
+            text: trimmed,
+            ...(activeReference ? { referenceImage: activeReference } : {}),
+          },
           {
             id: createMessageId(),
             role: 'assistant',
@@ -479,16 +649,25 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
             errorCode: 'MISSING_MODEL',
             error: t('ai.drawer.missingOllamaModel'),
             retryPrompt: trimmed,
+            ...(activeReference ? { retryReferenceImage: activeReference } : {}),
           },
         ]);
         setDraft('');
+        if (overrideReference === undefined) setAttachedReference(null);
         return;
       }
 
       const history = buildHistory(messages);
-      const userMsg: DrawerMessage = { id: createMessageId(), role: 'user', text: trimmed };
+      const userMsg: DrawerMessage = {
+        id: createMessageId(),
+        role: 'user',
+        text: trimmed,
+        ...(activeReference ? { referenceImage: activeReference } : {}),
+      };
       setMessages((prev) => [...prev, userMsg]);
       setDraft('');
+      if (overrideReference === undefined) setAttachedReference(null);
+      setReferenceError(null);
       setStreamingText('');
       setActiveSteps([]);
       setActiveStepTool(null);
@@ -497,6 +676,18 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
 
       const controller = new AbortController();
       abortRef.current = controller;
+
+      const referenceImagesPayload: ToolImagePayload[] | undefined =
+        visionSupported && activeReference
+          ? [
+              {
+                mimeType: activeReference.mimeType,
+                base64: activeReference.base64,
+                ...(activeReference.width ? { width: activeReference.width } : {}),
+                ...(activeReference.height ? { height: activeReference.height } : {}),
+              },
+            ]
+          : undefined;
 
       try {
         const result = await runGuratAiTurn({
@@ -507,6 +698,8 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
           executor,
           signal: controller.signal,
           includeViewportImage: visionSupported && includeViewport,
+          referenceImages: referenceImagesPayload,
+          autoFitCamera: true,
           freeSupportsVision: visionSupported,
           openRouterModel: readOpenRouterModel(),
           onTextDelta: (delta) => {
@@ -541,7 +734,13 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
             steps: result.steps,
             undoableMutations: result.undoableMutations,
             ...(result.errorCode ? { errorCode: result.errorCode } : {}),
-            ...(formattedError ? { error: formattedError, retryPrompt: trimmed } : {}),
+            ...(formattedError
+              ? {
+                  error: formattedError,
+                  retryPrompt: trimmed,
+                  ...(activeReference ? { retryReferenceImage: activeReference } : {}),
+                }
+              : {}),
             ...(result.resetAt ? { resetAt: result.resetAt } : {}),
           },
         ]);
@@ -560,6 +759,7 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
             errorCode: 'NETWORK_ERROR',
             error: t('ai.drawer.errorGeneric', { message }),
             retryPrompt: trimmed,
+            ...(activeReference ? { retryReferenceImage: activeReference } : {}),
           },
         ]);
       } finally {
@@ -575,6 +775,7 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
     },
     [
       aiProviderId,
+      attachedReference,
       buildHistory,
       executor,
       includeViewport,
@@ -882,6 +1083,21 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
               {msg.role === 'user' ? t('ai.drawer.userLabel') : t('ai.drawer.assistantLabel')}
             </span>
 
+            {msg.referenceImage ? (
+              <div className="flex items-center gap-2 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-1.5">
+                <img
+                  src={msg.referenceImage.dataUrl}
+                  alt={t('ai.drawer.referenceImageAlt', { name: msg.referenceImage.name })}
+                  width={44}
+                  height={44}
+                  className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                />
+                <span className="max-w-[180px] truncate text-[11px] font-medium text-[var(--studio-fg-muted)]">
+                  {msg.referenceImage.name}
+                </span>
+              </div>
+            ) : null}
+
             {msg.text ? (
               <div
                 className={`max-w-full whitespace-pre-wrap break-words rounded-2xl px-3 py-2 text-[12.5px] leading-relaxed ${
@@ -949,7 +1165,9 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
                     <button
                       type="button"
                       disabled={isRunning}
-                      onClick={() => void submitPrompt(msg.retryPrompt!)}
+                      onClick={() =>
+                        void submitPrompt(msg.retryPrompt!, msg.retryReferenceImage ?? null)
+                      }
                       className="studio-chip min-h-11 gap-1 bg-[var(--studio-surface-elevated)] px-2.5 text-[11px] text-[var(--studio-fg)] sm:min-h-10"
                     >
                       <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
@@ -989,7 +1207,22 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
 
             {msg.role === 'assistant' && (msg.text || (msg.undoableMutations ?? 0) > 0) ? (
               <div className="flex flex-wrap items-center gap-1.5">
-                {msg.text ? (
+                {msg.referenceImage ? (
+              <div className="flex items-center gap-2 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-1.5">
+                <img
+                  src={msg.referenceImage.dataUrl}
+                  alt={t('ai.drawer.referenceImageAlt', { name: msg.referenceImage.name })}
+                  width={44}
+                  height={44}
+                  className="h-11 w-11 shrink-0 rounded-lg object-cover"
+                />
+                <span className="max-w-[180px] truncate text-[11px] font-medium text-[var(--studio-fg-muted)]">
+                  {msg.referenceImage.name}
+                </span>
+              </div>
+            ) : null}
+
+            {msg.text ? (
                   <button
                     type="button"
                     onClick={() => void handleCopy(msg.id, msg.text)}
@@ -1094,8 +1327,36 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
           e.preventDefault();
           void submitPrompt(draft);
         }}
-        className="flex flex-col gap-2 border-t border-[var(--studio-divider)] p-3"
+        onDragOver={(e) => {
+          if (!visionSupported || isRunning) return;
+          e.preventDefault();
+          setIsDraggingFile(true);
+        }}
+        onDragLeave={() => setIsDraggingFile(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setIsDraggingFile(false);
+          if (!visionSupported || isRunning) return;
+          const file = e.dataTransfer?.files?.[0];
+          if (file) void handleAttachReferenceFile(file);
+        }}
+        className={`flex flex-col gap-2 border-t border-[var(--studio-divider)] p-3 transition-colors ${
+          isDraggingFile ? 'bg-[var(--studio-hover)]' : ''
+        }`}
       >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp"
+          aria-label={t('ai.drawer.referenceImageAria')}
+          className="sr-only"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) void handleAttachReferenceFile(file);
+          }}
+        />
+
         <div className="flex items-center justify-between gap-2">
           <label
             htmlFor={`${idPrefix}-prompt`}
@@ -1103,7 +1364,60 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
           >
             {t('ai.drawer.promptLabel')}
           </label>
+          <button
+            type="button"
+            disabled={!visionSupported || isRunning}
+            onClick={() => fileInputRef.current?.click()}
+            aria-label={t('ai.drawer.referenceImageAria')}
+            title={t('ai.drawer.referenceImageAria')}
+            className="studio-chip min-h-11 gap-1.5 px-2.5 text-[11px] sm:min-h-8"
+          >
+            <ImagePlus className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
+            <span>{t('ai.drawer.referenceImageButton')}</span>
+          </button>
         </div>
+
+        {attachedReference ? (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--studio-border)] bg-[var(--studio-surface-subtle)] p-1.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <img
+                src={attachedReference.dataUrl}
+                alt={t('ai.drawer.referenceImageAlt', { name: attachedReference.name })}
+                width={40}
+                height={40}
+                className="h-10 w-10 shrink-0 rounded-lg object-cover"
+              />
+              <div className="min-w-0">
+                <p className="truncate text-[11.5px] font-medium text-[var(--studio-fg)]">
+                  {attachedReference.name}
+                </p>
+                {attachedReference.width && attachedReference.height ? (
+                  <p className="text-[10px] text-[var(--studio-fg-muted)]">
+                    {attachedReference.width}x{attachedReference.height}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setAttachedReference(null);
+                setReferenceError(null);
+              }}
+              aria-label={t('ai.drawer.referenceImageRemove')}
+              title={t('ai.drawer.referenceImageRemove')}
+              className="studio-btn min-h-11 min-w-11 shrink-0 sm:min-h-8 sm:min-w-8"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+
+        {referenceError ? (
+          <p role="alert" className="text-[11px] text-[var(--studio-danger)]">
+            {referenceError}
+          </p>
+        ) : null}
 
         <textarea
           id={`${idPrefix}-prompt`}
@@ -1111,6 +1425,16 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
           value={draft}
           disabled={!executor}
           onChange={(e) => setDraft(e.target.value)}
+          onPaste={(e) => {
+            if (!visionSupported || isRunning) return;
+            const items = Array.from(e.clipboardData?.items ?? []);
+            const imgItem = items.find((item) => item.type.startsWith('image/'));
+            const file = imgItem?.getAsFile();
+            if (file) {
+              e.preventDefault();
+              void handleAttachReferenceFile(file);
+            }
+          }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
@@ -1146,7 +1470,7 @@ export function AiStudioDrawer({ executor, suppressEscape = false }: AiStudioDra
           ) : (
             <button
               type="submit"
-              disabled={!executor || draft.trim().length === 0}
+              disabled={!executor || (draft.trim().length === 0 && !attachedReference)}
               className="studio-chip studio-chip-active min-h-11 gap-1.5 px-3 text-[12px] font-semibold sm:min-h-10"
             >
               <Send className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} aria-hidden="true" />

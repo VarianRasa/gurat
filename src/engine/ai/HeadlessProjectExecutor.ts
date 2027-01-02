@@ -43,6 +43,16 @@ import {
   type ShapeSpec,
 } from './geometryHelpers';
 import {
+  buildExtrudedShape3D,
+  buildHouse3D,
+  buildMountainRange3D,
+  buildTree3D,
+  type AddHouseArgs,
+  type AddMountainRangeArgs,
+  type AddTreeArgs,
+  type ExtrudeShapeArgs,
+} from './procedural3d';
+import {
   EMPTY_PANEL_IMAGE_DATA_URL,
   MAX_HEADLESS_SERIALIZED_BYTES,
   cloneProjectData,
@@ -375,7 +385,11 @@ function computeSceneBoundingBox(project: GuratProject): { min: Vec3; max: Vec3 
     }
   }
   for (const guide of project.guides) {
-    include(guide.position);
+    const sx = Math.abs(guide.scale?.[0] ?? 1) * 0.5;
+    const sy = Math.abs(guide.scale?.[1] ?? 1) * 0.5;
+    const sz = Math.abs(guide.scale?.[2] ?? 1) * 0.5;
+    include([guide.position[0] - sx, guide.position[1] - sy, guide.position[2] - sz]);
+    include([guide.position[0] + sx, guide.position[1] + sy, guide.position[2] + sz]);
   }
   for (const vol of project.volumes ?? []) {
     const { u, v, n } = buildPlaneBasis(vol.planeNormal, vol.planeTangent);
@@ -386,11 +400,91 @@ function computeSceneBoundingBox(project: GuratProject): { min: Vec3; max: Vec3 
     }
   }
   for (const inst of project.assetInstances ?? []) {
-    include(inst.position);
+    const sx = Math.abs(inst.scale?.[0] ?? 1) * 0.5;
+    const sy = Math.abs(inst.scale?.[1] ?? 1);
+    const sz = Math.abs(inst.scale?.[2] ?? 1) * 0.5;
+    include([inst.position[0] - sx, inst.position[1], inst.position[2] - sz]);
+    include([inst.position[0] + sx, inst.position[1] + sy, inst.position[2] + sz]);
+  }
+  for (const canvas of project.canvases ?? []) {
+    const hw = Math.abs((canvas.width ?? 2) * (canvas.scale?.[0] ?? 1)) * 0.5;
+    const hh = Math.abs((canvas.height ?? 2) * (canvas.scale?.[1] ?? 1)) * 0.5;
+    const rot: Vec3 = canvas.rotation ?? [0, 0, 0];
+    const pos: Vec3 = canvas.position ?? [0, 0, 0];
+    for (const [lx, ly] of [
+      [-hw, -hh],
+      [hw, -hh],
+      [hw, hh],
+      [-hw, hh],
+    ] as Array<[number, number]>) {
+      include(addVec3(pos, applyEulerXYZ([lx, ly, 0], rot)));
+    }
   }
 
   if (!Number.isFinite(minX)) return null;
   return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+}
+
+function applyCameraViewAngles(cam: CameraState, view: string): void {
+  switch (view) {
+    case 'front':
+      cam.azimuth = 0;
+      cam.polar = Math.PI / 2;
+      break;
+    case 'back':
+      cam.azimuth = Math.PI;
+      cam.polar = Math.PI / 2;
+      break;
+    case 'left':
+      cam.azimuth = -Math.PI / 2;
+      cam.polar = Math.PI / 2;
+      break;
+    case 'right':
+      cam.azimuth = Math.PI / 2;
+      cam.polar = Math.PI / 2;
+      break;
+    case 'top':
+      cam.azimuth = 0;
+      cam.polar = 0.08;
+      break;
+    case 'bottom':
+      cam.azimuth = 0;
+      cam.polar = Math.PI - 0.08;
+      break;
+    case 'hero':
+      cam.azimuth = Math.PI * 0.22;
+      cam.polar = Math.PI * 0.36;
+      break;
+    case 'iso':
+      cam.azimuth = Math.PI / 4;
+      cam.polar = Math.atan(Math.sqrt(2));
+      break;
+    case 'keep':
+    default:
+      break;
+  }
+}
+
+function fitCameraToSceneBounds(
+  project: GuratProject,
+  cam: CameraState,
+  padding = 1.35,
+): { framed: boolean; bounds: { min: Vec3; max: Vec3 } | null } {
+  const box = computeSceneBoundingBox(project);
+  if (!box) return { framed: false, bounds: null };
+  cam.target = [
+    (box.min[0] + box.max[0]) * 0.5,
+    (box.min[1] + box.max[1]) * 0.5,
+    (box.min[2] + box.max[2]) * 0.5,
+  ];
+  const dx = box.max[0] - box.min[0];
+  const dy = box.max[1] - box.min[1];
+  const dz = box.max[2] - box.min[2];
+  const radius = Math.max(0.6, Math.hypot(dx, dy, dz) * 0.5);
+  const fovRad = (clamp(cam.fov || 37.85, 15, 90) * Math.PI) / 180;
+  const safePad = clamp(padding, 1.05, 3.0);
+  cam.distance = Math.max(2.0, (radius / Math.sin(fovRad * 0.5)) * safePad);
+  return { framed: true, bounds: box };
 }
 
 function mirrorStroke(stroke: StrokeData, project: GuratProject): StrokeData {
@@ -1304,6 +1398,45 @@ function applySingleTool(
           `Created ${createdIds.length} shape object(s).`,
           { count: createdIds.length },
           { createdIds },
+        ),
+      };
+    }
+
+    case 'extrude_shape':
+    case 'add_house':
+    case 'add_mountain_range':
+    case 'add_tree': {
+      const groupId = typeof args.groupId === 'string' ? args.groupId : project.activeGroupId;
+      const procCtx = {
+        groupId,
+        brushId: toolState.brushId,
+        opacity: toolState.opacity,
+        makeId,
+      };
+      const built =
+        tool === 'extrude_shape'
+          ? buildExtrudedShape3D(args as unknown as ExtrudeShapeArgs, procCtx)
+          : tool === 'add_house'
+            ? buildHouse3D(args as unknown as AddHouseArgs, procCtx)
+            : tool === 'add_mountain_range'
+              ? buildMountainRange3D(args as unknown as AddMountainRangeArgs, procCtx)
+              : buildTree3D(args as unknown as AddTreeArgs, procCtx);
+
+      for (const fill of built.fills) project.fills.push(fill);
+      for (const stroke of built.strokes) project.strokes.push(stroke);
+      project.updatedAt = Date.now();
+      return {
+        changed: built.createdIds.length > 0,
+        result: ensureOk(
+          tool,
+          mode,
+          built.summary,
+          {
+            fillCount: built.fills.length,
+            strokeCount: built.strokes.length,
+            totalObjects: built.createdIds.length,
+          },
+          { createdIds: built.createdIds },
         ),
       };
     }
@@ -2362,52 +2495,14 @@ function applySingleTool(
         ...project.camera,
         target: [...project.camera.target],
       };
+      if (typeof args.fov === 'number') cam.fov = args.fov;
       if (typeof args.preset === 'string') {
-        switch (args.preset) {
-          case 'front':
-            cam.azimuth = 0;
-            cam.polar = Math.PI / 2;
-            break;
-          case 'back':
-            cam.azimuth = Math.PI;
-            cam.polar = Math.PI / 2;
-            break;
-          case 'left':
-            cam.azimuth = -Math.PI / 2;
-            cam.polar = Math.PI / 2;
-            break;
-          case 'right':
-            cam.azimuth = Math.PI / 2;
-            cam.polar = Math.PI / 2;
-            break;
-          case 'top':
-            cam.azimuth = 0;
-            cam.polar = 0.05;
-            break;
-          case 'bottom':
-            cam.azimuth = 0;
-            cam.polar = Math.PI - 0.05;
-            break;
-          case 'iso':
-            cam.azimuth = Math.PI / 4;
-            cam.polar = Math.atan(Math.sqrt(2));
-            break;
-          case 'fit': {
-            const box = computeSceneBoundingBox(project);
-            if (box) {
-              cam.target = [
-                (box.min[0] + box.max[0]) * 0.5,
-                (box.min[1] + box.max[1]) * 0.5,
-                (box.min[2] + box.max[2]) * 0.5,
-              ];
-              const radius = Math.max(
-                0.5,
-                Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) * 0.5,
-              );
-              const fovRad = (cam.fov * Math.PI) / 180;
-              cam.distance = Math.max(1.5, (radius / Math.sin(fovRad * 0.5)) * 1.25);
-            }
-            break;
+        if (args.preset === 'fit') {
+          fitCameraToSceneBounds(project, cam, 1.3);
+        } else {
+          applyCameraViewAngles(cam, args.preset);
+          if (args.target === undefined && args.distance === undefined) {
+            fitCameraToSceneBounds(project, cam, 1.35);
           }
         }
       }
@@ -2415,7 +2510,6 @@ function applySingleTool(
       if (typeof args.azimuth === 'number') cam.azimuth = args.azimuth;
       if (typeof args.polar === 'number') cam.polar = args.polar;
       if (typeof args.distance === 'number') cam.distance = args.distance;
-      if (typeof args.fov === 'number') cam.fov = args.fov;
       if (args.projection === 'perspective' || args.projection === 'orthographic') {
         toolState.projection = args.projection;
       }
@@ -2424,6 +2518,39 @@ function applySingleTool(
       return {
         changed: true,
         result: ensureOk(tool, mode, 'Updated camera state.', { camera: cam, projection: toolState.projection }),
+      };
+    }
+
+    case 'fit_camera': {
+      const cam: CameraState = {
+        ...project.camera,
+        target: [...project.camera.target],
+      };
+      if (typeof args.fov === 'number') cam.fov = args.fov;
+      const view = typeof args.view === 'string' ? args.view : 'iso';
+      applyCameraViewAngles(cam, view);
+      const padding = typeof args.padding === 'number' ? args.padding : 1.35;
+      const fit = fitCameraToSceneBounds(project, cam, padding);
+      if (args.projection === 'perspective' || args.projection === 'orthographic') {
+        toolState.projection = args.projection;
+      }
+      project.camera = cam;
+      project.updatedAt = Date.now();
+      return {
+        changed: true,
+        result: ensureOk(
+          tool,
+          mode,
+          fit.framed
+            ? `Framed full 3D scene (${view}, distance ${cam.distance.toFixed(1)}u).`
+            : `Updated camera view (${view}); scene is empty.`,
+          {
+            camera: cam,
+            projection: toolState.projection,
+            framed: fit.framed,
+            ...(fit.bounds ? { bounds: fit.bounds } : {}),
+          },
+        ),
       };
     }
 

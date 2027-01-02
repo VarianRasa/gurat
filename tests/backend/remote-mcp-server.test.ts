@@ -418,11 +418,11 @@ describe('Task 9: Remote Cloud MCP Server (/api/mcp) with Live-to-Cloud Routing'
     expect(ping.body.id).toBe('ping-1');
     expect(ping.body.result).toEqual({});
 
-    // tools/list returns all 28 Gurat tools
+    // tools/list returns all 33 Gurat tools
     const toolsList = await rpcCall(setup.env, token, 'tools/list');
     const tools = (toolsList.body.result as { tools: Array<{ name: string; inputSchema: unknown }> }).tools;
     expect(tools).toHaveLength(GURAT_AI_TOOLS.length);
-    expect(tools).toHaveLength(28);
+    expect(tools).toHaveLength(33);
     expect(tools.some((t) => t.name === 'draw_strokes')).toBe(true);
     expect(tools.some((t) => t.name === 'capture_viewport')).toBe(true);
 

@@ -120,6 +120,8 @@ export interface GuratAiTurnOptions {
   onStepComplete?: (step: AiLoopStepInfo) => void;
   signal?: AbortSignal;
   includeViewportImage?: boolean;
+  referenceImages?: ToolImagePayload[];
+  autoFitCamera?: boolean;
   maxSteps?: number;
   toolSchemaMode?: 'full' | 'compact';
   enforceToolCallForEdits?: boolean;
@@ -166,6 +168,11 @@ const VISION_MODEL_HINT_RE =
 
 const CORE_FREE_TOOL_NAMES = new Set<GuratAiToolName>([
   'run_studio_batch',
+  'extrude_shape',
+  'add_house',
+  'add_mountain_range',
+  'add_tree',
+  'fit_camera',
   'draw_shapes',
   'draw_strokes',
   'create_fill_regions',
@@ -1268,22 +1275,69 @@ export async function testByokConnection(
   }
 }
 
+const GURAT_3D_FEW_SHOT_EXAMPLES = [
+  'Few-Shot 3D Examples (follow this exact Y-up depth stacking, real 3D height, and fit_camera pattern):',
+  '',
+  'Example 1 - User: "Build a cozy isometric study room with warm floor, desk, chair, and glowing lamp"',
+  'Tool call: run_studio_batch({',
+  '  "label": "Cozy Isometric Study Room",',
+  '  "steps": [',
+  '    { "tool": "extrude_shape", "args": { "kind": "rectangle", "position": [0, 0, 0], "width": 5.2, "depth": 4.6, "height": 0.14, "color": "#d6a77a", "sideColor": "#9c6b43" } },',
+  '    { "tool": "extrude_shape", "args": { "kind": "rectangle", "position": [0, 0.14, -2.2], "width": 5.2, "depth": 0.18, "height": 2.8, "color": "#f3eadc", "sideColor": "#e5d7c3" } },',
+  '    { "tool": "extrude_shape", "args": { "kind": "rectangle", "position": [-2.5, 0.14, 0], "width": 0.18, "depth": 4.6, "height": 2.8, "color": "#efe4d4", "sideColor": "#ddd0bc" } },',
+  '    { "tool": "extrude_shape", "args": { "kind": "rectangle", "position": [0, 0.92, -1.35], "width": 2.1, "depth": 0.95, "height": 0.09, "color": "#8b5a2b" } },',
+  '    { "tool": "extrude_shape", "args": { "kind": "rectangle", "position": [-0.92, 0.14, -1.72], "width": 0.09, "depth": 0.09, "height": 0.78, "color": "#5c3a21" } },',
+  '    { "tool": "extrude_shape", "args": { "kind": "rectangle", "position": [0.92, 0.14, -1.72], "width": 0.09, "depth": 0.09, "height": 0.78, "color": "#5c3a21" } },',
+  '    { "tool": "extrude_shape", "args": { "kind": "rectangle", "position": [-0.92, 0.14, -0.98], "width": 0.09, "depth": 0.09, "height": 0.78, "color": "#5c3a21" } },',
+  '    { "tool": "extrude_shape", "args": { "kind": "rectangle", "position": [0.92, 0.14, -0.98], "width": 0.09, "depth": 0.09, "height": 0.78, "color": "#5c3a21" } },',
+  '    { "tool": "extrude_shape", "args": { "kind": "rectangle", "position": [0, 0.58, -0.35], "width": 0.62, "depth": 0.58, "height": 0.08, "color": "#475569" } },',
+  '    { "tool": "extrude_shape", "args": { "kind": "rectangle", "position": [0, 0.66, -0.09], "width": 0.62, "depth": 0.08, "height": 0.58, "color": "#334155" } },',
+  '    { "tool": "extrude_shape", "args": { "kind": "circle", "position": [0, 0.14, -0.35], "radius": 0.06, "height": 0.44, "color": "#1e293b" } },',
+  '    { "tool": "extrude_shape", "args": { "kind": "circle", "position": [0.72, 1.01, -1.48], "radius": 0.14, "height": 0.05, "color": "#334155" } },',
+  '    { "tool": "extrude_shape", "args": { "kind": "circle", "position": [0.72, 1.06, -1.48], "radius": 0.03, "height": 0.34, "color": "#475569" } },',
+  '    { "tool": "extrude_shape", "args": { "kind": "circle", "position": [0.72, 1.36, -1.48], "radius": 0.22, "height": 0.24, "topScale": 0.42, "color": "#fde68a", "mode": "glow" } },',
+  '    { "tool": "set_environment_and_lights", "args": { "backgroundColor": "#1e2430", "lightAction": "add", "lightKind": "point", "lightPosition": [0.72, 1.55, -1.35], "lightColor": "#ffcf70", "lightIntensity": 2.4 } },',
+  '    { "tool": "fit_camera", "args": { "view": "iso", "padding": 1.35 } }',
+  '  ]',
+  '})',
+  '',
+  'Example 2 - User: "Create a mountain cabin surrounded by pine trees"',
+  'Tool call: run_studio_batch({',
+  '  "label": "Mountain Cabin Scene",',
+  '  "steps": [',
+  '    { "tool": "add_mountain_range", "args": { "position": [0, 0, -6.5], "width": 16, "depth": 6.5, "maxHeight": 6.2, "peakCount": 5, "style": "alpine", "includeGround": true } },',
+  '    { "tool": "add_house", "args": { "position": [0, 0, 1.2], "width": 3.8, "depth": 3.0, "wallHeight": 2.2, "roofHeight": 1.4, "roofStyle": "gable", "wallColor": "#e7d4b5", "roofColor": "#9a3412", "includeChimney": true, "includePorch": true } },',
+  '    { "tool": "add_tree", "args": { "position": [-3.4, 0, 0.4], "height": 3.2, "style": "pine" } },',
+  '    { "tool": "add_tree", "args": { "position": [3.5, 0, 1.5], "height": 2.7, "style": "pine" } },',
+  '    { "tool": "fit_camera", "args": { "view": "hero", "padding": 1.35 } }',
+  '  ]',
+  '})',
+].join('\n');
+
 export function buildGuratSystemPrompt(
   locale: Locale,
   sceneSummary: Record<string, unknown>,
+  hasReferenceImage = false,
 ): string {
   const languageDirective =
     locale === 'id'
       ? 'Respond in Bahasa Indonesia using clear, direct phrasing.'
       : 'Respond in English using clear, direct phrasing.';
 
+  const referenceDirective = hasReferenceImage
+    ? 'The user attached a reference image. Study its main subject, 3D depth planes (foreground, midground, background), relative proportions, height hierarchy, dominant #RRGGBB colors, lighting, and angle, then reconstruct it faithfully in true 3D using high-level 3D tools and fit_camera.'
+    : '';
+
   return [
-    'You are the drawing assistant inside Gurat Studio, a 3D and 2D native vector/pixel/comic sketching app.',
+    'You are the 3D and 2D drawing assistant inside Gurat Studio.',
     languageDirective,
-    'Always edit the scene via the provided Gurat tools. Group multi-step edits with run_studio_batch when practical.',
+    'Always build real 3D geometry with height (+Y) and depth (Z) using run_studio_batch + high-level 3D tools (add_house, add_mountain_range, add_tree, extrude_shape, set_environment_and_lights) and finish with fit_camera so every object is cleanly framed.',
+    ...(referenceDirective ? [referenceDirective] : []),
     'Keep answers concise, avoid em dashes, and describe only real edits confirmed by tool results.',
     '',
     GURAT_DRAWING_HANDBOOK,
+    '',
+    GURAT_3D_FEW_SHOT_EXAMPLES,
     '',
     'Current scene overview JSON:',
     JSON.stringify(sceneSummary),
@@ -1376,7 +1430,14 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
   const overviewRes = await opts.executor.execute('inspect_scene', { section: 'overview' });
   const sceneSummary: Record<string, unknown> = overviewRes.ok && overviewRes.data ? overviewRes.data : {};
 
-  let initialImages: ToolImagePayload[] | undefined;
+  const collectedImages: ToolImagePayload[] = [];
+  const hasReferenceImages = Boolean(
+    adapter.supportsVision && opts.referenceImages && opts.referenceImages.length > 0,
+  );
+  if (hasReferenceImages && opts.referenceImages) {
+    collectedImages.push(...opts.referenceImages);
+  }
+  let hasViewportImage = false;
   if (opts.includeViewportImage === true && adapter.supportsVision) {
     if (opts.signal?.aborted) {
       return {
@@ -1393,16 +1454,25 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
       mimeType: 'image/jpeg',
     });
     if (captureRes.ok && captureRes.images && captureRes.images.length > 0) {
-      initialImages = captureRes.images;
+      collectedImages.push(...captureRes.images);
+      hasViewportImage = true;
     }
   }
+  const initialImages = collectedImages.length > 0 ? collectedImages : undefined;
+
+  const userContent =
+    hasReferenceImages && hasViewportImage
+      ? `${opts.userMessage}\n\n[Attached images: image 1 is the user's reference image to recreate in 3D; image 2 is the current Gurat 3D viewport.]`
+      : hasReferenceImages
+        ? `${opts.userMessage}\n\n[Attached image: user's reference image to recreate in 3D.]`
+        : opts.userMessage;
 
   const messages: AiChatMessage[] = [
-    { role: 'system', content: buildGuratSystemPrompt(opts.locale, sceneSummary) },
+    { role: 'system', content: buildGuratSystemPrompt(opts.locale, sceneSummary, hasReferenceImages) },
     ...(opts.history ?? []),
     {
       role: 'user',
-      content: opts.userMessage,
+      content: userContent,
       ...(initialImages ? { images: initialImages } : {}),
     },
   ];
@@ -1414,8 +1484,21 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
   );
   const enforceToolsForEdits =
     opts.enforceToolCallForEdits ??
-    (!opts.adapter && isActionEditPrompt(opts.userMessage));
+    (!opts.adapter && (isActionEditPrompt(opts.userMessage) || hasReferenceImages));
   let enforcementRetries = 0;
+  let cameraExplicitlyFramed = false;
+
+  const maybeAutoFitCamera = async (): Promise<void> => {
+    if (!opts.autoFitCamera || undoableMutations <= 0 || cameraExplicitlyFramed) return;
+    const framer = (
+      opts.executor as {
+        frameSceneSilently?: (view?: 'iso' | 'hero' | 'keep', padding?: number) => Promise<void>;
+      }
+    ).frameSceneSilently;
+    if (typeof framer === 'function') {
+      await framer.call(opts.executor, 'hero', 1.35);
+    }
+  };
 
   for (let turn = 0; turn < maxSteps; turn++) {
     if (opts.signal?.aborted) {
@@ -1496,6 +1579,8 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
         content: finalDelta,
       });
 
+      await maybeAutoFitCamera();
+
       return {
         ok: true,
         text: accumulatedText,
@@ -1565,6 +1650,21 @@ export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiT
       };
       steps.push(completedStep);
       opts.onStepComplete?.(completedStep);
+
+      if (execRes.ok) {
+        if (call.name === 'fit_camera' || call.name === 'set_camera') {
+          cameraExplicitlyFramed = true;
+        } else if (call.name === 'run_studio_batch' && Array.isArray(call.arguments.steps)) {
+          const hasCamStep = call.arguments.steps.some(
+            (s) =>
+              typeof s === 'object' &&
+              s !== null &&
+              ((s as { tool?: unknown }).tool === 'fit_camera' ||
+                (s as { tool?: unknown }).tool === 'set_camera'),
+          );
+          if (hasCamStep) cameraExplicitlyFramed = true;
+        }
+      }
 
       messages.push({
         role: 'tool',
