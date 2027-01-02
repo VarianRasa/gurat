@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { verifyBridgeDispatchSignature } from '../../workers/collab/src/index.ts';
 import { onRequestPost as registerUserPost } from '../../functions/api/auth/register.ts';
 import { onRequestPost as mcpBridgeTokenPost } from '../../functions/api/mcp/bridge-token.ts';
 import { onRequestPost as mcpPost } from '../../functions/api/mcp/index.ts';
@@ -331,7 +332,11 @@ class LoopbackBridgeWebSocket implements BridgeWebSocketLike {
   readonly sent: Array<Record<string, unknown>> = [];
   private readonly pendingRpc = new Map<
     string,
-    (msg: Record<string, unknown>) => void
+    {
+      resolve: (msg: Record<string, unknown>) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
   >();
 
   constructor(url: string) {
@@ -347,16 +352,22 @@ class LoopbackBridgeWebSocket implements BridgeWebSocketLike {
     const parsed = JSON.parse(data) as Record<string, unknown>;
     this.sent.push(parsed);
     if (parsed.type === 'rpc:response' && typeof parsed.requestId === 'string') {
-      const resolver = this.pendingRpc.get(parsed.requestId);
-      if (resolver) {
+      const pending = this.pendingRpc.get(parsed.requestId);
+      if (pending) {
+        clearTimeout(pending.timer);
         this.pendingRpc.delete(parsed.requestId);
-        resolver(parsed);
+        pending.resolve(parsed);
       }
     }
   }
 
   close(code?: number): void {
     this.readyState = 3;
+    for (const [requestId, pending] of this.pendingRpc.entries()) {
+      clearTimeout(pending.timer);
+      this.pendingRpc.delete(requestId);
+      pending.reject(new Error(`WebSocket closed before rpc:response ${requestId}`));
+    }
     this.onclose?.({ code: code ?? 1000, reason: '' } as CloseEvent);
   }
 
@@ -367,10 +378,7 @@ class LoopbackBridgeWebSocket implements BridgeWebSocketLike {
         this.pendingRpc.delete(requestId);
         reject(new Error(`Timed out waiting for rpc:response ${requestId}`));
       }, 5000);
-      this.pendingRpc.set(requestId, (response) => {
-        clearTimeout(timer);
-        resolve(response);
-      });
+      this.pendingRpc.set(requestId, { resolve, reject, timer });
       this.onmessage?.({ data: JSON.stringify(payload) } as MessageEvent);
     });
   }
@@ -681,8 +689,15 @@ describe('Task 12: End-to-End AI Studio, Live Bridge RPC, OAuth Consent & Remote
 
       if (rawUrl === `${COLLAB_WORKER_URL}/agent-bridge/dispatch`) {
         const headers = new Headers(init?.headers);
+        const rawBody = String(init?.body ?? '{}');
         expect(headers.get(BRIDGE_TIMESTAMP_HEADER)).toBeTruthy();
         expect(headers.get(BRIDGE_SIGNATURE_HEADER)).toMatch(/^[0-9a-f]{64}$/);
+        const verified = await verifyBridgeDispatchSignature(
+          new Request(rawUrl, { method: 'POST', headers, body: rawBody }),
+          rawBody,
+          BRIDGE_SECRET,
+        );
+        expect(verified).toBe(true);
         const currentSocket = sockets[sockets.length - 1] ?? null;
         if (!currentSocket || currentSocket.readyState !== 1) {
           return new Response(JSON.stringify({ connected: false }), {
@@ -690,7 +705,7 @@ describe('Task 12: End-to-End AI Studio, Live Bridge RPC, OAuth Consent & Remote
             headers: { 'Content-Type': 'application/json' },
           });
         }
-        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        const body = JSON.parse(rawBody) as Record<string, unknown>;
         dispatchedRequests.push(body);
         const requestId = `e2e-rpc-${++rpcSeq}`;
         const rpcResponse = await currentSocket.dispatchRpc({
@@ -833,29 +848,35 @@ describe('Task 12: End-to-End AI Studio, Live Bridge RPC, OAuth Consent & Remote
     render(<SettingsModal onCreateFromTemplate={vi.fn()} />);
 
     // Verify all 7 agent tabs and aligned Task 11 CLI snippets
-    const agentLabels = [
-      'Claude Code',
-      'Codex',
-      'Antigravity',
-      'OpenCode',
-      'Droid CLI',
-      'Repo CLI',
-      'Other (JSON/TOML)',
+    const agentChecks: ReadonlyArray<{
+      label: string;
+      includes: readonly string[];
+      excludes?: readonly string[];
+    }> = [
+      { label: 'Claude Code', includes: ['claude mcp add', '/api/mcp'] },
+      { label: 'Codex', includes: ['[mcp_servers.gurat]', '/api/mcp'] },
+      { label: 'Antigravity', includes: ['"serverUrl"', '/api/mcp'] },
+      { label: 'OpenCode', includes: ['"type": "remote"', '/api/mcp'] },
+      { label: 'Droid CLI', includes: ['"type": "http"', '/api/mcp'] },
+      {
+        label: 'Repo CLI',
+        includes: ['npm install', 'npm run mcp:install'],
+        excludes: ['npm --prefix packages/gurat-mcp'],
+      },
+      {
+        label: 'Other (JSON/TOML)',
+        includes: ['npm run mcp:build', 'packages/gurat-mcp/dist/cli.mjs', '"serve"'],
+        excludes: ['dist/index.js'],
+      },
     ];
-    for (const label of agentLabels) {
-      fireEvent.click(screen.getByRole('tab', { name: label }));
-      const panel = screen.getByRole('tabpanel', { name: label });
-      expect(panel.textContent?.length).toBeGreaterThan(10);
-      if (label === 'Repo CLI') {
-        expect(panel.textContent).toContain('npm install');
-        expect(panel.textContent).toContain('npm run mcp:install');
-        expect(panel.textContent).not.toContain('npm --prefix packages/gurat-mcp');
+    for (const check of agentChecks) {
+      fireEvent.click(screen.getByRole('tab', { name: check.label }));
+      const panel = screen.getByRole('tabpanel', { name: check.label });
+      for (const expectedText of check.includes) {
+        expect(panel.textContent).toContain(expectedText);
       }
-      if (label === 'Other (JSON/TOML)') {
-        expect(panel.textContent).toContain('npm run mcp:build');
-        expect(panel.textContent).toContain('packages/gurat-mcp/dist/cli.mjs');
-        expect(panel.textContent).toContain('"serve"');
-        expect(panel.textContent).not.toContain('dist/index.js');
+      for (const forbiddenText of check.excludes ?? []) {
+        expect(panel.textContent).not.toContain(forbiddenText);
       }
     }
 
@@ -921,6 +942,7 @@ describe('Task 12: End-to-End AI Studio, Live Bridge RPC, OAuth Consent & Remote
     expect(rpcJson.result.structuredContent.ok).toBe(true);
     expect(rpcJson.result.structuredContent.executionMode).toBe('live');
     expect(dispatchedRequests).toHaveLength(1);
+    expect(dispatchedRequests[0].userId).toBe(user.id);
     expect(dispatchedRequests[0].tool).toBe('draw_strokes');
 
     // Confirm real GuratEngine mutated and mcpActivityLog recorded the action
@@ -935,7 +957,7 @@ describe('Task 12: End-to-End AI Studio, Live Bridge RPC, OAuth Consent & Remote
     // Revoke the key through real DELETE /api/mcp/keys/:id
     const keyRow = screen.getByText('E2E Bridge Agent').closest('li');
     expect(keyRow).toBeTruthy();
-    fireEvent.click(keyRow!.querySelector('button')!);
+    fireEvent.click(within(keyRow!).getByRole('button', { name: /revoke/i }));
     await waitFor(() => {
       expect(screen.queryByText('E2E Bridge Agent')).toBeNull();
     });
