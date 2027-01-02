@@ -34,6 +34,8 @@ import {
 } from '../appearance/AppearanceSettings';
 import type { ShadcnStyleId } from '../appearance/ShadcnThemes';
 import type { ReleaseManifest } from '../../data/releases';
+import type { Locale } from '../../i18n';
+import type { AiProviderId } from '../../services/guratAi';
 
 export type OpenPopover =
   | 'none'
@@ -54,7 +56,17 @@ export type CollabDrawerTab = 'people' | 'voice' | 'chat';
 export type ReleaseModalMode = 'whats-new' | 'live-update';
 export type TransformPadMode = 'joystick' | 'dpad' | 'dial';
 export type Handedness = 'right' | 'left';
-export type SettingsTab = 'workspace' | 'drawing' | 'canvas' | 'shortcuts';
+export type SettingsTab = 'workspace' | 'drawing' | 'canvas' | 'shortcuts' | 'ai-mcp';
+export type McpBridgeStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
+
+export interface McpActivityEntry {
+  id: string;
+  timestamp: number;
+  tool: string;
+  summary: string;
+  ok: boolean;
+  durationMs?: number;
+}
 export type StudioHubTab =
   | 'measure'
   | 'guides-pdf'
@@ -87,6 +99,7 @@ function clearToastTimer(): void {
 interface StoredUiPrefs {
   theme: ThemeMode;
   handedness: Handedness;
+  locale: Locale;
   syncBackdropWithTheme: boolean;
   adaptiveInputSettings: AdaptiveInputSettings;
   appearanceSettings: AppearanceSettings;
@@ -96,6 +109,7 @@ function readStoredPrefs(): StoredUiPrefs {
   const defaults: StoredUiPrefs = {
     theme: 'light',
     handedness: 'right',
+    locale: 'en',
     syncBackdropWithTheme: true,
     adaptiveInputSettings: createDefaultAdaptiveInputSettings(),
     appearanceSettings: createDefaultAppearanceSettings(),
@@ -108,6 +122,7 @@ function readStoredPrefs(): StoredUiPrefs {
     return {
       theme: parsed.theme === 'dark' ? 'dark' : 'light',
       handedness: parsed.handedness === 'left' ? 'left' : 'right',
+      locale: parsed.locale === 'id' ? 'id' : 'en',
       syncBackdropWithTheme:
         typeof parsed.syncBackdropWithTheme === 'boolean'
           ? parsed.syncBackdropWithTheme
@@ -137,11 +152,17 @@ export interface GuratStoreState {
   stageTab: StageTab;
   theme: ThemeMode;
   handedness: Handedness;
+  locale: Locale;
   syncBackdropWithTheme: boolean;
   adaptiveInputSettings: AdaptiveInputSettings;
   appearanceSettings: AppearanceSettings;
   settingsOpen: boolean;
   settingsTab: SettingsTab;
+  aiDrawerOpen: boolean;
+  aiProviderId: AiProviderId;
+  mcpBridgeEnabled: boolean;
+  mcpBridgeStatus: McpBridgeStatus;
+  mcpActivityLog: McpActivityEntry[];
   canvasesRailOpen: boolean;
   bookmarksOpen: boolean;
   timelineOpen: boolean;
@@ -202,6 +223,14 @@ export interface GuratStoreState {
   toggleTheme(): void;
   setTheme(t: ThemeMode): void;
   setHandedness(h: Handedness): void;
+  setLocale(locale: Locale): void;
+  setAiDrawerOpen(open: boolean): void;
+  toggleAiDrawer(): void;
+  setAiProviderId(id: AiProviderId): void;
+  setMcpBridgeEnabled(enabled: boolean): void;
+  setMcpBridgeStatus(status: McpBridgeStatus): void;
+  appendMcpActivity(entry: Omit<McpActivityEntry, 'id' | 'timestamp'> & { id?: string; timestamp?: number }): void;
+  clearMcpActivity(): void;
   setSyncBackdropWithTheme(sync: boolean): void;
   updateAdaptiveInputSettings(patch: Partial<AdaptiveInputSettings>): void;
   resetAdaptiveInputSettings(): void;
@@ -255,6 +284,14 @@ function applyHandednessToDocument(handedness: Handedness): void {
   }
 }
 
+function applyLocaleToDocument(locale: Locale): void {
+  if (typeof document !== 'undefined') {
+    document.documentElement.lang = locale;
+  }
+}
+
+const MAX_MCP_ACTIVITY_LOG = 100;
+
 function isNarrowViewport(): boolean {
   return typeof window !== 'undefined' && window.innerWidth < 768;
 }
@@ -279,6 +316,7 @@ function syncSceneBackdropForTheme(
 const initialPrefs = readStoredPrefs();
 applyThemeToDocument(initialPrefs.theme);
 applyHandednessToDocument(initialPrefs.handedness);
+applyLocaleToDocument(initialPrefs.locale);
 applyAppearanceToDocument(initialPrefs.appearanceSettings, initialPrefs.theme);
 
 export const useGuratStore = create<GuratStoreState>((set, get) => ({
@@ -289,11 +327,17 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   stageTab: 'groups',
   theme: initialPrefs.theme,
   handedness: initialPrefs.handedness,
+  locale: initialPrefs.locale,
   syncBackdropWithTheme: initialPrefs.syncBackdropWithTheme,
   adaptiveInputSettings: initialPrefs.adaptiveInputSettings,
   appearanceSettings: initialPrefs.appearanceSettings,
   settingsOpen: false,
   settingsTab: 'workspace',
+  aiDrawerOpen: false,
+  aiProviderId: 'gurat-free',
+  mcpBridgeEnabled: false,
+  mcpBridgeStatus: 'disconnected',
+  mcpActivityLog: [],
   canvasesRailOpen: false,
   bookmarksOpen: false,
   timelineOpen: false,
@@ -510,6 +554,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
       engine,
       snapshot,
       handedness,
+      locale,
       syncBackdropWithTheme,
       adaptiveInputSettings,
       appearanceSettings,
@@ -519,6 +564,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
     persistStoredPrefs({
       theme,
       handedness,
+      locale,
       syncBackdropWithTheme,
       adaptiveInputSettings,
       appearanceSettings,
@@ -528,23 +574,89 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
 
   setHandedness(handedness) {
     applyHandednessToDocument(handedness);
-    const { theme, syncBackdropWithTheme, adaptiveInputSettings, appearanceSettings } = get();
+    const { theme, locale, syncBackdropWithTheme, adaptiveInputSettings, appearanceSettings } =
+      get();
     set({ handedness });
     persistStoredPrefs({
       theme,
       handedness,
+      locale,
       syncBackdropWithTheme,
       adaptiveInputSettings,
       appearanceSettings,
     });
   },
 
+  setLocale(locale) {
+    applyLocaleToDocument(locale);
+    const { theme, handedness, syncBackdropWithTheme, adaptiveInputSettings, appearanceSettings } =
+      get();
+    set({ locale });
+    persistStoredPrefs({
+      theme,
+      handedness,
+      locale,
+      syncBackdropWithTheme,
+      adaptiveInputSettings,
+      appearanceSettings,
+    });
+  },
+
+  setAiDrawerOpen(aiDrawerOpen) {
+    set(aiDrawerOpen ? { aiDrawerOpen: true, openPopover: 'none' } : { aiDrawerOpen: false });
+  },
+
+  toggleAiDrawer() {
+    get().setAiDrawerOpen(!get().aiDrawerOpen);
+  },
+
+  setAiProviderId(aiProviderId) {
+    set({ aiProviderId });
+  },
+
+  setMcpBridgeEnabled(mcpBridgeEnabled) {
+    set({ mcpBridgeEnabled });
+  },
+
+  setMcpBridgeStatus(mcpBridgeStatus) {
+    set({ mcpBridgeStatus });
+  },
+
+  appendMcpActivity(entry) {
+    const record: McpActivityEntry = {
+      id:
+        entry.id ??
+        `mcp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      timestamp: entry.timestamp ?? Date.now(),
+      tool: entry.tool,
+      summary: entry.summary,
+      ok: entry.ok,
+      ...(typeof entry.durationMs === 'number' ? { durationMs: entry.durationMs } : {}),
+    };
+    set((state) => ({
+      mcpActivityLog: [record, ...state.mcpActivityLog].slice(0, MAX_MCP_ACTIVITY_LOG),
+    }));
+  },
+
+  clearMcpActivity() {
+    set({ mcpActivityLog: [] });
+  },
+
   setSyncBackdropWithTheme(syncBackdropWithTheme) {
-    const { theme, handedness, engine, snapshot, adaptiveInputSettings, appearanceSettings } = get();
+    const {
+      theme,
+      handedness,
+      locale,
+      engine,
+      snapshot,
+      adaptiveInputSettings,
+      appearanceSettings,
+    } = get();
     set({ syncBackdropWithTheme });
     persistStoredPrefs({
       theme,
       handedness,
+      locale,
       syncBackdropWithTheme,
       adaptiveInputSettings,
       appearanceSettings,
@@ -558,6 +670,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
     const {
       theme,
       handedness,
+      locale,
       syncBackdropWithTheme,
       adaptiveInputSettings,
       appearanceSettings,
@@ -571,6 +684,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
     persistStoredPrefs({
       theme,
       handedness,
+      locale,
       syncBackdropWithTheme,
       adaptiveInputSettings: next,
       appearanceSettings,
@@ -579,12 +693,13 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   },
 
   resetAdaptiveInputSettings() {
-    const { theme, handedness, syncBackdropWithTheme, appearanceSettings, engine } = get();
+    const { theme, handedness, locale, syncBackdropWithTheme, appearanceSettings, engine } = get();
     const next = createDefaultAdaptiveInputSettings();
     set({ adaptiveInputSettings: next });
     persistStoredPrefs({
       theme,
       handedness,
+      locale,
       syncBackdropWithTheme,
       adaptiveInputSettings: next,
       appearanceSettings,
@@ -593,8 +708,14 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   },
 
   updateAppearanceSettings(patch) {
-    const { theme, handedness, syncBackdropWithTheme, adaptiveInputSettings, appearanceSettings } =
-      get();
+    const {
+      theme,
+      handedness,
+      locale,
+      syncBackdropWithTheme,
+      adaptiveInputSettings,
+      appearanceSettings,
+    } = get();
     const next = sanitizeAppearanceSettings({
       ...appearanceSettings,
       ...patch,
@@ -604,6 +725,7 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
     persistStoredPrefs({
       theme,
       handedness,
+      locale,
       syncBackdropWithTheme,
       adaptiveInputSettings,
       appearanceSettings: next,
@@ -621,13 +743,14 @@ export const useGuratStore = create<GuratStoreState>((set, get) => ({
   },
 
   resetAppearanceSettings() {
-    const { theme, handedness, syncBackdropWithTheme, adaptiveInputSettings } = get();
+    const { theme, handedness, locale, syncBackdropWithTheme, adaptiveInputSettings } = get();
     const next = createDefaultAppearanceSettings();
     applyAppearanceToDocument(next, theme);
     set({ appearanceSettings: next });
     persistStoredPrefs({
       theme,
       handedness,
+      locale,
       syncBackdropWithTheme,
       adaptiveInputSettings,
       appearanceSettings: next,

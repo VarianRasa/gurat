@@ -1,0 +1,1421 @@
+import {
+  GURAT_DRAWING_HANDBOOK,
+  getToolDefinitions,
+  getToolSpec,
+  type ToolJsonSchema,
+} from '../engine/ai/toolCatalog';
+import type {
+  GuratAiToolName,
+  GuratCommandExecutor,
+  ToolImagePayload,
+} from '../engine/ai/types';
+import { translate, type Locale } from '../i18n';
+import { readStoredOpenRouterKey } from './openRouterOAuth';
+
+export type AiProviderId =
+  | 'gurat-free'
+  | 'openrouter-oauth'
+  | 'byok'
+  | 'local-ollama'
+  | 'offline-helper';
+
+export type ByokVendorId =
+  | 'openai'
+  | 'anthropic'
+  | 'gemini'
+  | 'openrouter'
+  | 'groq'
+  | 'deepseek'
+  | 'together'
+  | 'custom';
+
+export type AiBillingMode = 'free' | 'byok' | 'metered';
+
+export interface ByokConfig {
+  vendor: ByokVendorId;
+  model: string;
+  baseUrl?: string;
+  rememberKeyLocally: boolean;
+  supportsVision?: boolean;
+}
+
+export interface LocalOllamaConfig {
+  baseUrl: string;
+  model: string;
+  supportsVision?: boolean;
+}
+
+export interface FreeAiStatusResponse {
+  freeTierAvailable: boolean;
+  model: string;
+  remainingToday: number;
+  dailyLimit: number;
+  resetAt: string;
+  globalRemainingToday: number;
+  globalDailyLimit: number;
+  fallbackConfigured: boolean;
+}
+
+export interface AiChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string;
+  toolCallId?: string;
+  name?: string;
+  toolCalls?: AiToolCallRequest[];
+  images?: ToolImagePayload[];
+}
+
+export interface AiToolCallRequest {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+}
+
+export interface AiProviderStepRequest {
+  messages: AiChatMessage[];
+  tools: ToolJsonSchema[];
+  signal?: AbortSignal;
+  onTextDelta?: (delta: string) => void;
+}
+
+export type AiProviderStepResponse =
+  | {
+      ok: true;
+      text: string;
+      toolCalls: AiToolCallRequest[];
+    }
+  | {
+      ok: false;
+      errorCode: string;
+      error: string;
+      resetAt?: string;
+    };
+
+export interface AiProviderAdapter {
+  readonly id: AiProviderId;
+  readonly billingMode: AiBillingMode;
+  readonly supportsVision: boolean;
+  chatStep(req: AiProviderStepRequest): Promise<AiProviderStepResponse>;
+}
+
+export interface AiLoopStepInfo {
+  stepIndex: number;
+  tool: string;
+  args: Record<string, unknown>;
+  ok?: boolean;
+  summary?: string;
+  error?: string;
+}
+
+export interface GuratAiTurnOptions {
+  providerId: AiProviderId;
+  adapter?: AiProviderAdapter;
+  userMessage: string;
+  history?: AiChatMessage[];
+  locale: Locale;
+  executor: GuratCommandExecutor;
+  onTextDelta?: (delta: string) => void;
+  onStepStart?: (step: AiLoopStepInfo) => void;
+  onStepComplete?: (step: AiLoopStepInfo) => void;
+  signal?: AbortSignal;
+  includeViewportImage?: boolean;
+  maxSteps?: number;
+  toolSchemaMode?: 'full' | 'compact';
+  byokConfig?: ByokConfig;
+  byokApiKey?: string;
+  openRouterApiKey?: string;
+  openRouterModel?: string;
+  ollamaConfig?: LocalOllamaConfig;
+  fetchImpl?: typeof fetch;
+}
+
+export interface GuratAiTurnResult {
+  ok: boolean;
+  text: string;
+  steps: AiLoopStepInfo[];
+  undoableMutations: number;
+  errorCode?: string;
+  error?: string;
+  resetAt?: string;
+}
+
+export interface ByokVendorPreset {
+  id: ByokVendorId;
+  defaultModel: string;
+  endpointUrl: string;
+  transport: 'direct-openai' | 'proxy-anthropic' | 'proxy-openai';
+  defaultVision: boolean;
+}
+
+export const MAX_AI_LOOP_STEPS = 10;
+
+export const BYOK_CONFIG_STORAGE_KEY = 'gurat-ai-byok-config-v1';
+export const BYOK_API_KEY_STORAGE_KEY = 'gurat-ai-byok-key-v1';
+export const OLLAMA_CONFIG_STORAGE_KEY = 'gurat-ai-ollama-config-v1';
+export const DEFAULT_OPENROUTER_MODEL = 'openai/gpt-4o-mini';
+
+const DEFAULT_OLLAMA_BASE_URL = 'http://localhost:11434';
+const DEFAULT_OLLAMA_MODEL = 'llama3.2';
+const DEFAULT_MAX_TOKENS = 1024;
+const VISION_MODEL_HINT_RE = /(gpt-4o|gpt-4\.1|gpt-5|claude-3|claude-4|gemini|llava|pixtral|qwen.*vl|vision|gemma-3)/i;
+
+export const BYOK_VENDOR_PRESETS: Record<ByokVendorId, ByokVendorPreset> = {
+  openai: {
+    id: 'openai',
+    defaultModel: 'gpt-4o-mini',
+    endpointUrl: 'https://api.openai.com/v1/chat/completions',
+    transport: 'direct-openai',
+    defaultVision: true,
+  },
+  anthropic: {
+    id: 'anthropic',
+    defaultModel: 'claude-3-5-sonnet-latest',
+    endpointUrl: 'https://api.anthropic.com/v1/messages',
+    transport: 'proxy-anthropic',
+    defaultVision: true,
+  },
+  gemini: {
+    id: 'gemini',
+    defaultModel: 'gemini-2.5-flash',
+    endpointUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+    transport: 'direct-openai',
+    defaultVision: true,
+  },
+  openrouter: {
+    id: 'openrouter',
+    defaultModel: DEFAULT_OPENROUTER_MODEL,
+    endpointUrl: 'https://openrouter.ai/api/v1/chat/completions',
+    transport: 'direct-openai',
+    defaultVision: true,
+  },
+  groq: {
+    id: 'groq',
+    defaultModel: 'llama-3.3-70b-versatile',
+    endpointUrl: 'https://api.groq.com/openai/v1/chat/completions',
+    transport: 'direct-openai',
+    defaultVision: false,
+  },
+  deepseek: {
+    id: 'deepseek',
+    defaultModel: 'deepseek-chat',
+    endpointUrl: 'https://api.deepseek.com/chat/completions',
+    transport: 'direct-openai',
+    defaultVision: false,
+  },
+  together: {
+    id: 'together',
+    defaultModel: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    endpointUrl: 'https://api.together.xyz/v1/chat/completions',
+    transport: 'direct-openai',
+    defaultVision: false,
+  },
+  custom: {
+    id: 'custom',
+    defaultModel: '',
+    endpointUrl: '',
+    transport: 'proxy-openai',
+    defaultVision: false,
+  },
+};
+
+function getSessionStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function getLocalStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function redactSecret(text: string, secret?: string): string {
+  if (!secret || secret.length < 4) return text;
+  return text.split(secret).join('[REDACTED]');
+}
+
+function inferSupportsVision(model: string, explicit?: boolean, fallback = false): boolean {
+  if (typeof explicit === 'boolean') return explicit;
+  if (model && VISION_MODEL_HINT_RE.test(model)) return true;
+  return fallback;
+}
+
+function normalizeBaseUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, '');
+}
+
+function isLocalHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function readByokConfig(): ByokConfig {
+  const fallback: ByokConfig = {
+    vendor: 'openai',
+    model: BYOK_VENDOR_PRESETS.openai.defaultModel,
+    rememberKeyLocally: false,
+    supportsVision: BYOK_VENDOR_PRESETS.openai.defaultVision,
+  };
+  const storage = getLocalStorage();
+  if (!storage) return fallback;
+  try {
+    const raw = storage.getItem(BYOK_CONFIG_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<ByokConfig>;
+    const vendor: ByokVendorId =
+      parsed.vendor && parsed.vendor in BYOK_VENDOR_PRESETS ? parsed.vendor : 'openai';
+    const preset = BYOK_VENDOR_PRESETS[vendor];
+    return {
+      vendor,
+      model:
+        typeof parsed.model === 'string' && parsed.model.trim().length > 0
+          ? parsed.model.trim()
+          : preset.defaultModel,
+      ...(typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim().length > 0
+        ? { baseUrl: parsed.baseUrl.trim() }
+        : {}),
+      rememberKeyLocally: Boolean(parsed.rememberKeyLocally),
+      supportsVision:
+        typeof parsed.supportsVision === 'boolean'
+          ? parsed.supportsVision
+          : preset.defaultVision,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveByokConfig(cfg: ByokConfig): void {
+  const storage = getLocalStorage();
+  if (!storage) return;
+  const sanitized: ByokConfig = {
+    vendor: cfg.vendor in BYOK_VENDOR_PRESETS ? cfg.vendor : 'openai',
+    model: cfg.model.trim(),
+    ...(cfg.baseUrl?.trim() ? { baseUrl: cfg.baseUrl.trim() } : {}),
+    rememberKeyLocally: Boolean(cfg.rememberKeyLocally),
+    ...(typeof cfg.supportsVision === 'boolean' ? { supportsVision: cfg.supportsVision } : {}),
+  };
+  try {
+    storage.setItem(BYOK_CONFIG_STORAGE_KEY, JSON.stringify(sanitized));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function readByokApiKey(): string | null {
+  const sessionKey = getSessionStorage()?.getItem(BYOK_API_KEY_STORAGE_KEY);
+  if (sessionKey && sessionKey.trim().length > 0) return sessionKey.trim();
+  const localKey = getLocalStorage()?.getItem(BYOK_API_KEY_STORAGE_KEY);
+  if (localKey && localKey.trim().length > 0) return localKey.trim();
+  return null;
+}
+
+/**
+ * Stores BYOK API key in sessionStorage by default. Persists to localStorage
+ * only when rememberLocally is explicitly true; clears localStorage otherwise.
+ */
+export function saveByokApiKey(key: string, rememberLocally: boolean): void {
+  const trimmed = key.trim();
+  if (!trimmed) {
+    clearByokApiKey();
+    return;
+  }
+  const session = getSessionStorage();
+  const local = getLocalStorage();
+  session?.setItem(BYOK_API_KEY_STORAGE_KEY, trimmed);
+  if (rememberLocally) {
+    local?.setItem(BYOK_API_KEY_STORAGE_KEY, trimmed);
+  } else {
+    local?.removeItem(BYOK_API_KEY_STORAGE_KEY);
+  }
+}
+
+export function clearByokApiKey(): void {
+  getSessionStorage()?.removeItem(BYOK_API_KEY_STORAGE_KEY);
+  getLocalStorage()?.removeItem(BYOK_API_KEY_STORAGE_KEY);
+}
+
+export function readOllamaConfig(): LocalOllamaConfig {
+  const fallback: LocalOllamaConfig = {
+    baseUrl: DEFAULT_OLLAMA_BASE_URL,
+    model: DEFAULT_OLLAMA_MODEL,
+    supportsVision: false,
+  };
+  const storage = getLocalStorage();
+  if (!storage) return fallback;
+  try {
+    const raw = storage.getItem(OLLAMA_CONFIG_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<LocalOllamaConfig>;
+    return {
+      baseUrl:
+        typeof parsed.baseUrl === 'string' && parsed.baseUrl.trim().length > 0
+          ? normalizeBaseUrl(parsed.baseUrl)
+          : DEFAULT_OLLAMA_BASE_URL,
+      model:
+        typeof parsed.model === 'string' && parsed.model.trim().length > 0
+          ? parsed.model.trim()
+          : DEFAULT_OLLAMA_MODEL,
+      supportsVision: Boolean(parsed.supportsVision),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function saveOllamaConfig(cfg: LocalOllamaConfig): void {
+  const storage = getLocalStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(
+      OLLAMA_CONFIG_STORAGE_KEY,
+      JSON.stringify({
+        baseUrl: normalizeBaseUrl(cfg.baseUrl || DEFAULT_OLLAMA_BASE_URL),
+        model: cfg.model.trim(),
+        supportsVision: Boolean(cfg.supportsVision),
+      }),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function fetchFreeAiStatus(
+  fetchImpl: typeof fetch = fetch,
+): Promise<FreeAiStatusResponse> {
+  const res = await fetchImpl('/api/ai/status', {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+  });
+  if (!res.ok) {
+    throw new Error(`Status request failed with HTTP ${res.status}.`);
+  }
+  return (await res.json()) as FreeAiStatusResponse;
+}
+
+export async function detectOllamaModels(
+  baseUrl: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: true; models: string[] } | { ok: false; error: string; corsHint?: boolean }> {
+  const clean = normalizeBaseUrl(baseUrl || DEFAULT_OLLAMA_BASE_URL);
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    return { ok: false, error: 'Enter a valid local server URL such as http://localhost:11434.' };
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Server URL must use http or https.' };
+  }
+
+  try {
+    const tagsRes = await fetchImpl(`${clean}/api/tags`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (tagsRes.ok) {
+      const json = (await tagsRes.json()) as { models?: Array<{ name?: unknown; model?: unknown }> };
+      const names = (json.models ?? [])
+        .map((m) => (typeof m.name === 'string' ? m.name : typeof m.model === 'string' ? m.model : ''))
+        .filter((s) => s.length > 0);
+      return { ok: true, models: names };
+    }
+
+    const v1Res = await fetchImpl(`${clean}/v1/models`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (v1Res.ok) {
+      const json = (await v1Res.json()) as { data?: Array<{ id?: unknown }> };
+      const ids = (json.data ?? [])
+        .map((m) => (typeof m.id === 'string' ? m.id : ''))
+        .filter((s) => s.length > 0);
+      return { ok: true, models: ids };
+    }
+
+    return {
+      ok: false,
+      error: `Local server returned HTTP ${tagsRes.status}.`,
+      corsHint: tagsRes.status === 403,
+    };
+  } catch (err) {
+    const isNetworkOrCors = err instanceof TypeError;
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not reach local model server.',
+      ...(isNetworkOrCors ? { corsHint: true } : {}),
+    };
+  }
+}
+
+function parseJsonToolArguments(raw: unknown): Record<string, unknown> {
+  if (isPlainObject(raw)) return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return {};
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      return isPlainObject(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function formatToolsForOpenAi(tools: ToolJsonSchema[]): Record<string, unknown>[] {
+  return tools.map((tool) => ({
+    type: 'function',
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+    },
+  }));
+}
+
+function formatToolsForAnthropic(tools: ToolJsonSchema[]): Record<string, unknown>[] {
+  return tools.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    input_schema: tool.parameters,
+  }));
+}
+
+function formatMessagesForOpenAi(
+  messages: AiChatMessage[],
+  includeImages: boolean,
+): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const msg of messages) {
+    if (msg.role === 'tool') {
+      out.push({
+        role: 'tool',
+        tool_call_id: msg.toolCallId ?? 'call_0',
+        name: msg.name ?? 'tool',
+        content: msg.content,
+      });
+      if (includeImages && msg.images && msg.images.length > 0) {
+        out.push({
+          role: 'user',
+          content: [
+            { type: 'text', text: `Viewport image from ${msg.name ?? 'tool'}:` },
+            ...msg.images.map((img) => ({
+              type: 'image_url',
+              image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
+            })),
+          ],
+        });
+      }
+      continue;
+    }
+
+    if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+      out.push({
+        role: 'assistant',
+        content: msg.content || null,
+        tool_calls: msg.toolCalls.map((tc) => ({
+          id: tc.id,
+          type: 'function',
+          function: {
+            name: tc.name,
+            arguments: JSON.stringify(tc.arguments),
+          },
+        })),
+      });
+      continue;
+    }
+
+    if (msg.role === 'user' && includeImages && msg.images && msg.images.length > 0) {
+      out.push({
+        role: 'user',
+        content: [
+          { type: 'text', text: msg.content },
+          ...msg.images.map((img) => ({
+            type: 'image_url',
+            image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
+          })),
+        ],
+      });
+      continue;
+    }
+
+    out.push({
+      role: msg.role,
+      content: msg.content,
+    });
+  }
+  return out;
+}
+
+function formatMessagesForAnthropic(
+  messages: AiChatMessage[],
+  includeImages: boolean,
+): { system: string; messages: Record<string, unknown>[] } {
+  const systemParts: string[] = [];
+  const out: Record<string, unknown>[] = [];
+
+  for (const msg of messages) {
+    if (msg.role === 'system') {
+      if (msg.content.trim()) systemParts.push(msg.content);
+      continue;
+    }
+
+    if (msg.role === 'assistant') {
+      const blocks: Record<string, unknown>[] = [];
+      if (msg.content) {
+        blocks.push({ type: 'text', text: msg.content });
+      }
+      for (const tc of msg.toolCalls ?? []) {
+        blocks.push({
+          type: 'tool_use',
+          id: tc.id,
+          name: tc.name,
+          input: tc.arguments,
+        });
+      }
+      out.push({ role: 'assistant', content: blocks.length > 0 ? blocks : msg.content });
+      continue;
+    }
+
+    if (msg.role === 'tool') {
+      const contentBlocks: Record<string, unknown>[] = [{ type: 'text', text: msg.content }];
+      if (includeImages && msg.images && msg.images.length > 0) {
+        for (const img of msg.images) {
+          contentBlocks.push({
+            type: 'image',
+            source: {
+              type: 'base64',
+              media_type: img.mimeType,
+              data: img.base64,
+            },
+          });
+        }
+      }
+      const toolResultBlock: Record<string, unknown> = {
+        type: 'tool_result',
+        tool_use_id: msg.toolCallId ?? 'call_0',
+        content: contentBlocks,
+      };
+      const prev = out[out.length - 1];
+      if (prev && prev.role === 'user' && Array.isArray(prev.content)) {
+        (prev.content as Record<string, unknown>[]).push(toolResultBlock);
+      } else {
+        out.push({ role: 'user', content: [toolResultBlock] });
+      }
+      continue;
+    }
+
+    if (includeImages && msg.images && msg.images.length > 0) {
+      out.push({
+        role: 'user',
+        content: [
+          { type: 'text', text: msg.content },
+          ...msg.images.map((img) => ({
+            type: 'image',
+            source: {
+              type: 'base64',
+              media_type: img.mimeType,
+              data: img.base64,
+            },
+          })),
+        ],
+      });
+    } else {
+      out.push({ role: 'user', content: msg.content });
+    }
+  }
+
+  return { system: systemParts.join('\n\n'), messages: out };
+}
+
+function parseOpenAiResponse(raw: unknown): { text: string; toolCalls: AiToolCallRequest[] } {
+  if (!isPlainObject(raw)) return { text: '', toolCalls: [] };
+  const choices = Array.isArray(raw.choices) ? raw.choices : [];
+  const first = isPlainObject(choices[0]) ? choices[0] : null;
+  const message = isPlainObject(first?.message) ? first.message : null;
+  const text = typeof message?.content === 'string' ? message.content : '';
+  const rawCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
+  const toolCalls: AiToolCallRequest[] = [];
+  for (let i = 0; i < rawCalls.length; i++) {
+    const entry = rawCalls[i];
+    if (!isPlainObject(entry)) continue;
+    const fn = isPlainObject(entry.function) ? entry.function : null;
+    const name = typeof fn?.name === 'string' ? fn.name.trim() : '';
+    if (!name) continue;
+    const id = typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : `call_${i + 1}`;
+    toolCalls.push({
+      id,
+      name,
+      arguments: parseJsonToolArguments(fn?.arguments),
+    });
+  }
+  return { text, toolCalls };
+}
+
+function parseAnthropicResponse(raw: unknown): { text: string; toolCalls: AiToolCallRequest[] } {
+  if (!isPlainObject(raw)) return { text: '', toolCalls: [] };
+  const content = Array.isArray(raw.content) ? raw.content : [];
+  const textParts: string[] = [];
+  const toolCalls: AiToolCallRequest[] = [];
+  for (let i = 0; i < content.length; i++) {
+    const block = content[i];
+    if (!isPlainObject(block)) continue;
+    if (block.type === 'text' && typeof block.text === 'string') {
+      textParts.push(block.text);
+    } else if (block.type === 'tool_use' && typeof block.name === 'string') {
+      toolCalls.push({
+        id: typeof block.id === 'string' && block.id ? block.id : `toolu_${i + 1}`,
+        name: block.name,
+        arguments: isPlainObject(block.input) ? block.input : {},
+      });
+    }
+  }
+  return { text: textParts.join(''), toolCalls };
+}
+
+function parseNormalizedToolCalls(raw: unknown): AiToolCallRequest[] {
+  if (!Array.isArray(raw)) return [];
+  const out: AiToolCallRequest[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (!isPlainObject(entry)) continue;
+    const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+    if (!name) continue;
+    const id = typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : `call_${i + 1}`;
+    out.push({
+      id,
+      name,
+      arguments: parseJsonToolArguments(entry.arguments),
+    });
+  }
+  return out;
+}
+
+function extractErrorMessage(parsed: unknown, fallback: string): string {
+  if (!isPlainObject(parsed)) return fallback;
+  if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error;
+  if (isPlainObject(parsed.error) && typeof parsed.error.message === 'string') {
+    return parsed.error.message;
+  }
+  if (typeof parsed.message === 'string' && parsed.message.trim()) return parsed.message;
+  return fallback;
+}
+
+async function readFreeChatSse(
+  response: Response,
+  onTextDelta?: (delta: string) => void,
+): Promise<AiProviderStepResponse> {
+  const reader = response.body?.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let text = '';
+  let toolCalls: AiToolCallRequest[] = [];
+
+  const handleChunkText = (chunk: string): AiProviderStepResponse | null => {
+    buffer += chunk;
+    const frames = buffer.split(/\r?\n\r?\n/);
+    buffer = frames.pop() ?? '';
+    for (const frame of frames) {
+      const lines = frame.split(/\r?\n/);
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === '[DONE]') continue;
+        let evt: unknown;
+        try {
+          evt = JSON.parse(dataStr);
+        } catch {
+          continue;
+        }
+        if (!isPlainObject(evt)) continue;
+        if (evt.type === 'text') {
+          const delta =
+            typeof evt.delta === 'string'
+              ? evt.delta
+              : typeof evt.text === 'string'
+                ? evt.text
+                : '';
+          if (delta) {
+            text += delta;
+            onTextDelta?.(delta);
+          }
+        } else if (evt.type === 'tool_calls') {
+          toolCalls = parseNormalizedToolCalls(evt.toolCalls);
+        } else if (evt.type === 'error') {
+          return {
+            ok: false,
+            errorCode: typeof evt.code === 'string' ? evt.code : 'PROVIDER_ERROR',
+            error: typeof evt.error === 'string' ? evt.error : 'Free Gurat AI request failed.',
+          };
+        }
+      }
+    }
+    return null;
+  };
+
+  if (!reader) {
+    const fullText = await response.text();
+    const err = handleChunkText(`${fullText}\n\n`);
+    if (err) return err;
+    return { ok: true, text, toolCalls };
+  }
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const err = handleChunkText(decoder.decode(value, { stream: true }));
+    if (err) return err;
+  }
+  const tailErr = handleChunkText(`${decoder.decode()}\n\n`);
+  if (tailErr) return tailErr;
+  return { ok: true, text, toolCalls };
+}
+
+function createGuratFreeAdapter(fetchImpl: typeof fetch): AiProviderAdapter {
+  return {
+    id: 'gurat-free',
+    billingMode: 'free',
+    supportsVision: false,
+    async chatStep(req) {
+      const messagesPayload = formatMessagesForOpenAi(req.messages, false);
+      let res: Response;
+      try {
+        res = await fetchImpl('/api/ai/chat', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream, application/json',
+          },
+          body: JSON.stringify({
+            messages: messagesPayload,
+            tools: formatToolsForOpenAi(req.tools),
+            stream: true,
+          }),
+          signal: req.signal,
+        });
+      } catch (err) {
+        if (req.signal?.aborted) {
+          return { ok: false, errorCode: 'ABORTED', error: 'Request aborted.' };
+        }
+        return {
+          ok: false,
+          errorCode: 'NETWORK_ERROR',
+          error: err instanceof Error ? err.message : 'Network request failed.',
+        };
+      }
+
+      if (!res.ok) {
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          parsed = (await res.json()) as Record<string, unknown>;
+        } catch {
+          parsed = null;
+        }
+        return {
+          ok: false,
+          errorCode:
+            typeof parsed?.code === 'string'
+              ? parsed.code
+              : res.status === 429
+                ? 'FREE_QUOTA_EXCEEDED'
+                : 'PROVIDER_ERROR',
+          error: extractErrorMessage(parsed, `HTTP ${res.status}`),
+          ...(typeof parsed?.resetAt === 'string' ? { resetAt: parsed.resetAt } : {}),
+        };
+      }
+
+      const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+      try {
+        if (contentType.includes('text/event-stream')) {
+          return await readFreeChatSse(res, req.onTextDelta);
+        }
+
+        const json = (await res.json()) as Record<string, unknown>;
+        const text = typeof json.text === 'string' ? json.text : '';
+        const toolCalls = parseNormalizedToolCalls(json.toolCalls);
+        if (text) req.onTextDelta?.(text);
+        return { ok: true, text, toolCalls };
+      } catch (err) {
+        if (req.signal?.aborted) {
+          return { ok: false, errorCode: 'ABORTED', error: 'Request aborted.' };
+        }
+        return {
+          ok: false,
+          errorCode: 'PROVIDER_ERROR',
+          error: err instanceof Error ? err.message : 'Failed to parse Free Gurat AI response.',
+        };
+      }
+    },
+  };
+}
+
+function resolveOpenAiEndpoint(cfg: ByokConfig): string {
+  if (cfg.vendor === 'custom') {
+    const clean = normalizeBaseUrl(cfg.baseUrl ?? '');
+    if (!clean) return '';
+    return clean.endsWith('/chat/completions') ? clean : `${clean}/chat/completions`;
+  }
+  return BYOK_VENDOR_PRESETS[cfg.vendor].endpointUrl;
+}
+
+function createByokAdapter(
+  id: 'byok' | 'openrouter-oauth',
+  cfg: ByokConfig,
+  apiKey: string,
+  fetchImpl: typeof fetch,
+): AiProviderAdapter {
+  const preset = BYOK_VENDOR_PRESETS[cfg.vendor];
+  const supportsVision = inferSupportsVision(cfg.model, cfg.supportsVision, preset.defaultVision);
+
+  return {
+    id,
+    billingMode: 'byok',
+    supportsVision,
+    async chatStep(req) {
+      const trimmedKey = apiKey.trim();
+      if (!trimmedKey) {
+        return {
+          ok: false,
+          errorCode: 'MISSING_API_KEY',
+          error: 'API key is required.',
+        };
+      }
+
+      try {
+        let res: Response;
+        if (preset.transport === 'proxy-anthropic') {
+          const { system, messages } = formatMessagesForAnthropic(req.messages, supportsVision);
+          res = await fetchImpl('/api/ai/proxy', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              provider: 'anthropic',
+              apiKey: trimmedKey,
+              payload: {
+                model: cfg.model || preset.defaultModel,
+                max_tokens: DEFAULT_MAX_TOKENS,
+                ...(system ? { system } : {}),
+                messages,
+                tools: formatToolsForAnthropic(req.tools),
+              },
+            }),
+            signal: req.signal,
+          });
+        } else {
+          const endpoint = resolveOpenAiEndpoint(cfg);
+          if (!endpoint) {
+            return {
+              ok: false,
+              errorCode: 'INVALID_CONFIG',
+              error: 'Enter a valid Base URL for the custom provider.',
+            };
+          }
+          const payload = {
+            model: cfg.model || preset.defaultModel,
+            messages: formatMessagesForOpenAi(req.messages, supportsVision),
+            tools: formatToolsForOpenAi(req.tools),
+            max_tokens: DEFAULT_MAX_TOKENS,
+            stream: false,
+          };
+
+          const shouldProxy = preset.transport === 'proxy-openai' && !isLocalHttpUrl(endpoint);
+          if (shouldProxy) {
+            res = await fetchImpl('/api/ai/proxy', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                provider: 'openai-compatible',
+                targetUrl: endpoint,
+                apiKey: trimmedKey,
+                payload,
+              }),
+              signal: req.signal,
+            });
+          } else {
+            const headers: Record<string, string> = {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${trimmedKey}`,
+            };
+            if (cfg.vendor === 'openrouter' && typeof window !== 'undefined') {
+              headers['HTTP-Referer'] = window.location.origin;
+              headers['X-Title'] = 'Gurat Studio';
+            }
+            res = await fetchImpl(endpoint, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(payload),
+              signal: req.signal,
+            });
+          }
+        }
+
+        let parsed: unknown = null;
+        try {
+          parsed = await res.json();
+        } catch {
+          parsed = null;
+        }
+
+        if (!res.ok) {
+          return {
+            ok: false,
+            errorCode: 'PROVIDER_ERROR',
+            error: redactSecret(extractErrorMessage(parsed, `HTTP ${res.status}`), trimmedKey),
+          };
+        }
+
+        const normalized =
+          preset.transport === 'proxy-anthropic'
+            ? parseAnthropicResponse(parsed)
+            : parseOpenAiResponse(parsed);
+        if (normalized.text) req.onTextDelta?.(normalized.text);
+        return { ok: true, text: normalized.text, toolCalls: normalized.toolCalls };
+      } catch (err) {
+        if (req.signal?.aborted) {
+          return { ok: false, errorCode: 'ABORTED', error: 'Request aborted.' };
+        }
+        const msg = err instanceof Error ? err.message : 'Network request failed.';
+        return {
+          ok: false,
+          errorCode: 'NETWORK_ERROR',
+          error: redactSecret(msg, trimmedKey),
+        };
+      }
+    },
+  };
+}
+
+function createOllamaAdapter(
+  cfg: LocalOllamaConfig,
+  fetchImpl: typeof fetch,
+): AiProviderAdapter {
+  const supportsVision = inferSupportsVision(cfg.model, cfg.supportsVision, false);
+  return {
+    id: 'local-ollama',
+    billingMode: 'byok',
+    supportsVision,
+    async chatStep(req) {
+      const base = normalizeBaseUrl(cfg.baseUrl || DEFAULT_OLLAMA_BASE_URL);
+      const model = cfg.model.trim();
+      if (!model) {
+        return {
+          ok: false,
+          errorCode: 'MISSING_MODEL',
+          error: 'Select a local Ollama model first.',
+        };
+      }
+
+      try {
+        const res = await fetchImpl(`${base}/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            messages: formatMessagesForOpenAi(req.messages, supportsVision),
+            tools: formatToolsForOpenAi(req.tools),
+            stream: false,
+          }),
+          signal: req.signal,
+        });
+
+        let parsed: unknown = null;
+        try {
+          parsed = await res.json();
+        } catch {
+          parsed = null;
+        }
+
+        if (!res.ok) {
+          return {
+            ok: false,
+            errorCode: 'PROVIDER_ERROR',
+            error: extractErrorMessage(parsed, `Ollama returned HTTP ${res.status}.`),
+          };
+        }
+
+        const normalized = parseOpenAiResponse(parsed);
+        if (normalized.text) req.onTextDelta?.(normalized.text);
+        return { ok: true, text: normalized.text, toolCalls: normalized.toolCalls };
+      } catch (err) {
+        if (req.signal?.aborted) {
+          return { ok: false, errorCode: 'ABORTED', error: 'Request aborted.' };
+        }
+        return {
+          ok: false,
+          errorCode: 'NETWORK_ERROR',
+          error: err instanceof Error ? err.message : 'Could not reach local Ollama server.',
+        };
+      }
+    },
+  };
+}
+
+export async function testByokConnection(
+  cfg: ByokConfig,
+  apiKey: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ ok: boolean; error?: string; latencyMs?: number }> {
+  const trimmedKey = apiKey.trim();
+  if (!trimmedKey) {
+    return { ok: false, error: 'Enter an API key first.' };
+  }
+  const preset = BYOK_VENDOR_PRESETS[cfg.vendor];
+  const started = Date.now();
+
+  try {
+    let res: Response;
+    if (preset.transport === 'proxy-anthropic') {
+      res = await fetchImpl('/api/ai/proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider: 'anthropic',
+          apiKey: trimmedKey,
+          payload: {
+            model: cfg.model || preset.defaultModel,
+            max_tokens: 16,
+            messages: [{ role: 'user', content: 'Reply OK' }],
+          },
+        }),
+      });
+    } else {
+      const endpoint = resolveOpenAiEndpoint(cfg);
+      if (!endpoint) {
+        return { ok: false, error: 'Enter a valid Base URL.' };
+      }
+      const payload = {
+        model: cfg.model || preset.defaultModel,
+        messages: [{ role: 'user', content: 'Reply OK' }],
+        max_tokens: 16,
+        stream: false,
+      };
+      if (preset.transport === 'proxy-openai' && !isLocalHttpUrl(endpoint)) {
+        res = await fetchImpl('/api/ai/proxy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: 'openai-compatible',
+            targetUrl: endpoint,
+            apiKey: trimmedKey,
+            payload,
+          }),
+        });
+      } else {
+        res = await fetchImpl(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${trimmedKey}`,
+          },
+          body: JSON.stringify(payload),
+        });
+      }
+    }
+
+    const latencyMs = Math.max(1, Date.now() - started);
+    if (!res.ok) {
+      let parsed: unknown = null;
+      try {
+        parsed = await res.json();
+      } catch {
+        parsed = null;
+      }
+      const errText = redactSecret(
+        extractErrorMessage(parsed, `HTTP ${res.status}`),
+        trimmedKey,
+      );
+      return { ok: false, error: errText, latencyMs };
+    }
+    return { ok: true, latencyMs };
+  } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - started);
+    const errText = redactSecret(
+      err instanceof Error ? err.message : 'Network request failed.',
+      trimmedKey,
+    );
+    return { ok: false, error: errText, latencyMs };
+  }
+}
+
+export function buildGuratSystemPrompt(
+  locale: Locale,
+  sceneSummary: Record<string, unknown>,
+): string {
+  const languageDirective =
+    locale === 'id'
+      ? 'Respond in Bahasa Indonesia using clear, direct phrasing.'
+      : 'Respond in English using clear, direct phrasing.';
+
+  return [
+    'You are the drawing assistant inside Gurat Studio, a 3D and 2D native vector/pixel/comic sketching app.',
+    languageDirective,
+    'Always edit the scene via the provided Gurat tools. Group multi-step edits with run_studio_batch when practical.',
+    'Keep answers concise, avoid em dashes, and describe only real edits confirmed by tool results.',
+    '',
+    GURAT_DRAWING_HANDBOOK,
+    '',
+    'Current scene overview JSON:',
+    JSON.stringify(sceneSummary),
+  ].join('\n');
+}
+
+function summarizeToolResultForModel(result: {
+  ok: boolean;
+  tool: string;
+  summary: string;
+  data?: Record<string, unknown>;
+  errorCode?: string;
+  error?: string;
+}): string {
+  const payload = {
+    ok: result.ok,
+    tool: result.tool,
+    summary: result.summary,
+    ...(result.data ? { data: result.data } : {}),
+    ...(result.errorCode ? { errorCode: result.errorCode } : {}),
+    ...(result.error ? { error: result.error } : {}),
+  };
+  const serialized = JSON.stringify(payload);
+  return serialized.length > 8000 ? `${serialized.slice(0, 7980)}...` : serialized;
+}
+
+function resolveAdapter(opts: GuratAiTurnOptions): AiProviderAdapter | null {
+  if (opts.adapter) return opts.adapter;
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  switch (opts.providerId) {
+    case 'gurat-free':
+      return createGuratFreeAdapter(fetchImpl);
+    case 'openrouter-oauth': {
+      const key = opts.openRouterApiKey ?? readStoredOpenRouterKey() ?? '';
+      return createByokAdapter(
+        'openrouter-oauth',
+        {
+          vendor: 'openrouter',
+          model: opts.openRouterModel || DEFAULT_OPENROUTER_MODEL,
+          rememberKeyLocally: false,
+          supportsVision: true,
+        },
+        key,
+        fetchImpl,
+      );
+    }
+    case 'byok': {
+      const cfg = opts.byokConfig ?? readByokConfig();
+      const key = opts.byokApiKey ?? readByokApiKey() ?? '';
+      return createByokAdapter('byok', cfg, key, fetchImpl);
+    }
+    case 'local-ollama': {
+      const cfg = opts.ollamaConfig ?? readOllamaConfig();
+      return createOllamaAdapter(cfg, fetchImpl);
+    }
+    case 'offline-helper':
+      return null;
+  }
+}
+
+export async function runGuratAiTurn(opts: GuratAiTurnOptions): Promise<GuratAiTurnResult> {
+  if (opts.signal?.aborted) {
+    return {
+      ok: false,
+      text: '',
+      steps: [],
+      undoableMutations: 0,
+      errorCode: 'ABORTED',
+      error: translate(opts.locale, 'ai.drawer.aborted'),
+    };
+  }
+
+  const adapter = resolveAdapter(opts);
+  if (!adapter) {
+    const reply = translate(opts.locale, 'ai.drawer.offlineReply');
+    opts.onTextDelta?.(reply);
+    return {
+      ok: true,
+      text: reply,
+      steps: [],
+      undoableMutations: 0,
+    };
+  }
+
+  const steps: AiLoopStepInfo[] = [];
+  let undoableMutations = 0;
+  let accumulatedText = '';
+
+  const overviewRes = await opts.executor.execute('inspect_scene', { section: 'overview' });
+  const sceneSummary: Record<string, unknown> = overviewRes.ok && overviewRes.data ? overviewRes.data : {};
+
+  let initialImages: ToolImagePayload[] | undefined;
+  if (opts.includeViewportImage === true && adapter.supportsVision) {
+    if (opts.signal?.aborted) {
+      return {
+        ok: false,
+        text: '',
+        steps,
+        undoableMutations,
+        errorCode: 'ABORTED',
+        error: translate(opts.locale, 'ai.drawer.aborted'),
+      };
+    }
+    const captureRes = await opts.executor.execute('capture_viewport', {
+      maxWidth: 768,
+      mimeType: 'image/png',
+    });
+    if (captureRes.ok && captureRes.images && captureRes.images.length > 0) {
+      initialImages = captureRes.images;
+    }
+  }
+
+  const messages: AiChatMessage[] = [
+    { role: 'system', content: buildGuratSystemPrompt(opts.locale, sceneSummary) },
+    ...(opts.history ?? []),
+    {
+      role: 'user',
+      content: opts.userMessage,
+      ...(initialImages ? { images: initialImages } : {}),
+    },
+  ];
+
+  const tools = getToolDefinitions(opts.toolSchemaMode ?? 'compact');
+  const maxSteps = Math.max(
+    1,
+    Math.min(MAX_AI_LOOP_STEPS, Math.floor(opts.maxSteps ?? MAX_AI_LOOP_STEPS)),
+  );
+
+  for (let turn = 0; turn < maxSteps; turn++) {
+    if (opts.signal?.aborted) {
+      return {
+        ok: false,
+        text: accumulatedText,
+        steps,
+        undoableMutations,
+        errorCode: 'ABORTED',
+        error: translate(opts.locale, 'ai.drawer.aborted'),
+      };
+    }
+
+    let streamedThisTurn = false;
+    const stepRes = await adapter.chatStep({
+      messages,
+      tools,
+      signal: opts.signal,
+      onTextDelta: (delta) => {
+        if (!delta) return;
+        streamedThisTurn = true;
+        accumulatedText += delta;
+        opts.onTextDelta?.(delta);
+      },
+    });
+
+    if (!stepRes.ok) {
+      return {
+        ok: false,
+        text: accumulatedText,
+        steps,
+        undoableMutations,
+        errorCode: stepRes.errorCode,
+        error: stepRes.error,
+        ...(stepRes.resetAt ? { resetAt: stepRes.resetAt } : {}),
+      };
+    }
+
+    if (!streamedThisTurn && stepRes.text) {
+      accumulatedText += stepRes.text;
+      opts.onTextDelta?.(stepRes.text);
+    }
+
+    messages.push({
+      role: 'assistant',
+      content: stepRes.text,
+      ...(stepRes.toolCalls.length > 0 ? { toolCalls: stepRes.toolCalls } : {}),
+    });
+
+    if (stepRes.toolCalls.length === 0) {
+      return {
+        ok: true,
+        text: accumulatedText,
+        steps,
+        undoableMutations,
+      };
+    }
+
+    for (const call of stepRes.toolCalls) {
+      if (opts.signal?.aborted) {
+        return {
+          ok: false,
+          text: accumulatedText,
+          steps,
+          undoableMutations,
+          errorCode: 'ABORTED',
+          error: translate(opts.locale, 'ai.drawer.aborted'),
+        };
+      }
+
+      const stepInfo: AiLoopStepInfo = {
+        stepIndex: steps.length,
+        tool: call.name,
+        args: call.arguments,
+      };
+      opts.onStepStart?.(stepInfo);
+
+      const spec = getToolSpec(call.name);
+      const execRes = spec
+        ? await opts.executor.execute(call.name as GuratAiToolName, call.arguments)
+        : {
+            ok: false,
+            tool: call.name as GuratAiToolName,
+            summary: `Unknown tool "${call.name}".`,
+            errorCode: 'INVALID_ARGS' as const,
+            error: `Unknown tool "${call.name}".`,
+          };
+
+      if (execRes.ok && spec?.category === 'mutate') {
+        undoableMutations++;
+      }
+
+      const completedStep: AiLoopStepInfo = {
+        ...stepInfo,
+        ok: execRes.ok,
+        summary: execRes.summary,
+        ...(execRes.error ? { error: execRes.error } : {}),
+      };
+      steps.push(completedStep);
+      opts.onStepComplete?.(completedStep);
+
+      messages.push({
+        role: 'tool',
+        toolCallId: call.id,
+        name: call.name,
+        content: summarizeToolResultForModel(execRes),
+        ...(adapter.supportsVision && execRes.images && execRes.images.length > 0
+          ? { images: execRes.images }
+          : {}),
+      });
+    }
+  }
+
+  return {
+    ok: false,
+    text: accumulatedText,
+    steps,
+    undoableMutations,
+    errorCode: 'MAX_STEPS_EXCEEDED',
+    error: translate(opts.locale, 'ai.drawer.maxSteps', { maxSteps }),
+  };
+}
