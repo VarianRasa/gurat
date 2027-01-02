@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  MAX_MCP_REQUEST_BYTES,
   onRequestGet as mcpGet,
   onRequestOptions as mcpOptions,
   onRequestPost as mcpPost,
@@ -917,5 +918,172 @@ describe('Task 9: Remote Cloud MCP Server (/api/mcp) with Live-to-Cloud Routing'
       (projDraw.body.result as { structuredContent: { errorCode: string } }).structuredContent
         .errorCode,
     ).toBe('FORBIDDEN');
+  });
+
+  it('rejects oversized Content-Length and oversized raw request streams with HTTP 413 and MCP/CORS headers before parsing', async () => {
+    const setup = setupMcpEnv();
+    const token = await issueApiKey(setup.baseDb, setup.userId, ['studio:read']);
+
+    // Oversized declared Content-Length fails fast without parsing
+    const declaredStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"jsonrpc":"2.0","id":1,"method":"ping"}'));
+        controller.close();
+      },
+    });
+    const declaredReq = new Request('https://gurat.pages.dev/api/mcp', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'Content-Length': String(MAX_MCP_REQUEST_BYTES + 1),
+      },
+      body: declaredStream,
+      duplex: 'half',
+    } as RequestInit);
+
+    const declaredRes = await mcpPost({ request: declaredReq, env: setup.env, params: {} });
+    expect(declaredRes.status).toBe(413);
+    expect(declaredRes.headers.get('Mcp-Protocol-Version')).toBe(MCP_PROTOCOL_VERSION);
+    expect(declaredRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const declaredBody = (await declaredRes.json()) as {
+      jsonrpc: string;
+      id: unknown;
+      error: { code: number; message: string };
+    };
+    expect(declaredBody.jsonrpc).toBe('2.0');
+    expect(declaredBody.id).toBeNull();
+    expect(declaredBody.error.code).toBe(-32600);
+
+    // Oversized raw stream with no Content-Length header is aborted mid-stream
+    const chunk = new Uint8Array(256 * 1024);
+    chunk.fill(0x20);
+    let emitted = 0;
+    const rawStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (emitted < MAX_MCP_REQUEST_BYTES + chunk.byteLength) {
+          emitted += chunk.byteLength;
+          controller.enqueue(chunk);
+        } else {
+          controller.close();
+        }
+      },
+    });
+    const rawReq = new Request('https://gurat.pages.dev/api/mcp', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: rawStream,
+      duplex: 'half',
+    } as RequestInit);
+
+    const rawRes = await mcpPost({ request: rawReq, env: setup.env, params: {} });
+    expect(rawRes.status).toBe(413);
+    expect(rawRes.headers.get('Mcp-Protocol-Version')).toBe(MCP_PROTOCOL_VERSION);
+    expect(rawRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const rawBody = (await rawRes.json()) as {
+      jsonrpc: string;
+      id: unknown;
+      error: { code: number; message: string };
+    };
+    expect(rawBody.jsonrpc).toBe('2.0');
+    expect(rawBody.id).toBeNull();
+    expect(rawBody.error.code).toBe(-32600);
+  });
+
+  it('catches unexpected D1/R2 exceptions with sanitized JSON-RPC -32603 envelopes and preserves partial batch responses', async () => {
+    const setup = setupMcpEnv();
+    const token = await issueApiKey(setup.baseDb, setup.userId, [
+      'studio:read',
+      'studio:write',
+      'projects:write',
+    ]);
+    await seedCloudProject(setup, { id: 'proj-err-1', name: 'Error Demo' });
+    mockBridgeFetch(() => new Response(JSON.stringify({ connected: false }), { status: 200 }));
+
+    // Throwing R2 get returns sanitized -32603 without leaking raw error string
+    const secretErr = 'INTERNAL_R2_CREDENTIAL_TRACE_XYZ';
+    vi.spyOn(setup.bucket, 'get').mockRejectedValueOnce(new Error(secretErr));
+
+    const r2FailRes = await rpcCall(
+      setup.env,
+      token,
+      'tools/call',
+      { name: 'inspect_scene', arguments: { target: 'cloud' } },
+      'err-r2',
+    );
+    expect(r2FailRes.status).toBe(200);
+    expect(r2FailRes.headers.get('Mcp-Protocol-Version')).toBe(MCP_PROTOCOL_VERSION);
+    expect(r2FailRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const r2FailText = JSON.stringify(r2FailRes.body);
+    expect(r2FailText).not.toContain(secretErr);
+    expect(r2FailRes.body).toEqual({
+      jsonrpc: '2.0',
+      id: 'err-r2',
+      error: { code: -32603, message: 'Internal server error.' },
+    });
+
+    // Partial batch survives when one D1-backed item throws
+    const dbSecretErr = 'D1_SQLITE_DISK_IO_SECRET_123';
+    const origPrepare = setup.db.prepare.bind(setup.db);
+    vi.spyOn(setup.db, 'prepare').mockImplementation((sql: string) => {
+      if (sql.includes('FROM user_projects')) {
+        throw new Error(dbSecretErr);
+      }
+      return origPrepare(sql);
+    });
+
+    const batchRes = await mcpPost({
+      request: makeRpcRequest(
+        [
+          { jsonrpc: '2.0', id: 1, method: 'ping' },
+          {
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'tools/call',
+            params: { name: 'manage_projects', arguments: { action: 'list_cloud' } },
+          },
+        ],
+        token,
+      ),
+      env: setup.env,
+      params: {},
+    });
+    expect(batchRes.status).toBe(200);
+    expect(batchRes.headers.get('Mcp-Protocol-Version')).toBe(MCP_PROTOCOL_VERSION);
+    expect(batchRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const batchText = await batchRes.text();
+    expect(batchText).not.toContain(dbSecretErr);
+    expect(JSON.parse(batchText)).toEqual([
+      { jsonrpc: '2.0', id: 1, result: {} },
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        error: { code: -32603, message: 'Internal server error.' },
+      },
+    ]);
+
+    // Top-level auth DB exception returns HTTP 500 JSON-RPC -32603 with MCP + CORS headers
+    const authSecretErr = 'AUTH_D1_PANIC_SECRET_999';
+    vi.spyOn(setup.baseDb, 'prepare').mockImplementation(() => {
+      throw new Error(authSecretErr);
+    });
+    const topLevelRes = await mcpPost({
+      request: makeRpcRequest({ jsonrpc: '2.0', id: 9, method: 'ping' }, token),
+      env: setup.env,
+      params: {},
+    });
+    expect(topLevelRes.status).toBe(500);
+    expect(topLevelRes.headers.get('Mcp-Protocol-Version')).toBe(MCP_PROTOCOL_VERSION);
+    expect(topLevelRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const topLevelText = await topLevelRes.text();
+    expect(topLevelText).not.toContain(authSecretErr);
+    expect(JSON.parse(topLevelText)).toEqual({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32603, message: 'Internal server error.' },
+    });
   });
 });

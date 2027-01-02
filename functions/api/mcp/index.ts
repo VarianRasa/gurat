@@ -1,3 +1,4 @@
+import { readBoundedBodyBytes } from '../_lib/aiGuard.ts';
 import { authenticateMcpBearer } from '../_lib/mcpAuth.ts';
 import {
   MCP_PROTOCOL_VERSION,
@@ -7,6 +8,10 @@ import {
 } from '../_lib/mcpProtocol.ts';
 import { getCanonicalAppOrigin } from '../_lib/security.ts';
 import type { PagesContext, PagesEnv } from '../_lib/types.ts';
+
+export const MAX_MCP_REQUEST_BYTES = 1 * 1024 * 1024; // 1 MB
+
+const requestTextDecoder = new TextDecoder('utf-8', { fatal: false });
 
 const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -79,14 +84,51 @@ export async function onRequestGet({ request, env }: PagesContext): Promise<Resp
 }
 
 export async function onRequestPost({ request, env }: PagesContext): Promise<Response> {
-  const principal = await authenticateMcpBearer(request, env);
+  let principal;
+  try {
+    principal = await authenticateMcpBearer(request, env);
+  } catch {
+    return mcpJsonResponse(
+      {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32603, message: 'Internal server error.' },
+      },
+      500,
+    );
+  }
   if (!principal) {
     return unauthorizedMcpResponse(request, env);
   }
 
+  const bounded = await readBoundedBodyBytes(request, MAX_MCP_REQUEST_BYTES);
+  if (!bounded.ok) {
+    if (bounded.reason === 'too_large') {
+      return mcpJsonResponse(
+        {
+          jsonrpc: '2.0',
+          id: null,
+          error: {
+            code: -32600,
+            message: `Request body exceeds the ${MAX_MCP_REQUEST_BYTES}-byte MCP limit.`,
+          },
+        },
+        413,
+      );
+    }
+    return mcpJsonResponse(
+      {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32700, message: 'Parse error: failed to read request body.' },
+      },
+      400,
+    );
+  }
+
   let payload: unknown;
   try {
-    payload = await request.json();
+    payload = JSON.parse(requestTextDecoder.decode(bounded.bytes));
   } catch {
     return mcpJsonResponse(
       {
@@ -98,7 +140,20 @@ export async function onRequestPost({ request, env }: PagesContext): Promise<Res
     );
   }
 
-  const response = await handleMcpJsonRpc(payload, { request, env, principal });
+  let response;
+  try {
+    response = await handleMcpJsonRpc(payload, { request, env, principal });
+  } catch {
+    return mcpJsonResponse(
+      {
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32603, message: 'Internal server error.' },
+      },
+      500,
+    );
+  }
+
   if (response === null) {
     return new Response(null, {
       status: 202,

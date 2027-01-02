@@ -643,107 +643,111 @@ async function handleSingleMessage(
     return null;
   }
 
-  switch (method) {
-    case 'initialize':
-      return jsonRpcResult(id, {
-        protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: {
-          tools: { listChanged: false },
-          resources: { subscribe: false, listChanged: false },
-          prompts: { listChanged: false },
-        },
-        serverInfo: {
-          name: MCP_SERVER_NAME,
-          version: MCP_SERVER_VERSION,
-        },
-        instructions: GURAT_DRAWING_HANDBOOK,
-      });
-
-    case 'ping':
-      return jsonRpcResult(id, {});
-
-    case 'tools/list':
-      return jsonRpcResult(id, {
-        tools: GURAT_AI_TOOLS.map((spec) => ({
-          name: spec.name,
-          description: spec.description,
-          inputSchema: spec.parameters,
-        })),
-      });
-
-    case 'tools/call': {
-      const toolName = typeof params.name === 'string' ? params.name : '';
-      if (!TOOL_NAME_SET.has(toolName)) {
-        return jsonRpcError(id, -32602, `Unknown tool: ${toolName}`);
-      }
-      if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
-        return jsonRpcError(id, -32602, 'Tool arguments must be a JSON object.');
-      }
-      const rawArgs = isPlainObject(params.arguments) ? params.arguments : {};
-      const meta = isPlainObject(params._meta) ? params._meta : {};
-      const result = await routeToolCall(ctx, toolName as GuratAiToolName, rawArgs, meta);
-      return jsonRpcResult(id, formatToolResultForMcp(result));
-    }
-
-    case 'resources/list':
-      return jsonRpcResult(id, {
-        resources: MCP_RESOURCES.map((r) => ({ ...r })),
-      });
-
-    case 'resources/read': {
-      const uri = typeof params.uri === 'string' ? params.uri : '';
-      if (!uri) {
-        return jsonRpcError(id, -32602, 'Resource uri is required.');
-      }
-      const read = await readResource(ctx, uri);
-      if (!read.ok) {
-        return jsonRpcError(id, read.code, read.message);
-      }
-      return jsonRpcResult(id, {
-        contents: [
-          {
-            uri,
-            mimeType: read.mimeType,
-            text: read.text,
+  try {
+    switch (method) {
+      case 'initialize':
+        return jsonRpcResult(id, {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: false, listChanged: false },
+            prompts: { listChanged: false },
           },
-        ],
-      });
-    }
+          serverInfo: {
+            name: MCP_SERVER_NAME,
+            version: MCP_SERVER_VERSION,
+          },
+          instructions: GURAT_DRAWING_HANDBOOK,
+        });
 
-    case 'prompts/list':
-      return jsonRpcResult(id, {
-        prompts: MCP_PROMPTS.map((p) => ({
-          ...p,
-          arguments: p.arguments.map((a) => ({ ...a })),
-        })),
-      });
+      case 'ping':
+        return jsonRpcResult(id, {});
 
-    case 'prompts/get': {
-      if (!hasAnyReadScope(ctx.principal)) {
-        return jsonRpcError(id, -32003, 'Forbidden: read scope is required.');
+      case 'tools/list':
+        return jsonRpcResult(id, {
+          tools: GURAT_AI_TOOLS.map((spec) => ({
+            name: spec.name,
+            description: spec.description,
+            inputSchema: spec.parameters,
+          })),
+        });
+
+      case 'tools/call': {
+        const toolName = typeof params.name === 'string' ? params.name : '';
+        if (!TOOL_NAME_SET.has(toolName)) {
+          return jsonRpcError(id, -32602, `Unknown tool: ${toolName}`);
+        }
+        if (params.arguments !== undefined && !isPlainObject(params.arguments)) {
+          return jsonRpcError(id, -32602, 'Tool arguments must be a JSON object.');
+        }
+        const rawArgs = isPlainObject(params.arguments) ? params.arguments : {};
+        const meta = isPlainObject(params._meta) ? params._meta : {};
+        const result = await routeToolCall(ctx, toolName as GuratAiToolName, rawArgs, meta);
+        return jsonRpcResult(id, formatToolResultForMcp(result));
       }
-      const name = typeof params.name === 'string' ? params.name : '';
-      const args = isPlainObject(params.arguments) ? params.arguments : {};
-      const built = buildPromptText(name, args);
-      if (!built) {
-        return jsonRpcError(id, -32602, `Unknown prompt: ${name}`);
-      }
-      return jsonRpcResult(id, {
-        description: built.description,
-        messages: [
-          {
-            role: 'user',
-            content: {
-              type: 'text',
-              text: built.text,
+
+      case 'resources/list':
+        return jsonRpcResult(id, {
+          resources: MCP_RESOURCES.map((r) => ({ ...r })),
+        });
+
+      case 'resources/read': {
+        const uri = typeof params.uri === 'string' ? params.uri : '';
+        if (!uri) {
+          return jsonRpcError(id, -32602, 'Resource uri is required.');
+        }
+        const read = await readResource(ctx, uri);
+        if (!read.ok) {
+          return jsonRpcError(id, read.code, read.message);
+        }
+        return jsonRpcResult(id, {
+          contents: [
+            {
+              uri,
+              mimeType: read.mimeType,
+              text: read.text,
             },
-          },
-        ],
-      });
-    }
+          ],
+        });
+      }
 
-    default:
-      return jsonRpcError(id, -32601, `Method not found: ${method}`);
+      case 'prompts/list':
+        return jsonRpcResult(id, {
+          prompts: MCP_PROMPTS.map((p) => ({
+            ...p,
+            arguments: p.arguments.map((a) => ({ ...a })),
+          })),
+        });
+
+      case 'prompts/get': {
+        if (!hasAnyReadScope(ctx.principal)) {
+          return jsonRpcError(id, -32003, 'Forbidden: read scope is required.');
+        }
+        const name = typeof params.name === 'string' ? params.name : '';
+        const args = isPlainObject(params.arguments) ? params.arguments : {};
+        const built = buildPromptText(name, args);
+        if (!built) {
+          return jsonRpcError(id, -32602, `Unknown prompt: ${name}`);
+        }
+        return jsonRpcResult(id, {
+          description: built.description,
+          messages: [
+            {
+              role: 'user',
+              content: {
+                type: 'text',
+                text: built.text,
+              },
+            },
+          ],
+        });
+      }
+
+      default:
+        return jsonRpcError(id, -32601, `Method not found: ${method}`);
+    }
+  } catch {
+    return jsonRpcError(id, -32603, 'Internal server error.');
   }
 }
 
